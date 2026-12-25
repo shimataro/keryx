@@ -2,6 +2,8 @@ package works.merc.keryx.app.presentation.home
 
 import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.domain.ArticleListRow
+import works.merc.keryx.app.domain.BodyProblem
+import works.merc.keryx.app.domain.isBodyMissing
 import works.merc.keryx.app.domain.toListRow
 
 /**
@@ -23,8 +25,12 @@ sealed interface ReaderContent {
      * [bodyPending] is whether the body is still on its way: `false` once its lookup has failed
      * (`HomeViewModel`'s best-effort lookup), when the header stays until the article is chosen again.
      * The reader's loading indicator stays up only while it is `true` (`ReaderLoadingIndicator`).
+     *
+     * The same stands for an article that is loaded but whose text is not on this device
+     * ([works.merc.keryx.app.domain.isBodyMissing]) while that is fetched. [problem] then says why it could not be, if
+     * so, and the reader shows that under the header in place of the text.
      */
-    data class Header(val row: ArticleListRow, val bodyPending: Boolean = true) : ReaderContent
+    data class Header(val row: ArticleListRow, val bodyPending: Boolean = true, val problem: BodyProblem? = null) : ReaderContent
 
     /** The fully loaded [article], body included. */
     data class Full(val article: Articles) : ReaderContent
@@ -61,8 +67,12 @@ internal fun resolveSelectedRow(cursor: String?, hydrated: Articles?, pending: A
  *
  * A header's body is pending ([ReaderContent.Header.bodyPending]) unless [failedId] names its article.
  *
+ * A loaded article whose text is not on this device ([isBodyMissing]) shows its header, pending until [bodyProblem] names
+ * the article.
+ *
  * @param headerId The article whose header the grace timer asked for, or `null`.
  * @param failedId The article whose body lookup failed (and has not been retried since), or `null`.
+ * @param bodyProblem The article whose missing text could not be fetched, and why, or `null`.
  * @see resolveSelectedRow for the other parameters.
  */
 internal fun resolveReaderContent(
@@ -71,9 +81,14 @@ internal fun resolveReaderContent(
     pending: ArticleListRow?,
     headerId: String?,
     failedId: String? = null,
+    bodyProblem: Pair<String, BodyProblem>? = null,
 ): ReaderContent = when {
     cursor != null && headerId == cursor && hydrated?.id != cursor && pending != null && pending.id == cursor ->
         ReaderContent.Header(pending, bodyPending = failedId != pending.id)
+    hydrated != null && hydrated.isBodyMissing -> {
+        val problem = bodyProblem?.takeIf { it.first == hydrated.id }?.second
+        ReaderContent.Header(hydrated.toListRow(), bodyPending = problem == null, problem = problem)
+    }
     hydrated != null -> ReaderContent.Full(hydrated)
     cursor != null && pending != null && pending.id == cursor ->
         ReaderContent.Header(pending, bodyPending = failedId != pending.id)

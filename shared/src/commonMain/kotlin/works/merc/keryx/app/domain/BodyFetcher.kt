@@ -6,7 +6,10 @@ import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.updateAndGet
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.valueOrElse
@@ -41,18 +44,27 @@ internal class BodyFetcher(
     private data class Place(val seq: Long, val count: Long, val pack: BodyFileName)
 
     /** One call's body files: those unpacked and checked, by name, and those that could not be had. */
-    private inner class Files(private val cloud: CloudStorage, val listed: Map<BodyFileName, CloudFileEntry>) {
+    private inner class Files(
+        private val cloud: CloudStorage,
+        val listed: Map<BodyFileName, CloudFileEntry>,
+        /** What the temporary files are named by; a call that can run beside another one has its own. */
+        private val prefix: String = "ks-bodies",
+    ) {
         val unpacked = mutableMapOf<BodyFileName, String>()
         val failed = mutableSetOf<BodyFileName>()
 
         /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
         var unreachable = false
+
+        /** What the storage answered when it was [unreachable]; `null` for a fault of this device's own. */
+        var failure: KeryxException? = null
+            private set
         private var next = 0
 
         /** The unpacked file, downloading it first; `null` when it cannot be had. */
         suspend fun get(name: BodyFileName): String? {
             unpacked[name]?.let { return it }
-            val path = FileIO.join(tempDir, "ks-bodies-${next++}.db")
+            val path = FileIO.join(tempDir, "$prefix-${next++}.db")
             var valid = false
             try {
                 valid = download(name, path)
@@ -72,7 +84,10 @@ internal class BodyFetcher(
                 if (downloaded is Result.Err) {
                     // Not there is this file's failure alone; anything else would meet the next file as well.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
-                    if (lookup !is Result.Ok || lookup.value != null) unreachable = true
+                    if (lookup !is Result.Ok || lookup.value != null) {
+                        unreachable = true
+                        failure = (lookup as? Result.Err)?.exception ?: downloaded.exception
+                    }
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
                 }
@@ -131,6 +146,25 @@ internal class BodyFetcher(
             files.discard(files.unpacked.keys.toList())
         }
     }
+
+    /**
+     * Fetches the body [hash] alone, from the places known of it, and returns whether it is held now (or no article wants
+     * it any more), or why the storage could not be used. The other bodies wanted that its file holds are stored as well.
+     * Safe to run beside a sync: what is stored is found by its hash, in one transaction, and both store the same.
+     */
+    suspend fun fetchOne(cloud: CloudStorage, hash: String): Result<Boolean> {
+        val files = Files(cloud, emptyMap(), "ks-opened-body-${opened.updateAndGet { it + 1 }}")
+        try {
+            Pass(files, places(), mutableSetOf()).run(listOf(hash)) { true }
+            files.failure?.let { return Result.Err(it) }
+            return Result.Ok(!isWanted(hash))
+        } finally {
+            files.discard(files.unpacked.keys.toList())
+        }
+    }
+
+    /** How many times [fetchOne] was called. */
+    private val opened = MutableStateFlow(0)
 
     /**
      * Downloads the body file [name], [listed], and hands the bodies [hashes] to [action], some at a time. Returns whether
@@ -295,6 +329,13 @@ internal class BodyFetcher(
     /** The bodies visible articles want, the newest article's first. */
     private fun wanted(): List<String> =
         strings("SELECT body_hash FROM articles WHERE $WANTED AND ${articleVisibleSql()} ORDER BY published_at DESC, created_at DESC, id;").distinct()
+
+    private fun isWanted(hash: String): Boolean = driver.executeQuery(
+        null,
+        "SELECT 1 FROM articles WHERE $WANTED AND body_hash = ? LIMIT 1;",
+        { cursor -> QueryResult.Value(cursor.next().value) },
+        1,
+    ) { bindString(0, hash) }.value
 
     /** Whether a body some article wants, a hidden one's included, is not wholly in files of [listed] as far as is known. */
     fun lacksPlace(listed: Set<BodyFileName>): Boolean {

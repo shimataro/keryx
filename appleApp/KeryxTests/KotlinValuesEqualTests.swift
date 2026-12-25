@@ -29,15 +29,15 @@ struct KotlinValuesEqualTests {
     /// The reader content as the bridge hands it over: a protocol-typed sealed value.
     @Test
     func sealedReaderContentIsComparedByValue() {
-        let a: ReaderContent = ReaderContentHeader(row: row("a1"), bodyPending: true)
-        let same: ReaderContent = ReaderContentHeader(row: row("a1"), bodyPending: true)
-        let other: ReaderContent = ReaderContentHeader(row: row("a2"), bodyPending: true)
+        let a: ReaderContent = ReaderContentHeader(row: row("a1"), bodyPending: true, problem: nil)
+        let same: ReaderContent = ReaderContentHeader(row: row("a1"), bodyPending: true, problem: nil)
+        let other: ReaderContent = ReaderContentHeader(row: row("a2"), bodyPending: true, problem: nil)
         let none: ReaderContent = ReaderContentNone.shared
 
         #expect(kotlinValuesEqual(a as AnyObject, same as AnyObject))
         #expect(!kotlinValuesEqual(a as AnyObject, other as AnyObject))
         // Only the body's lookup failing changes: published, so the reader's loading indicator goes.
-        let failed: ReaderContent = ReaderContentHeader(row: row("a1"), bodyPending: false)
+        let failed: ReaderContent = ReaderContentHeader(row: row("a1"), bodyPending: false, problem: nil)
         #expect(!kotlinValuesEqual(a as AnyObject, failed as AnyObject))
         #expect(!kotlinValuesEqual(a as AnyObject, none as AnyObject))
         #expect(kotlinValuesEqual(none as AnyObject, ReaderContentNone.shared as AnyObject))

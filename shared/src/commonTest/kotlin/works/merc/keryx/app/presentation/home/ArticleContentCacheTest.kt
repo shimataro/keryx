@@ -71,6 +71,23 @@ class ArticleContentCacheTest {
         assertTrue(cache.rows.value.isEmpty())
     }
 
+    /** Nothing is held of an article whose text is not on this device, until it has been fetched. */
+    @Test
+    fun anArticleWithoutItsTextIsHeldOnceTheTextArrives() = runTest(UnconfinedTestDispatcher()) {
+        val missing = articleRow("a1", "").copy(content = null, body_hash = "h")
+        val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { missing })
+        cache.request("a1")
+        assertTrue(cache.rows.value.isEmpty())
+        assertEquals(setOf("a1"), cache.unavailable.value)
+
+        cache.arrived(articleRow("a1", "text"))
+        cache.arrived(articleRow("a2", "nobody asked for it"))
+
+        assertEquals("text", cache.rows.value.getValue("a1").content)
+        assertEquals(setOf("a1"), cache.rows.value.keys)
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
+
     @Test
     fun aRequestAfterClearIsNotBlockedByTheDisownedLookupItReplaced() = runTest(UnconfinedTestDispatcher()) {
         val firstLoad = CompletableDeferred<Articles?>()

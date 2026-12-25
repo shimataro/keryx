@@ -11,6 +11,10 @@ struct ReaderPageInput {
     let feedFaviconUrl: String?
     /// Whether the page still waits for its body (`readerPageBodyPending`).
     let bodyPending: Bool
+    /// The selection's row while its text is not loaded, for the header above `problem`.
+    let header: ArticleListRow?
+    /// Why the page's text could not be fetched (`readerPageProblem`).
+    let problem: BodyProblem?
 }
 
 /// The iOS reader's swipe pager itself: a `UIPageViewController` that asks for the page either side
@@ -108,8 +112,10 @@ struct ReaderPageController: UIViewControllerRepresentable {
             let input = parent.inputs[id] ?? parent.input(id)
             return ReaderPageView(
                 row: input.row,
+                header: input.header,
                 pageId: id,
                 bodyPending: input.bodyPending,
+                problem: input.problem,
                 revision: input.revision,
                 feedName: input.feedName,
                 feedFaviconUrl: input.feedFaviconUrl,

@@ -758,6 +758,12 @@ const val WINDOW_MIN_WIDTH = 920
 const val READER_HEADER_FIRST_GRACE_MS = 50L
 
 /**
+ * How long an article whose text is not on this device stays selected before the text is fetched, so moving through the
+ * list with a held key does not start a download for each article passed.
+ */
+const val OPENED_BODY_FETCH_DELAY_MS = 200L
+
+/**
  * How long the article reader's document may take to parse before the reader shows its loading
  * indicator — see `presentation/article/ReaderLoadingIndicator`. Short enough that a slow network
  * gets visible feedback, long enough that an ordinary load never flashes the bar.

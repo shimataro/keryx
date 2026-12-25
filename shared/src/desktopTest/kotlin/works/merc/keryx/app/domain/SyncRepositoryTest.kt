@@ -14,8 +14,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import works.merc.keryx.app.core.SETTINGS_TAB_DATA
-import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.AppNotificationLevel
@@ -1856,19 +1854,14 @@ class SyncRepositoryTest {
         }
         a.repo.maxSendBytes = 100_000
         val before = cloud.names()
-        val refused = assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        val refused = assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
         assertTrue(refused.message.orEmpty().contains("100000"))
-        assertEquals(ErrorKind.CLOUD_DATA_TOO_LARGE, a.repo.lastSyncError.value)
-        assertEquals(
-            AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_DATA),
-            a.notificationCenter.items.value.single { it.text == NotificationText.SyncFailed(ErrorKind.CLOUD_DATA_TOO_LARGE) }.action,
-        )
         assertEquals(before, cloud.names(), "nothing was uploaded")
         assertTrue(a.outbox().isNotEmpty(), "the change is still to be sent")
         assertFalse(a.repo.autoSyncSuspended.value)
 
         a.repo.maxSendBytes = size - 1
-        assertIs<CloudDataTooLargeException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.repo.sync()).exception)
 
         a.repo.maxSendBytes = size
         a.syncOk()

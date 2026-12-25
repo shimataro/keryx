@@ -9,7 +9,6 @@ import works.merc.keryx.app.core.errorKind
 import works.merc.keryx.app.resources.Res
 import works.merc.keryx.app.resources.error_cloud_auth
 import works.merc.keryx.app.resources.error_cloud_data_incompatible
-import works.merc.keryx.app.resources.error_cloud_data_too_large
 import works.merc.keryx.app.resources.error_cloud_storage
 import works.merc.keryx.app.resources.error_cloud_storage_full
 import works.merc.keryx.app.resources.error_feed_fetch
@@ -44,7 +43,6 @@ internal fun errorMessageResource(kind: ErrorKind): StringResource = when (kind)
     ErrorKind.CLOUD_DATA_INCOMPATIBLE -> Res.string.error_cloud_data_incompatible
     ErrorKind.CLOUD_STORAGE -> Res.string.error_cloud_storage
     ErrorKind.CLOUD_STORAGE_FULL -> Res.string.error_cloud_storage_full
-    ErrorKind.CLOUD_DATA_TOO_LARGE -> Res.string.error_cloud_data_too_large
     ErrorKind.SYNC_CONFLICT -> Res.string.error_sync_conflict
     ErrorKind.SCHEMA_VERSION -> Res.string.error_schema_version
     ErrorKind.UPDATE -> Res.string.error_update

@@ -30,7 +30,6 @@ import works.merc.keryx.app.core.AppNotificationLevel
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
-import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.DEFERRED_SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.ErrorKind
@@ -46,7 +45,6 @@ import works.merc.keryx.app.core.NextcloudServerException
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
-import works.merc.keryx.app.core.SETTINGS_TAB_DATA
 import works.merc.keryx.app.core.SETTINGS_TAB_UPDATES
 import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.core.SYNC_DEFERRAL_WARNING_MS
@@ -81,7 +79,7 @@ enum class SyncTrigger { MANUAL, AUTOMATIC }
  * [ActivityCenter.trackSync] at all. Updated only from inside the single mutex
  * both of those methods hold, so a queued sync never sees a stale phase left by the one ahead of it.
  */
-enum class SyncPhase { IDLE, CHECKING, DOWNLOADING, MERGING, INDEXING, PREPARING, UPLOADING, ARCHIVING }
+enum class SyncPhase { IDLE, CHECKING, DOWNLOADING, MERGING, INDEXING, PREPARING, UPLOADING, FETCHING_BODIES, ARCHIVING }
 
 /**
  * Cloud sync. Each device appends only the changes it made itself to the cloud, as small immutable
@@ -359,6 +357,30 @@ class SyncRepository(
      */
     suspend fun <T> withConnectionHeld(block: () -> T): T = connectionMutex.withLock { block() }
 
+    /**
+     * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device
+     * ([Articles.isBodyMissing]), at once: beside a running sync, and on any network, since the user asked for it. Returns
+     * `null` once it is stored, else why it could not be had; the next sync tries again either way. A disconnect stops it.
+     */
+    suspend fun fetchBody(hash: String): BodyProblem? {
+        // Read first: a change between the two then stops the fetch rather than going unseen.
+        val connection = connectionChanges.value
+        val cloud = cloudProvider() ?: return BodyProblem.NOT_CONNECTED
+        val fetched = untilConnectionChanges(connection) { engine.fetchOpenedBody(cloud, hash) } ?: return BodyProblem.NOT_CONNECTED
+        return when (fetched) {
+            is Result.Ok -> if (fetched.value) null.also { indexOpenedBody() } else BodyProblem.NOT_FOUND
+            is Result.Err -> if (fetched.exception is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE
+        }
+    }
+
+    /** In the background: the reader that asked need not wait for it, nor is it cut short when that moves on. */
+    private fun indexOpenedBody() {
+        scope.launch {
+            runCatchingUnlessCancelled { engine.indexOpenedBody() }
+                .onFailure { Log.warn(TAG, "Indexing an opened article's text failed; the next sync retries it", it) }
+        }
+    }
+
     /** Whether a cloud provider is connected now. */
     fun isConnected(): Boolean = cloudProvider() != null
 
@@ -472,12 +494,21 @@ class SyncRepository(
      * being torn down ([teardowns]), having cancelled it (or not started it). The caller itself is not cancelled. A
      * cancelled sync leaves only what any interrupted one may, and the teardown clears its bookkeeping next.
      */
-    private suspend fun <T : Any> untilTornDown(block: suspend () -> T): T? = coroutineScope {
+    private suspend fun <T : Any> untilTornDown(block: suspend () -> T): T? = until({ teardowns.first { it > 0 } }, block)
+
+    /**
+     * [untilTornDown] for work outside [mutex], which a teardown does not wait for: stopped once the connection is no
+     * longer the one that [connectionChanges] was [connection] for, however quickly the teardown went by.
+     */
+    private suspend fun <T : Any> untilConnectionChanges(connection: Int, block: suspend () -> T): T? =
+        until({ connectionChanges.first { it != connection } }, block)
+
+    private suspend fun <T : Any> until(stopped: suspend () -> Unit, block: suspend () -> T): T? = coroutineScope {
         val work = async(start = CoroutineStart.LAZY) { block() }
         var tornDown = false
         // Level-triggered, so a teardown that began before this one started is seen too.
         val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
-            teardowns.first { it > 0 }
+            stopped()
             tornDown = true
             work.cancel()
         }
@@ -875,8 +906,6 @@ class SyncRepository(
     private fun nextActionFor(exception: KeryxException): AppNotificationAction = when (exception) {
         is CloudDataIncompatibleException -> AppNotificationAction.ResetCloudData
         is SchemaVersionException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_UPDATES)
-        // The tab with the retention period its message says to shorten.
-        is CloudDataTooLargeException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_DATA)
         is FeedFetchException, is FeedParseException, is FeedDiscoveryException, is FeedTimeoutException,
         is FeedNotFoundException, is CloudAuthException, is CloudStorageException, is SyncConflictException,
         is UpdateException, is NextcloudServerException,
