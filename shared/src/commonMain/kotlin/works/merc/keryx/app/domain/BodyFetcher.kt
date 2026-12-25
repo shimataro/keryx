@@ -43,8 +43,11 @@ internal class BodyFetcher(
         val unpacked = mutableMapOf<BodyFileName, String>()
         val failed = mutableSetOf<BodyFileName>()
 
-        /** The places found not to hold what they say, in files that could be had. */
-        val rejected = mutableSetOf<Place>()
+        /** By body: the places whose file, though it could be had, does not hold the piece they say. */
+        val rejected = mutableMapOf<String, MutableSet<Place>>()
+
+        /** By body: the places whose pieces, all there, did not make it up together. Which one is wrong is not known. */
+        val mismatched = mutableMapOf<String, MutableSet<List<Place>>>()
 
         /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
         var unreachable = false
@@ -163,7 +166,7 @@ internal class BodyFetcher(
         /** Stores [hash] from the first places whose files can all be had, unless an earlier body's file already did. */
         private suspend fun fetch(hash: String, mayTransfer: suspend () -> Boolean) {
             while (hash !in settled) {
-                val chosen = choose(places[hash].orEmpty(), files) ?: return
+                val chosen = choose(hash, places[hash].orEmpty(), files) ?: return
                 for (pack in chosen.map { it.pack }.distinct()) {
                     if (pack in files.unpacked) continue
                     stopped = !mayTransfer()
@@ -196,9 +199,8 @@ internal class BodyFetcher(
         }
 
         /**
-         * Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand — or rejects the places at
-         * fault, so that others are tried: those whose file has no such piece, or, when the pieces do not make up the body,
-         * which does not tell the wrong one, those another place could stand in for (all of them when there is none).
+         * Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand — or notes what is wrong with
+         * these places, so that [choose] gives others.
          */
         private suspend fun storePieced(hash: String, chosen: List<Place>) {
             val bytes = chosen.map { place ->
@@ -210,10 +212,9 @@ internal class BodyFetcher(
             if (body != null) store(chosen.first().pack, listOf(body))
             if (hash in settled) return
             Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
-            val usable = places[hash].orEmpty().filter { usable(it, files) }
-            files.rejected += chosen.filterIndexed { i, _ -> bytes[i] == null }
-                .ifEmpty { chosen.filter { place -> usable.any { it != place && it.seq == place.seq && it.count == place.count } } }
-                .ifEmpty { chosen }
+            val absent = chosen.filterIndexed { i, _ -> bytes[i] == null }
+            if (absent.isNotEmpty()) files.rejected.getOrPut(hash) { mutableSetOf() } += absent
+            else files.mismatched.getOrPut(hash) { mutableSetOf() } += listOf(chosen)
         }
 
         private suspend fun store(pack: BodyFileName, bodies: List<StoredBody>) {
@@ -226,18 +227,40 @@ internal class BodyFetcher(
     }
 
     /**
-     * One place for each piece of a body, all of the same cut, out of the [places] still [usable]; `null` when some piece has
-     * none. A place the listing shows is preferred: one it does not show may be gone.
+     * One place for each piece of the body [hash], all of the same cut, out of [places]: none in a file that could not be had
+     * or that lacks the piece, and not all of them together found not to make the body up. `null` when there is no such
+     * choice (left), or after [MAX_MISMATCHES] that did not. A place the listing shows is preferred: one it does not show may be gone.
      */
-    private fun choose(places: List<Place>, files: Files): List<Place>? {
+    private fun choose(hash: String, places: List<Place>, files: Files): List<Place>? {
+        val rejected = files.rejected[hash].orEmpty()
+        val mismatched = files.mismatched[hash].orEmpty()
+        if (mismatched.size >= MAX_MISMATCHES) return null
         val order = compareBy<Place>({ it.pack !in files.listed }, { it.pack.fileName })
-        return places.filter { usable(it, files) }.groupBy { it.count }.toList().sortedBy { it.first }.firstNotNullOfOrNull { (count, cut) ->
-            val bySeq = cut.groupBy { it.seq }
-            if (bySeq.size.toLong() == count) bySeq.entries.sortedBy { it.key }.map { it.value.minWith(order) } else null
-        }
+        return places.filter { it.pack !in files.failed && it !in rejected }.groupBy { it.count }.toList().sortedBy { it.first }
+            .firstNotNullOfOrNull { (count, cut) ->
+                val bySeq = cut.groupBy { it.seq }
+                if (bySeq.size.toLong() != count) return@firstNotNullOfOrNull null
+                combinations(bySeq.entries.sortedBy { it.key }.map { it.value.sortedWith(order) }).firstOrNull { it !in mismatched }
+            }
     }
 
-    private fun usable(place: Place, files: Files) = place.pack !in files.failed && place !in files.rejected
+    /**
+     * Every way to take one place of each of [options], from the first ones on: those with fewer others taken come first,
+     * since one wrong piece is likelier than several.
+     */
+    private fun combinations(options: List<List<Place>>): Sequence<List<Place>> = sequence {
+        for (others in 0..options.count { it.size > 1 }) yieldWith(others, options, options.map { it.first() }, from = 0)
+    }
+
+    /** [taken] with [others] of its places from the index [from] on replaced, in every way. */
+    private suspend fun SequenceScope<List<Place>>.yieldWith(others: Int, options: List<List<Place>>, taken: List<Place>, from: Int) {
+        if (others == 0) return yield(taken)
+        for (i in from until options.size) {
+            for (other in options[i].drop(1)) {
+                yieldWith(others - 1, options, taken.toMutableList().also { it[i] = other }, i + 1)
+            }
+        }
+    }
 
     /**
      * Stores each of [bodies] in the rows that name it and do not hold it, in one transaction, and registers them for the
@@ -304,6 +327,12 @@ internal class BodyFetcher(
     private companion object {
         const val TAG = "BodyFetcher"
         const val BATCH_MAX_BYTES = 4 * 1024 * 1024
+
+        /**
+         * How many choices of places that do not make a body up are tried in one call: each reads the whole body, and their
+         * number grows exponentially with its pieces. It takes files whose pieces are wrong although the files are as written.
+         */
+        const val MAX_MISMATCHES = 64
 
         /** A row naming a body it does not hold; exactly the terms of `idx_articles_body_wanted`. */
         const val WANTED = "body_hash IS NOT NULL AND held_body_hash IS NOT body_hash"

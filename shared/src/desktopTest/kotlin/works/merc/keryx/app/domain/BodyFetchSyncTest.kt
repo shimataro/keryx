@@ -206,6 +206,41 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(text, c.content("a1"))
     }
 
+    /** The first piece's first place is wrong and the second one's last: only one of the four combinations is the body. */
+    @Test
+    fun everyCombinationOfThePlacesOfPiecesIsTried() = runTest {
+        val cloud = newCloud()
+        val text = "x".repeat(2 * BodyFileSchema.PIECE_BYTES)
+        val body = storedBody(text)
+        val wrong = StoredBody(body.hash, body.kind, "y".repeat(text.length).encodeToByteArray())
+        val packs = listOf(wrong to 0L..0L, body to 1L..1L, body to 0L..0L, wrong to 1L..1L).mapIndexed { i, piece -> cloud.plantBodies(i + 1L, piece) }
+        cloud.base(
+            article("a1", "fx", namesContent = text),
+            placeRow(body, packs[0], 0, 2), placeRow(body, packs[1], 1, 2), placeRow(body, packs[2], 0, 2), placeRow(body, packs[3], 1, 2),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(text, c.content("a1"))
+    }
+
+    @Test
+    fun aPlaceWrongForOneBodyIsStillUsedForAnother() = runTest {
+        val cloud = newCloud()
+        val texts = listOf("a", "b").map { it.repeat(2 * BodyFileSchema.PIECE_BYTES) }
+        val (a, b) = texts.map { storedBody(it) }
+        // Said to hold the first piece of both, it holds only b's.
+        val shared = cloud.plantBodies(1, b to 0L..0L)
+        val rest = cloud.plantBodies(2, a to 1L..1L, b to 1L..1L)
+        cloud.base(
+            article("a1", "fx", namesContent = texts[0], createdAt = 2), article("b1", "fx", namesContent = texts[1], createdAt = 1),
+            placeRow(a, shared, 0, 2), placeRow(a, rest, 1, 2), placeRow(b, shared, 0, 2), placeRow(b, rest, 1, 2),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(listOf("a1"), c.wanting())
+        assertEquals(texts[1], c.content("b1"))
+    }
+
     @Test
     fun aFailedDownloadStopsTheFetchWithoutFailingTheSync() = runTest {
         val cloud = newCloud()
