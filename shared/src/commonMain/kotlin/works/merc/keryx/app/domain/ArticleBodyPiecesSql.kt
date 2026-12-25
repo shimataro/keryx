@@ -1,9 +1,13 @@
 package works.merc.keryx.app.domain
 
 /**
- * Cuts one large article body into pieces of a temp table, so that it can be read piece by piece in time proportional to its
- * size and without ever being in the app's memory whole. `substr` on the article's own column would read the body from its start
- * again for every piece; here one statement reads it once, and SQLite writes the pieces itself.
+ * Cuts one large article body into pieces of a temp table, so that it can be read piece by piece without ever being in the
+ * app's memory whole. `substr` on the article's own column would read the body from the table again for every piece; here one
+ * statement reads it once, and SQLite writes the pieces itself.
+ *
+ * SQLite still copies the body in memory once per piece, so the time grows faster than the size. That is kept on purpose:
+ * on desktop, 64 MiB in pieces of 512 KiB took 0.15 s, and splitting the body in stages, which avoids the copies, was slower
+ * at every size up to that.
  *
  * The table belongs to its connection: run [cut], the [read]s and [DROP] on one connection, and inside one transaction
  * where another writer could change the body meanwhile.
