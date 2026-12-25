@@ -714,33 +714,36 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * The base of a left generation has the only place of a text the device handing over cannot fetch, and the generation is
-     * deleted afterwards: the place is in the new generation too.
+     * deleted afterwards: the place is in the new generation too, whether or not the device had the article already.
      */
     @Test
     fun aPlaceOnlyALeftGenerationHasIsHandedOverToTheNewOne() = runTest {
-        val cloud = newCloud()
-        val left = generationOf(cloud)
-        val d = plainDevice("handing", cloud)
-        d.syncOk()
-        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
-        now += 60_000
-        d.syncOk()
-        assertNotEquals(left, generationOf(cloud))
-        val pack = cloud.plantBodies(1, storedBody("text") to null)
-        cloud.plantBase(left, x, mapOf(x to 1L), feed("fx"), article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
-        val bytes = checkNotNull(cloud.files.remove(pack.fileName))
-        repeat(2) {
+        for (known in listOf(false, true)) {
+            val cloud = newCloud()
+            val left = generationOf(cloud)
+            val d = plainDevice("handing-$known", cloud)
+            if (known) cloud.plantDelta(left, x, 1, feed("fx"), article("a1", "fx", namesContent = "text"))
+            d.syncOk()
+            cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
             now += 60_000
             d.syncOk()
-        }
-        assertEquals(null, d.content("a1"))
+            assertNotEquals(left, generationOf(cloud))
+            val pack = cloud.plantBodies(1, storedBody("text") to null)
+            cloud.plantBase(left, x, mapOf(x to 1L), feed("fx"), article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+            val bytes = checkNotNull(cloud.files.remove(pack.fileName))
+            repeat(2) {
+                now += 60_000
+                d.syncOk()
+            }
+            assertEquals(null, d.content("a1"))
 
-        cloud.files.keys.filter { left in it }.forEach(cloud.files::remove)
-        cloud.files[pack.fileName] = bytes
-        val fresh = plainDevice("fresh", cloud)
-        now += 60_000
-        fresh.syncOk()
-        assertEquals("text", fresh.content("a1"))
+            cloud.files.keys.filter { left in it }.forEach(cloud.files::remove)
+            cloud.files[pack.fileName] = bytes
+            val fresh = plainDevice("fresh-$known", cloud)
+            now += 60_000
+            fresh.syncOk()
+            assertEquals("text", fresh.content("a1"), "known before: $known")
+        }
     }
 
     @Test
