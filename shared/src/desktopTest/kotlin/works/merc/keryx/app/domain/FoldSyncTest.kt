@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
@@ -863,6 +864,45 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         later()
         b.syncOk()
         assertEquals(text(11, 300), b.content("a111"))
+        val fresh = reader("fresh", cloud)
+        later()
+        fresh.syncOk()
+        assertEquals(text(11, 300), fresh.content("a111"))
+    }
+
+    /**
+     * The body file of a text the resetting device never fetched is gone from the cloud, by someone else's hand. What the
+     * device can still show it keeps, and a device that holds the text brings it back when it joins the new generation.
+     */
+    @Test
+    fun aTextWhoseFileIsGoneAtAResetComesBackFromADeviceThatHoldsIt() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(3, bytes = 300)
+        a.syncOk()
+        val b = reader("b", cloud)
+        b.syncOk()
+        val old = b.content("a101")
+        // b knows the new text by its name only, and reads the old one meanwhile.
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET body_hash = '${ArticleBody.hashOf(text(900, 300), null)}', body_updated_at = $now WHERE id = 'a101'")
+        b.exec("DELETE FROM sync_merging")
+        a.edit("a101", text(900, 300), at = now)
+        a.syncOk()
+        // Also the delta that carried it: a has nothing left to send, and only joining makes it look what the cloud lacks.
+        (cloud.packs().map { it.fileName } + cloud.of(TransportFileKind.DELTA).map { it.fileName }).forEach(cloud.files::remove)
+        later()
+        assertTrue(b.repo.resetCloudData().isOk)
+        assertEquals(old, b.content("a101"))
+
+        later()
+        a.syncOk()
+        later()
+        b.syncOk()
+        assertEquals(text(900, 300), b.content("a101"))
+        val fresh = reader("fresh", cloud)
+        fresh.syncOk()
+        assertEquals(text(900, 300), fresh.content("a101"))
     }
 
     /**
