@@ -52,6 +52,7 @@ import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.presentation.settings.CloudSyncController
 import works.merc.keryx.app.presentation.ManualSync
 import works.merc.keryx.app.singleProviderCloudSession
+import java.io.File
 import kotlin.random.Random
 
 /**
@@ -190,8 +191,6 @@ fun newHomeViewModel(
     settingsDir: String? = null,
     // The connected cloud storage as the sync repository sees it; none by default.
     cloudProvider: () -> CloudStorage? = { null },
-    // Where the sync repository puts what it downloads; a test that downloads nothing needs none.
-    syncTempDir: String = "unused",
     // What the feed/article/tag/folder repositories run on — overridable so a test can tell their
     // list queries (off the constructing thread in production) from a read the constructor makes itself.
     repositoryDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
@@ -235,7 +234,9 @@ fun newHomeViewModel(
             activityCenter = activityCenter,
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
-            tempDir = syncTempDir,
+            // Directories of its own: by default these are the app's real ones, and a disconnect deletes saved sends.
+            tempDir = File(dir, "sync-temp").apply { mkdirs() }.path,
+            dataDir = File(dir, "sync-data").apply { mkdirs() }.path,
         )
         val authClient = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
             .also { client -> cleanupOnFailure += { client.close() } }

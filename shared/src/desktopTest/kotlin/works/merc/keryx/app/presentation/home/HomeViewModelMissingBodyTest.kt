@@ -115,7 +115,7 @@ class HomeViewModelMissingBodyTest {
 
     private fun runVmTest(settingsDir: String? = null, body: suspend TestScope.(HomeViewModel) -> Unit) = runTest(scheduler) {
         try {
-            val made = newHomeViewModel(driver, db, settingsDir = settingsDir, cloudProvider = { check(!lookupFails) { "database is locked" }; storage.takeIf { connected } }, syncTempDir = AppDirs.tempDir()).also { fixture = it }
+            val made = newHomeViewModel(driver, db, settingsDir = settingsDir, cloudProvider = { check(!lookupFails) { "database is locked" }; storage.takeIf { connected } }).also { fixture = it }
             backgroundScope.launch { made.vm.articles.collect {} }
             testScheduler.runCurrent()
             body(made.vm)
