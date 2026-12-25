@@ -143,6 +143,7 @@ class DatabaseMergerDeviceTest {
         // would fail).
         SQLiteDatabase.openOrCreateDatabase(cloudFile.absolutePath, null, NoOpDatabaseErrorHandler).use { db ->
             db.execSQL("DROP INDEX idx_articles_body_unhashed")
+            db.execSQL("DROP INDEX idx_articles_body_wanted")
             VERSION_3_TRIGGERS.forEach { db.execSQL("DROP TRIGGER $it") }
             VERSION_3_VIEWS.forEach { db.execSQL("DROP VIEW $it") }
             VERSION_3_TABLES.forEach { db.execSQL("DROP TABLE $it") }
@@ -243,6 +244,7 @@ class DatabaseMergerDeviceTest {
         val VERSION_3_TABLES = listOf(
             "feed_fetch_state", "sync_outbox", "sync_capture", "sync_merging", "sync_applied", "sync_cursor", "ks_search_pending",
             "ks_search_awaiting_body", "ks_feed_folder_raw", "ks_id_remap", "ks_v2_edge", "ks_feed_edge",
+            "ks_body_location",
         )
 
         /** The triggers `2.sqm` creates, dropped before the tables they read and write. */

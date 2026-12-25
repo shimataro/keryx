@@ -151,6 +151,13 @@ const val SYNC_POINTER_MAX_BYTES = 64L * 1024
  */
 const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
+/**
+ * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build is to write per
+ * file (4 MiB and 16 MiB), so that a later build can write larger files without older ones taking them for damaged.
+ */
+const val KS_RECEIVE_MAX_GZ_BYTES = 16L * 1024 * 1024
+const val KS_RECEIVE_MAX_BYTES = 64L * 1024 * 1024
+
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100
 
@@ -515,6 +522,12 @@ const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
  * once that clock was set. Never read here, and removed when [SYNC_STATE_KS_RECEIVED_SERVER_AT] is written.
  */
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
+
+/**
+ * The names (comma-separated) of the listed bases whose body places this device has read again for a body it had no place
+ * for (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once.
+ */
+const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"

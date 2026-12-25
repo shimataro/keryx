@@ -1,0 +1,314 @@
+package works.merc.keryx.app.domain
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.NetworkCondition
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.domain.TransportFixtures.article
+import works.merc.keryx.app.domain.TransportFixtures.feed
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/**
+ * Fetching article bodies from body files ([BodyFetcher]). No build writes such files yet, so each is planted, with a base
+ * whose articles name bodies they do not carry.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
+
+    private val x = "0fffffff-ffff-4fff-bfff-ffffffffffff"
+
+    private fun TestScope.plainDevice(
+        label: String,
+        cloud: FakeCloudStorage,
+        automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
+        hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> },
+    ) = device(label, cloud, compactionAllowed = { false }, automaticSyncScopeFlow = automaticSyncScopeFlow, hook = hook)
+
+    private suspend fun TestScope.newCloud() = FakeCloudStorage().also { plainDevice("a", it).syncOk() }
+
+    private fun SyncDevice.content(id: String) = db.articlesQueries.getById(id).executeAsOne().content
+    private fun SyncDevice.wanting() =
+        TransportFixtures.rows(file, "SELECT id FROM articles WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash ORDER BY id")
+
+    private fun FakeCloudStorage.base(vararg rows: String) = plantBase(generationOf(this), x, mapOf(x to 1L), feed("fx"), *rows)
+
+    private fun FakeCloudStorage.countDownloads(name: BodyFileName): () -> Int {
+        var count = 0
+        val before = downloadHook
+        downloadHook = { before?.invoke(it); if (it == name.fileName) count++ }
+        return { count }
+    }
+
+    @Test
+    fun aJoiningDeviceFetchesTheBodiesOfVisibleArticlesOnly() = runTest {
+        val cloud = newCloud()
+        val shown = storedBody("<p>shown needle</p>")
+        val starred = storedBody("starred")
+        val hidden = storedBody("hidden")
+        val first = cloud.plantBodies(1, shown to null, starred to null)
+        val second = cloud.plantBodies(2, hidden to null)
+        cloud.base(
+            article("shown", "fx", namesContent = "<p>shown needle</p>"),
+            article("starred", "fx", namesContent = "starred", isStarred = 1, starredAt = 5, deletedAt = 9, deletedUpdatedAt = 9),
+            article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9),
+            placeRow(shown, first), placeRow(starred, first), placeRow(hidden, second),
+        )
+        val ofFirst = cloud.countDownloads(first)
+        val ofSecond = cloud.countDownloads(second)
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals("<p>shown needle</p>", c.content("shown"))
+        assertEquals("starred", c.content("starred"))
+        assertEquals(listOf("hidden"), c.wanting())
+        assertEquals(1 to 0, ofFirst() to ofSecond())
+        assertTrue(c.outbox().isEmpty(), "a fetched body is nothing to send")
+        assertEquals(listOf("shown"), c.searchIds("needle"), "found by its body")
+        assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-bodies") })
+
+        // Issue #413: a device that did not know of the deletion stars the article, and every holder of its body is gone.
+        cloud.plantDelta(
+            generationOf(cloud), x, 2, feed("fx"),
+            article("hidden", "fx", namesContent = "hidden", isStarred = 1, starredAt = 20, deletedAt = 9, deletedUpdatedAt = 9),
+        )
+        now += 60_000
+        c.syncOk()
+        assertEquals("hidden", c.content("hidden"), "visible again, its body is fetched")
+        assertEquals(1, ofSecond())
+        val downloads = cloud.downloadCount
+        now += 60_000
+        c.syncOk()
+        assertEquals(downloads, cloud.downloadCount)
+    }
+
+    private fun SyncDevice.searchIds(word: String): List<String> =
+        TransportFixtures.rows(file, "SELECT id FROM articles WHERE rowid IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH '\"$word\"')")
+
+    @Test
+    fun aHiddenArticlesBodyInAFileAtHandIsStoredToo() = runTest {
+        val cloud = newCloud()
+        val both = cloud.plantBodies(1, storedBody("one") to null, storedBody("two") to null)
+        cloud.base(
+            article("one", "fx", namesContent = "one"), article("two", "fx", namesContent = "two", deletedAt = 9, deletedUpdatedAt = 9),
+            placeRow(storedBody("one"), both), placeRow(storedBody("two"), both),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals("one" to "two", c.content("one") to c.content("two"))
+    }
+
+    @Test
+    fun aBodyInPiecesOverSeveralFilesIsPutTogether() = runTest {
+        val cloud = newCloud()
+        val text = "é".repeat(BodyFileSchema.PIECE_BYTES)
+        val large = storedBody(text)
+        val summary = storedBody("a \u0000 summary", ArticleBody.KIND_SUMMARY)
+        val first = cloud.plantBodies(1, large to 0L..0L)
+        val second = cloud.plantBodies(2, large to 1L..1L, summary to null)
+        cloud.base(
+            article("large", "fx", namesContent = text), article("summary", "fx", namesContent = "x"),
+            "UPDATE articles SET body_kind = 1, body_hash = '${summary.hash}' WHERE id = 'summary'",
+            placeRow(large, first, 0, 2), placeRow(large, second, 1, 2), placeRow(summary, second),
+        )
+        val downloads = listOf(cloud.countDownloads(first), cloud.countDownloads(second))
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(text, c.content("large"))
+        assertEquals(listOf(1, 1), downloads.map { it() })
+        assertEquals(
+            summary.bytes.toHexString().uppercase(), TransportFixtures.rows(c.file, "SELECT hex(CAST(summary AS BLOB)) FROM articles WHERE id = 'summary'").single(),
+        )
+        assertEquals(emptyList(), c.wanting())
+    }
+
+    @Test
+    fun aFileThatIsGoneOrDamagedLeavesItsArticlesWantingUntilItIsThere() = runTest {
+        val cloud = newCloud()
+        val lost = cloud.plantBodies(1, storedBody("lost") to null)
+        val damaged = cloud.plantBodies(2, storedBody("damaged") to null)
+        val good = cloud.plantBodies(3, storedBody("good") to null)
+        cloud.base(
+            article("lost", "fx", namesContent = "lost"), article("damaged", "fx", namesContent = "damaged"), article("good", "fx", namesContent = "good"),
+            placeRow(storedBody("lost"), lost), placeRow(storedBody("damaged"), damaged), placeRow(storedBody("good"), good),
+        )
+        val lostBytes = checkNotNull(cloud.bytesOf(lost.fileName))
+        val damagedBytes = checkNotNull(cloud.bytesOf(damaged.fileName))
+        cloud.files.remove(lost.fileName)
+        cloud.put(damaged.fileName, checkNotNull(cloud.bytesOf(good.fileName)))
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals("good", c.content("good"), "the other files are fetched all the same")
+        assertEquals(listOf("damaged", "lost"), c.wanting())
+        cloud.put(lost.fileName, lostBytes)
+        cloud.put(damaged.fileName, damagedBytes)
+        now += 60_000
+        c.syncOk()
+        assertEquals("lost" to "damaged", c.content("lost") to c.content("damaged"))
+    }
+
+    @Test
+    fun anotherPlaceOfABodyIsUsedWhenOneIsGone() = runTest {
+        val cloud = newCloud()
+        val body = storedBody("text")
+        val gone = cloud.plantBodies(1, body to null)
+        val there = cloud.plantBodies(2, body to null, storedBody("other") to null)
+        cloud.base(article("a1", "fx", namesContent = "text"), placeRow(body, gone), placeRow(body, there))
+        // Still listed, so it is the first tried.
+        cloud.ghostListings = { 100 }
+        cloud.delete("/${gone.fileName}")
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
+    fun aFailedDownloadStopsTheFetchWithoutFailingTheSync() = runTest {
+        val cloud = newCloud()
+        val packs = (1..3).map { cloud.plantBodies(it.toLong(), storedBody("t$it") to null) }
+        cloud.base(*(1..3).flatMap { listOf(article("a$it", "fx", namesContent = "t$it"), placeRow(storedBody("t$it"), packs[it - 1])) }.toTypedArray())
+        val requested = mutableListOf<String>()
+        cloud.downloadHook = { name ->
+            if (BodyFileName.parse(name) != null) {
+                requested += name
+                cloud.queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+            }
+        }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(1, requested.size, "the next one would fail too")
+        assertEquals(3, c.wanting().size)
+        cloud.downloadHook = null
+        now += 60_000
+        c.syncOk()
+        assertEquals(emptyList(), c.wanting())
+    }
+
+    @Test
+    fun aNetworkThatAllowsChangesOnlyKeepsTheBodiesForLater() = runTest {
+        val cloud = newCloud()
+        val c = run {
+            val net = Net()
+            val device = plainDevice("c", cloud, automaticSyncScopeFlow = net.flow)
+            device.syncOk()
+            val pack = cloud.plantBodies(1, storedBody("text") to null)
+            cloud.plantDelta(generationOf(cloud), x, 1, feed("fx"), article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+            net.set(NetworkCondition(metered = true, dataSaver = false))
+            now += 60_000
+            device.repo.sync(SyncTrigger.AUTOMATIC)
+            assertEquals(listOf("a1"), device.wanting(), "the row is there, its body waits")
+            net.set(NetworkCondition.UNRESTRICTED)
+            now += 60_000
+            device.repo.sync(SyncTrigger.AUTOMATIC)
+            device
+        }
+        assertEquals("text", c.content("a1"))
+    }
+
+    @Test
+    fun aBodyReplacedWhileItsFileIsReadIsLeftAlone() = runTest {
+        val cloud = newCloud()
+        val pack = cloud.plantBodies(1, storedBody("old") to null)
+        cloud.base(article("a1", "fx", namesContent = "old"), placeRow(storedBody("old"), pack))
+        lateinit var c: SyncDevice
+        val newer = storedBody("newer")
+        c = plainDevice("c", cloud, hook = { point, _ ->
+            if (point == SyncHookPoint.BEFORE_BODY_STORE) {
+                c.driver.execute(
+                    null,
+                    "UPDATE articles SET content = 'newer', body_hash = '${newer.hash}', held_body_hash = '${newer.hash}', body_updated_at = 999 WHERE id = 'a1'",
+                    0,
+                )
+            }
+        })
+        c.syncOk()
+        assertEquals("newer", c.content("a1"))
+        assertEquals(emptyList(), c.wanting())
+        assertTrue(c.outbox().any { it.pk == "a1" }, "the edit is still to be sent")
+    }
+
+    @Test
+    fun aFetchStoppedBetweenFilesGoesOnFromThere() = runTest {
+        val cloud = newCloud()
+        val packs = (1..2).map { cloud.plantBodies(it.toLong(), storedBody("text$it") to null) }
+        cloud.base(*(1..2).flatMap { listOf(article("a$it", "fx", namesContent = "text$it"), placeRow(storedBody("text$it"), packs[it - 1])) }.toTypedArray())
+        val counts = packs.map { cloud.countDownloads(it) }
+        var stores = 0
+        val c = plainDevice("c", cloud, hook = { point, _ -> if (point == SyncHookPoint.BEFORE_BODY_STORE && ++stores == 2) throw SimulatedCrash() })
+        assertFailsWith<SimulatedCrash> { c.repo.sync() }
+        assertEquals(1, c.wanting().size)
+        c.restart()
+        now += 60_000
+        c.syncOk()
+        assertEquals(emptyList(), c.wanting())
+        assertEquals(3, counts.sumOf { it() }, "the body stored is not fetched again")
+        assertEquals(listOf("a1", "a2"), (1..2).flatMap { c.searchIds("text$it") }.sorted(), "both are indexed")
+    }
+
+    @Test
+    fun aBodyStoredBeforeAStopIsIndexedByTheNextSyncThoughItFetchesNothing() = runTest {
+        val cloud = newCloud()
+        val packs = (1..2).map { cloud.plantBodies(it.toLong(), storedBody("text$it") to null) }
+        cloud.base(*(1..2).flatMap { listOf(article("a$it", "fx", namesContent = "text$it"), placeRow(storedBody("text$it"), packs[it - 1])) }.toTypedArray())
+        var stores = 0
+        val c = plainDevice("c", cloud, hook = { point, _ -> if (point == SyncHookPoint.BEFORE_BODY_STORE && ++stores == 2) throw SimulatedCrash() })
+        assertFailsWith<SimulatedCrash> { c.repo.sync() }
+        c.restart()
+        packs.forEach { cloud.files.remove(it.fileName) }
+        now += 60_000
+        c.syncOk()
+        assertEquals(1, c.wanting().size)
+        assertEquals(1, (1..2).sumOf { c.searchIds("text$it").size }, "the one stored is found by its body")
+    }
+
+    @Test
+    fun aFileWithPiecesOfTwoBodiesIsDownloadedOnce() = runTest {
+        val cloud = newCloud()
+        val texts = listOf("a", "b").map { it.repeat(BodyFileSchema.PIECE_BYTES + 1) }
+        val (a, b) = texts.map { storedBody(it) }
+        val packs = listOf(cloud.plantBodies(1, a to 0L..0L), cloud.plantBodies(2, a to 1L..1L, b to 0L..0L), cloud.plantBodies(3, b to 1L..1L))
+        cloud.base(
+            article("a1", "fx", namesContent = texts[0]), article("b1", "fx", namesContent = texts[1]),
+            placeRow(a, packs[0], 0, 2), placeRow(a, packs[1], 1, 2), placeRow(b, packs[1], 0, 2), placeRow(b, packs[2], 1, 2),
+        )
+        val counts = packs.map { cloud.countDownloads(it) }
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(texts, listOf("a1", "b1").map { c.content(it) })
+        assertEquals(listOf(1, 1, 1), counts.map { it() })
+    }
+
+    /** c merged every change through deltas, so it never read the base whose segment says where a body was moved to. */
+    @Test
+    fun aBodyWithoutAKnownPlaceIsLookedForInTheNewestBaseOnce() = runTest {
+        val cloud = newCloud()
+        val generation = generationOf(cloud)
+        val c = plainDevice("c", cloud)
+        cloud.plantDelta(generation, x, 1, feed("fx"), article("a1", "fx", namesContent = "text"), article("a2", "fx", namesContent = "nowhere"))
+        c.syncOk()
+        assertEquals(listOf("a1", "a2"), c.wanting())
+        val downloads = cloud.downloadCount
+        now += 60_000
+        c.syncOk()
+        assertEquals(downloads, cloud.downloadCount, "without a body file there is nothing to look for")
+
+        val pack = cloud.plantBodies(1, storedBody("text") to null)
+        val segment = segmentFile(generation, x, 1, article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+        cloud.put(segment.first.fileName, segment.second)
+        cloud.base(partRow(segment))
+        now += 60_000
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+        assertEquals(listOf("a2"), c.wanting())
+        val afterwards = cloud.downloadCount
+        now += 60_000
+        c.syncOk()
+        assertEquals(afterwards, cloud.downloadCount, "the base is not read again")
+    }
+}

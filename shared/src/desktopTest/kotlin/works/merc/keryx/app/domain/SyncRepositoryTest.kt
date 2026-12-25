@@ -1640,6 +1640,7 @@ class SyncRepositoryTest {
         a.repo.testHook = { p, _ -> if (p == SyncHookPoint.BEFORE_SEND_UPLOAD) throw SimulatedCrash() }
         assertFailsWith<SimulatedCrash> { a.repo.sync() }
         a.driver.execute(null, "INSERT INTO ks_search_pending (rowid) VALUES (77)", 0)
+        a.driver.execute(null, "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('h', 0, 1, 'p')", 0)
         // A feed's raw folder assignment is this device's data, kept across the disconnect.
         a.db.insertFolder("dz", "Z", now = 500)
         a.db.feedsQueries.updateFolder(folderId = "dz", updatedAt = 500, folderUpdatedAt = 500, id = "f2")
@@ -1656,6 +1657,8 @@ class SyncRepositoryTest {
         assertTrue(a.outbox().isEmpty())
         assertTrue(a.db.sync_bookkeepingQueries.appliedAll().executeAsList().isEmpty())
         assertTrue(a.db.sync_bookkeepingQueries.cursorAll().executeAsList().isEmpty())
+        val locations = a.driver.executeQuery(null, "SELECT COUNT(*) FROM ks_body_location", { c -> c.next(); QueryResult.Value(c.getLong(0)) }, 0).value
+        assertEquals(0L, locations, "the places are the connection's storage's")
         assertFalse(a.pendingFile(2).exists())
         assertEquals(listOf(77L), a.db.sync_bookkeepingQueries.searchPendingAll().executeAsList())
         assertEquals(listOf("f2|500|dz"), a.rawFolders())

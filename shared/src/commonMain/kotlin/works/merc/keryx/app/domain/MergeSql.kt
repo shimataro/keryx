@@ -457,6 +457,11 @@ object MergeSql {
         "INSERT OR IGNORE INTO main.ks_v2_edge (kind, v2_id, id) SELECT '$kind', v2_id, id FROM main.$table WHERE v2_id IS NOT NULL"
     }
 
+    /** Keeps where the file says the bodies of its articles are ([TransportSchema.BODY_LOCATIONS]). */
+    // A getter: [transport] and [transportFolded] are initialized from it.
+    val recordBodyLocations: String get() =
+        "INSERT OR IGNORE INTO main.ks_body_location (hash, seq, count, pack) SELECT hash, seq, count, pack FROM cloud.body_locations"
+
     /**
      * The merge statements, in order. They reference only `cloud` tables and columns present both in a
      * pre-delta database migrated to the current local schema and in a transport file, and no
@@ -496,12 +501,13 @@ object MergeSql {
      * as [all] — except that a feed's raw folder assignment is kept exactly as the file wrote it (see
      * [mergeFeedFolder]).
      */
-    val transport: List<String> = recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false)
+    val transport: List<String> =
+        recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false) + recordBodyLocations
 
     /**
      * [transport] for a receive's fold of several files, on which `TransportFiles.recordHeld` was run: which bodies of
      * exposed articles the cloud keeps is judged by the single files ([HiddenArticleSql.HELD]).
      */
     val transportFolded: List<String> =
-        recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false, folded = true)
+        recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false, folded = true) + recordBodyLocations
 }
