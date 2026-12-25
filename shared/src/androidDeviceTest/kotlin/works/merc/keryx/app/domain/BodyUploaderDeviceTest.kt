@@ -15,11 +15,14 @@ import works.merc.keryx.app.platform.BodyFiles
 import works.merc.keryx.app.platform.BodyPiece
 import works.merc.keryx.app.platform.Gzip
 import works.merc.keryx.app.platform.NeededBody
+import works.merc.keryx.app.platform.TransportConnections
+import works.merc.keryx.app.platform.TransportOpenMode
 import works.merc.keryx.app.testContext
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** [BodyUploader] reading bodies larger than Android's `CursorWindow` from the app's own database. */
@@ -51,21 +54,27 @@ class BodyUploaderDeviceTest {
         try {
             val bodies = TransportFixture.bodies
             driver.execute(null, TransportFixture.FEED_ROW, 0)
-            bodies.forEachIndexed { i, body -> TransportFixture.articleRows("a$i", body).forEach { driver.execute(null, it, 0) } }
+            // Not through the driver, which would keep the statements, and so the texts, in memory.
+            TransportConnections.open(file.absolutePath, TransportOpenMode.READ_WRITE).use { connection ->
+                bodies.forEachIndexed { i, body -> TransportFixture.articleRows("a$i", body).forEach(connection::exec) }
+            }
             val cloud = CreatedFiles(dir)
             val uploader = BodyUploader(KeryxDatabase(driver), driver, dir.absolutePath, { 5L })
-            val needed = bodies.mapIndexed { i, body -> NeededBody("a$i", body.hash, body.bytes.size.toLong()) }
+            val needed = bodies.mapIndexed { i, body -> NeededBody("a$i", body.hash, body.size.toLong()) }
             assertIs<Result.Ok<*>>(uploader.upload(cloud, needed, emptySet(), SendLimits(), SendGate(DeferralStage.FULL_SEND) { true }))
 
-            val pieces = mutableMapOf<BodyPiece, ByteArray?>()
-            for (uploaded in cloud.files) {
-                val plain = File(dir, "plain")
-                Gzip.decompressFile(uploaded.absolutePath, plain.absolutePath, Long.MAX_VALUE)
-                BodyFiles.pieces(plain.absolutePath).forEach { pieces[it] = BodyFiles.readPiece(plain.absolutePath, it) }
+            // Which unpacked file each piece is in, so that the bodies are put together one at a time.
+            val fileOf = mutableMapOf<BodyPiece, String>()
+            cloud.files.forEachIndexed { i, uploaded ->
+                val plain = File(dir, "plain$i").absolutePath
+                Gzip.decompressFile(uploaded.absolutePath, plain, Long.MAX_VALUE)
+                BodyFiles.pieces(plain).forEach { fileOf[it] = plain }
             }
-            val there = pieces.keys.groupBy { it.hash }.mapValues { (_, of) -> BodyFiles.assemble(of.sortedBy { it.seq }) { pieces[it] } }
+            val there = fileOf.keys.groupBy { it.hash }
             assertEquals(bodies.map { it.hash }.toSet(), there.keys)
-            assertTrue(there.values.all { it != null && it.matches })
+            for (pieces in there.values) {
+                assertTrue(assertNotNull(BodyFiles.assemble(pieces.sortedBy { it.seq }) { BodyFiles.readPiece(fileOf.getValue(it), it) }).matches)
+            }
         } finally {
             driver.close()
             file.deleteDbFiles()

@@ -2,6 +2,7 @@ package works.merc.keryx.app
 
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.domain.BodyFileName
+import works.merc.keryx.app.domain.BodyFileSchema
 import works.merc.keryx.app.domain.TransportFileKind
 import works.merc.keryx.app.domain.TransportMeta
 import works.merc.keryx.app.domain.TransportSchema
@@ -30,7 +31,9 @@ object TransportFixture {
     fun meta(kind: TransportFileKind): TransportMeta = TransportMeta("0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e", kind, DEVICE, 1, 1_000)
 
     /** The synced tables and those an export reads beside them, in place of a device's own database; [rows] are run on it. */
-    fun createLiveDb(path: String, rows: List<String>) = TransportConnections.open(path, TransportOpenMode.CREATE).use { c ->
+    fun createLiveDb(path: String, rows: List<String>) = createLiveDb(path, rows.asSequence())
+
+    private fun createLiveDb(path: String, rows: Sequence<String>) = TransportConnections.open(path, TransportOpenMode.CREATE).use { c ->
         TransportSchema.ddl.forEach(c::exec)
         c.exec("ALTER TABLE articles ADD COLUMN held_body_hash TEXT")
         c.exec("CREATE TABLE sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, pk2 TEXT, heavy INTEGER NOT NULL DEFAULT 0)")
@@ -44,57 +47,88 @@ object TransportFixture {
     const val FEED_ROW: String = "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) VALUES ('f1', 'https://f', 'F', 1, 1, 0)"
 
     /**
+     * A body of [size] ASCII bytes, the same ones whenever it is [read]. It does not keep them: the Android tests run with a heap
+     * of 16 MiB, so they hold one body at a time.
+     */
+    class SampleBody(private val seed: Int, val size: Int) {
+        val kind: Long = ArticleBody.KIND_CONTENT
+        val hash: String = ArticleBody.hashOf(kind, bytes())
+
+        fun read(): StoredBody = StoredBody(hash, kind, bytes())
+
+        private fun bytes(): ByteArray = Random(seed).let { r -> ByteArray(size) { ('a'.code + r.nextInt(26)).toByte() } }
+    }
+
+    /**
      * Bodies on both sides of every size that matters: the piece of a body file, what is read at once, and Android's
      * `CursorWindow` (2 MiB), which the 1.5 MiB one fits as it is but not as hexadecimal text.
      */
-    val bodies: List<StoredBody> by lazy {
-        listOf(20, 300_000, 1_572_864, 3 * 1024 * 1024 + 7).mapIndexed { i, size ->
-            val bytes = Random(i).let { r -> ByteArray(size) { ('a'.code + r.nextInt(26)).toByte() } }
-            StoredBody(ArticleBody.hashOf(ArticleBody.KIND_CONTENT, bytes), ArticleBody.KIND_CONTENT, bytes)
+    val bodies: List<SampleBody> by lazy {
+        listOf(20, 300_000, 1_572_864, 2 * 1024 * 1024 + 7).mapIndexed(::SampleBody)
+    }
+
+    /** The statements that give article [id] the text [body]: several, each made when it is asked for. */
+    fun articleRows(id: String, body: SampleBody): Sequence<String> = sequence {
+        yield(
+            "INSERT INTO articles (id, feed_id, guid, url, title, content, is_read, is_starred, cached_at, updated_at, created_at, body_updated_at, " +
+                "body_kind, body_hash, held_body_hash) VALUES ('$id', 'f1', 'g$id', 'https://a', 'A', '', 0, 0, 1, 1, 1, 1, ${body.kind}, '${body.hash}', '${body.hash}')",
+        )
+        val bytes = body.read().bytes
+        for (from in bytes.indices step TEXT_CHUNK) {
+            yield("UPDATE articles SET content = content || '${bytes.decodeToString(from, minOf(from + TEXT_CHUNK, bytes.size))}' WHERE id = '$id'")
         }
     }
 
-    /** The statements that give article [id] the text [body]: several, since the length of one is limited. */
-    fun articleRows(id: String, body: StoredBody): List<String> = listOf(
-        "INSERT INTO articles (id, feed_id, guid, url, title, content, is_read, is_starred, cached_at, updated_at, created_at, body_updated_at, " +
-            "body_kind, body_hash, held_body_hash) VALUES ('$id', 'f1', 'g$id', 'https://a', 'A', '', 0, 0, 1, 1, 1, 1, ${body.kind}, '${body.hash}', '${body.hash}')",
-    ) + body.bytes.decodeToString().chunked(400_000).map { "UPDATE articles SET content = content || '$it' WHERE id = '$id'" }
+    private const val TEXT_CHUNK = 128 * 1024
 
-    private fun assertBodies(found: List<StoredBody>) {
-        assertEquals(bodies.map { it.hash }.sorted(), found.map { it.hash }.sorted())
-        for (body in found) assertContentEquals(bodies.single { it.hash == body.hash }.bytes, body.bytes)
+    private fun assertBody(expected: SampleBody, found: StoredBody) {
+        assertEquals(expected.hash, found.hash)
+        assertContentEquals(expected.read().bytes, found.bytes)
+    }
+
+    /** Checks that [read] gives each of [bodies] for its hash, one at a time. */
+    private fun assertEachBody(read: (List<String>) -> List<StoredBody>) {
+        for (body in bodies) assertBody(body, read(listOf(body.hash)).single())
     }
 
     /** Bodies of one and of many pieces come out of a body file byte for byte, and the file passes its checks. */
     fun bodiesSurviveABodyFile(newPath: () -> String) {
         val path = newPath()
         BodyFiles.createEmpty(path, 5)
-        BodyFiles.addAll(path, bodies.flatMap { body -> (0 until BodyFiles.pieceCount(body.bytes.size)).map { body to it } })
+        // The small ones in one call, as a file is filled with many bodies.
+        val (small, large) = bodies.partition { it.size <= BodyFileSchema.PIECE_BYTES * 2 }
+        for (some in listOf(small) + large.map(::listOf)) {
+            BodyFiles.addAll(path, some.map { it.read() }.flatMap { body -> (0 until BodyFiles.pieceCount(body.bytes.size)).map { body to it } })
+        }
         val pieces = BodyFiles.pieces(path)
         assertTrue(pieces.size > bodies.size + 1)
         assertEquals(TransportValidation.Valid, BodyFiles.validate(path, BodyFileName(5, pieces.size, "0".repeat(32))))
-        val read = buildList { BodyFiles.forEachBody(path, pieces.groupBy { it.hash }.values.map { of -> of.sortedBy { it.seq } }) { add(it) } }
-        assertBodies(read)
-        val large = pieces.filter { it.hash == bodies.last().hash }.sortedBy { it.seq }
-        assertTrue(assertNotNull(BodyFiles.assemble(large) { BodyFiles.readPiece(path, it) }).matches)
+        val unread = bodies.associateBy { it.hash }.toMutableMap()
+        BodyFiles.forEachBody(path, pieces.groupBy { it.hash }.values.map { of -> of.sortedBy { it.seq } }) { assertBody(unread.remove(it.hash)!!, it) }
+        assertTrue(unread.isEmpty())
+        val largest = pieces.filter { it.hash == bodies.last().hash }.sortedBy { it.seq }
+        assertTrue(assertNotNull(BodyFiles.assemble(largest) { BodyFiles.readPiece(path, it) }).matches)
     }
 
     /** The texts a first base keeps beside, those a delta carries and those a fold takes out of it are read whole. */
     fun bodiesAreReadFromASnapshotAndAFold(newPath: () -> String) {
         val live = newPath()
-        createLiveDb(live, listOf(FEED_ROW) + bodies.flatMapIndexed { i, body -> articleRows("a$i", body) + "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a$i', 1)" })
-        val hashes = bodies.map { it.hash }
+        createLiveDb(
+            live,
+            sequenceOf(FEED_ROW) +
+                bodies.asSequence().flatMapIndexed { i, body -> articleRows("a$i", body) + "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a$i', 1)" },
+        )
 
         val snapshot = newPath()
         BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), emptyList(), emptySet(), emptySet())
-        assertEquals(bodies.associate { it.hash to it.bytes.size.toLong() }, BaseExporter.leftovers(snapshot).toMap())
-        assertBodies(BaseExporter.readLeftovers(snapshot, hashes))
+        assertEquals(bodies.associate { it.hash to it.size.toLong() }, BaseExporter.leftovers(snapshot).toMap())
+        assertEachBody { BaseExporter.readLeftovers(snapshot, it) }
 
         val delta = newPath()
         assertNotNull(DeltaExporter.exportDelta(live, delta, meta(TransportFileKind.DELTA)))
-        assertBodies(BaseExporter.carriedBodies(delta, hashes))
+        assertEachBody { BaseExporter.carriedBodies(delta, it) }
         BaseExporter.snapshotOfFold(delta, emptyList())
-        assertBodies(BaseExporter.readLeftovers(delta, hashes))
+        assertEachBody { BaseExporter.readLeftovers(delta, it) }
     }
 
     /**
