@@ -154,6 +154,28 @@ object TransportSchema {
         primaryKey = listOf("a", "b"),
     )
 
+    /**
+     * `ks_part(name, size, rows)` (version 4): the segments of a base — files holding article rows that are part of this
+     * base as if it carried them itself. [name] is a segment's file name, `size` its size in the cloud, `rows` its number of
+     * articles. A base is received only once every one of them is. Empty in any other file.
+     */
+    val KS_PART = TableSpec(
+        "ks_part",
+        listOf(req("name", ID), req("size", COUNT), req("rows", COUNT)),
+        primaryKey = listOf("name"),
+    )
+
+    /**
+     * `body_locations(hash, seq, count, pack)` (version 4): where the text of a body the file's articles name
+     * (`articles.body_hash`) is kept: piece `seq` of `count` in the body file `pack` ([BodyFileName]). A body can have
+     * several, in different body files.
+     */
+    val BODY_LOCATIONS = TableSpec(
+        "body_locations",
+        listOf(req("hash", ID), req("seq", COUNT), req("count", COUNT), req("pack", ID)),
+        primaryKey = listOf("hash", "seq", "count", "pack"),
+    )
+
     /** `ks_meta(key, value)`: the file's identity; keys are [MetaKeys]. */
     private val KS_META = TableSpec("ks_meta", listOf(req("key", ID), req("value", TEXT)), primaryKey = listOf("key"))
 
@@ -232,6 +254,9 @@ object TransportSchema {
     /** The metadata tables of the current version, present (possibly empty) in every transport file. */
     val META_TABLES: List<TableSpec> = listOf(KS_META, KS_VECTOR, KS_COVERED, KS_SEEN, KS_CHECKPOINT)
 
+    /** What a file of the current version keeps in other files: a base's segments, and its articles' bodies. */
+    val PART_TABLES: List<TableSpec> = listOf(KS_PART, BODY_LOCATIONS)
+
     /**
      * The tag / folder identity edge tables (`folder_v2_edges`, `tag_v2_edges`), present (possibly
      * empty) in every file of version 2 on: the sender's `ks_v2_edge`, split by kind.
@@ -254,7 +279,7 @@ object TransportSchema {
         1L to SYNCED_TABLES_V1 + META_TABLES_V1,
         2L to SYNCED_TABLES_V2 + V2_EDGE_TABLES + META_TABLES_V1,
         3L to SYNCED_TABLES_V2 + EDGE_TABLES + META_TABLES_V1,
-        4L to SYNCED_TABLES + EDGE_TABLES + META_TABLES,
+        4L to SYNCED_TABLES + EDGE_TABLES + META_TABLES + PART_TABLES,
     )
 
     /** The `CREATE TABLE` statements of a fresh transport file of [VERSION]. */
@@ -293,6 +318,8 @@ object TransportSchema {
                 "ALTER TABLE ks_covered ADD COLUMN ${columnDefinition(KS_COVERED.columns.single { it.name == "fork" })}",
                 createTable(KS_SEEN),
                 createTable(KS_CHECKPOINT),
+                createTable(KS_PART),
+                createTable(BODY_LOCATIONS),
             ) + listOf("body_kind", "body_hash").map { name ->
                 "ALTER TABLE articles ADD COLUMN ${columnDefinition(ARTICLES_V4.columns.single { it.name == name })}"
             },
@@ -329,7 +356,7 @@ object TransportSchema {
         /** When the file was created (Unix millis). */
         const val CREATED_AT = "created_at"
 
-        /** `delta` or `base` ([TransportFileKind.metaValue]). */
+        /** `delta`, `base` or `segment` ([TransportFileKind.metaValue]). */
         const val KIND = "kind"
 
         /** The delta's `seq` or the base's `n` (the number of the file name). */
@@ -343,14 +370,14 @@ object TransportSchema {
         "\"${column.name}\" ${column.kind.declaredType}" + (if (column.notNull) " NOT NULL" else "") +
             (column.default?.let { " DEFAULT $it" } ?: "")
 
-    private fun createTable(table: TableSpec): String {
+    internal fun createTable(table: TableSpec): String {
         val columns = table.columns.joinToString(",\n    ", transform = ::columnDefinition)
         val primaryKey = table.primaryKey.joinToString(", ") { "\"$it\"" }
         return "CREATE TABLE \"${table.name}\" (\n    $columns,\n    PRIMARY KEY ($primaryKey)\n)"
     }
 }
 
-/** Whether a transport file is a delta or a base. */
+/** Whether a transport file is a delta, a base, or a segment: a part of a base ([TransportSchema.KS_PART]). */
 enum class TransportFileKind(
     /** The kind's letter in the file name (`ks-<gen>-<token>-…`). */
     val token: String,
@@ -359,6 +386,7 @@ enum class TransportFileKind(
 ) {
     DELTA("d", "delta"),
     BASE("b", "base"),
+    SEGMENT("s", "segment"),
     ;
 
     companion object {
@@ -422,9 +450,14 @@ data class TransportFileName(
             return "ks-$generation-"
         }
 
-        /** Parses [name], or returns `null` for anything that is not exactly a transport file name. */
-        fun parse(name: String): TransportFileName? {
-            val match = SyncFileNames.TRANSPORT.matchEntire(name) ?: return null
+        /** Parses [name], or returns `null` for anything that is not exactly a delta's or a base's name. */
+        fun parse(name: String): TransportFileName? = parse(name, SyncFileNames.TRANSPORT)
+
+        /** Parses [name], or returns `null` for anything that is not exactly a segment's name. */
+        fun parseSegment(name: String): TransportFileName? = parse(name, SyncFileNames.SEGMENT)
+
+        private fun parse(name: String, pattern: Regex): TransportFileName? {
+            val match = pattern.matchEntire(name) ?: return null
             val (generation, token, device, number, createdAt, hash) = match.destructured
             return TransportFileName(
                 generation = generation,
@@ -460,7 +493,7 @@ data class TransportMeta(
     fun fileName(sha256: String): TransportFileName =
         TransportFileName(generation, kind, device, number, createdAt, sha256.lowercase().take(TRANSPORT_HASH_HEX_DIGITS))
 
-    /** The name without its hash, `ks-<gen>-<d|b>-<dev>-<number>-<createdAt>` — what a base's own chain entry carries. */
+    /** The name without its hash, `ks-<gen>-<d|b|s>-<dev>-<number>-<createdAt>` — what a base's own chain entry carries. */
     val namePrefix: String get() = "ks-$generation-${kind.token}-$device-$number-$createdAt"
 
     /** The `ks_meta` rows, key to value. */

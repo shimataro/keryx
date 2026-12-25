@@ -185,6 +185,12 @@ upgrade has fixed the bug.
 ./gradlew :shared:desktopTest :composeApp:desktopTest
 ```
 
+`:shared:desktopTest` runs up to two test classes at once, each in a JVM of its own (`maxParallelForks` in
+`shared/build.gradle.kts`). So a test there must not write to a path another test may use: pass a directory of its own to
+whatever takes one (`SyncRepository`'s `tempDir` and `dataDir`), or use `File.createTempFile`. Gradle hands the classes to
+the two JVMs by turns, in order of name, and never splits one, so one very long class leaves the other JVM idle at the end;
+that is why the simulation is in two classes whose names come next to each other.
+
 Android has three separate instrumented suites, easy to conflate since not all of them are wired
 into CI:
 
@@ -590,7 +596,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
   the cloud gets it once the article is seen again, in every arrival order — a star unaware of the deletion, an older
   build's star sent without the body, an undelete, a fold of a starred and a hidden row, a star received from a left generation —
   and each device sends it at most once
-- the multi-device simulation (`SyncSimulationTest`): three devices with their own databases share one
+- the multi-device simulation (`SyncSimulationTest`, and `SyncSimulationFaultTest` for clocks apart, clones and listings
+  that miss files): three devices with their own databases share one
   `FakeCloudStorage` whose listing lags, repeats names and shows deleted files; seeded random operations (subscribing
   and unsubscribing through `FeedRepository` over a `MockEngine` feed, renaming, folders, tags, read/unread, star/unstar,
   cache cleanup, a global setting) interleave with syncs in random order, syncs interrupted at every hook point (then a

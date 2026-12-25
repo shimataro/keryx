@@ -151,6 +151,13 @@ const val SYNC_POINTER_MAX_BYTES = 64L * 1024
  */
 const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
+/**
+ * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build is to write per
+ * file (4 MiB and 16 MiB), so that a later build can write larger files without older ones taking them for damaged.
+ */
+const val KS_RECEIVE_MAX_GZ_BYTES = 16L * 1024 * 1024
+const val KS_RECEIVE_MAX_BYTES = 64L * 1024 * 1024
+
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100
 
@@ -515,6 +522,23 @@ const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
  * once that clock was set. Never read here, and removed when [SYNC_STATE_KS_RECEIVED_SERVER_AT] is written.
  */
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
+
+/**
+ * How many body files a sync may be refused before it takes the storage not to serve any and downloads no more of them.
+ * Looking for places, it may be refused as many bases and segments, counted on their own: body files refused at every sync
+ * must not keep the places of other bodies from being found.
+ */
+const val KS_BODY_FETCH_MAX_REFUSED = 3
+
+/**
+ * The names (comma-separated) of the bases and segments whose body places this device has read again for a body it had no place
+ * for (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once: every listed one, and the last
+ * [KS_BODY_PLACES_READ_UNLISTED_MAX] the listing did not show.
+ */
+const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
+
+/** How many names no listing shows any more [SYNC_STATE_KS_BODY_PLACES_READ] keeps; one dropped is only read once more. */
+const val KS_BODY_PLACES_READ_UNLISTED_MAX = 100
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"

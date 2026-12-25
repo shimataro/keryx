@@ -18,7 +18,7 @@ object ArticleBody {
     const val KIND_CONTENT = 2L
 
     /** Digits of the SHA-256 kept: 128 bits, far beyond any chance of two bodies sharing one. */
-    private const val HASH_HEX_DIGITS = 32
+    const val HASH_HEX_DIGITS = 32
 
     private const val REPLACEMENT = '\uFFFD'
 

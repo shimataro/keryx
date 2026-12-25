@@ -9,6 +9,11 @@ ALTER TABLE articles ADD COLUMN held_body_hash TEXT;
 CREATE INDEX idx_articles_body_unhashed ON articles(held_body_hash)
     WHERE held_body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL);
 
+-- The rows naming a body whose text is not here (held_body_hash holds an older one, or none), found by that body
+-- (domain/BodyFetcher): normally none.
+CREATE INDEX idx_articles_body_wanted ON articles(body_hash)
+    WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash;
+
 -- The body is watched by its name, and the text held by its own, instead of by the text.
 DROP TRIGGER ks_capture_articles_update;
 
@@ -43,3 +48,13 @@ BEGIN
             OR old.body_updated_at IS NOT new.body_updated_at
         THEN 1 ELSE 0 END);
 END;
+
+-- Where the cloud keeps the text of a body (articles.body_hash): piece seq of count in the body file pack. Learned from the
+-- sync files merged, and gone with the connection. A body can have several places.
+CREATE TABLE ks_body_location (
+    hash  TEXT    NOT NULL,
+    seq   INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    pack  TEXT    NOT NULL,
+    PRIMARY KEY (hash, seq, count, pack)
+) WITHOUT ROWID;

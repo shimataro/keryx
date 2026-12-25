@@ -196,6 +196,16 @@ object TransportFiles {
             val state = readState(connection, "main")
             val format = meta[TransportSchema.MetaKeys.FORMAT]?.toLongOrNull() ?: 0L
             SyncValidationSql.coverageProblem(target.name, format, state)?.let { return TransportValidation.Corrupt(it) }
+            val packs = connection.queryRows("SELECT DISTINCT pack FROM body_locations").map { it.single().orEmpty() }
+            SyncValidationSql.partsProblem(target.name, connection.partNames(), packs)?.let { return TransportValidation.Corrupt(it) }
+            if (connection.queryRows(SyncValidationSql.pieceViolationQuery("body_locations")).isNotEmpty()) {
+                return TransportValidation.Corrupt("body_locations holds a piece beyond its count")
+            }
+            // A segment's articles refer to feeds of the base that names it, so check 9 is made when it is merged.
+            if (target.name.kind == TransportFileKind.SEGMENT) {
+                val filled = SyncValidationSql.segmentRowChecks.firstOrNull { (_, query) -> connection.queryRows(query).isNotEmpty() }
+                return filled?.let { TransportValidation.Corrupt("a segment carries ${it.first} rows") } ?: TransportValidation.Valid
+            }
         }
         // Check 9.
         val closureChecks = when (target) {
@@ -283,6 +293,8 @@ object TransportFiles {
                                         ),
                                 )
                             }
+                            // A segment covers nothing itself: the base naming it does.
+                            TransportFileKind.SEGMENT -> Unit
                             TransportFileKind.BASE -> {
                                 val input = readState(connection, "src")
                                 state = state.combine(input)
@@ -413,6 +425,25 @@ object TransportFiles {
                 format = connection.metaValue("main", TransportSchema.MetaKeys.FORMAT)?.toLongOrNull(),
             )
         }
+
+    /** The segments the base at [path] names, in name order. */
+    fun segments(path: String): List<TransportFileName> =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { it.partNames() }
+            .map { checkNotNull(TransportFileName.parseSegment(it)) { "Malformed segment name" } }
+
+    /** The ids of the feeds in the file at [path]. */
+    fun feedIds(path: String): Set<String> = ids(path, "SELECT id FROM feeds")
+
+    /** The ids of the feeds the articles in the file at [path] are of. */
+    fun articleFeeds(path: String): Set<String> = ids(path, "SELECT DISTINCT feed_id FROM articles")
+
+    private fun ids(path: String, query: String): Set<String> =
+        TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
+            connection.queryRows(query).mapTo(mutableSetOf()) { it.single().orEmpty() }
+        }
+
+    private fun TransportConnection.partNames(): List<String> =
+        queryRows("SELECT name FROM ks_part ORDER BY name").map { it.single().orEmpty() }
 
     /** The coverage tables of the file attached as [schema] (`main` or `src`), of [TransportSchema.VERSION]. */
     private fun readState(connection: TransportConnection, schema: String): CoverageState {

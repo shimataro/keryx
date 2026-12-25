@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import works.merc.keryx.app.core.isKeryxSyncFileName
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -15,10 +16,22 @@ class TransportSchemaTest {
 
     @Test
     fun deltaAndBaseNamesRoundTrip() {
-        for (kind in TransportFileKind.entries) {
+        for (kind in listOf(TransportFileKind.DELTA, TransportFileKind.BASE)) {
             val name = TransportFileName(gen, kind, dev, 42, 1_700_000_000_123, "0123456789ab")
             assertEquals("ks-$gen-${kind.token}-$dev-42-1700000000123-0123456789ab.db.gz", name.fileName)
             assertEquals(name, TransportFileName.parse(name.fileName))
+        }
+    }
+
+    @Test
+    fun aSegmentsNameIsReadOnlyAsASegments() {
+        val name = TransportFileName(gen, TransportFileKind.SEGMENT, dev, 42, 1_700_000_000_123, "0123456789abcdef".repeat(2))
+        assertEquals("ks-$gen-s-$dev-42-1700000000123-${name.hash}.db.gz", name.fileName)
+        assertEquals(name, TransportFileName.parseSegment(name.fileName))
+        assertNull(TransportFileName.parse(name.fileName))
+        assertTrue(isKeryxSyncFileName(name.fileName))
+        for (kind in listOf(TransportFileKind.DELTA, TransportFileKind.BASE)) {
+            assertNull(TransportFileName.parseSegment(name.copy(kind = kind).fileName))
         }
     }
 

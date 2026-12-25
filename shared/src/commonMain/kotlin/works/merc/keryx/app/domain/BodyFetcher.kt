@@ -1,0 +1,375 @@
+package works.merc.keryx.app.domain
+
+import app.cash.sqldelight.TransacterImpl
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
+import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
+import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudStorage
+import works.merc.keryx.app.data.local.articleVisibleSql
+import works.merc.keryx.app.platform.BodyFiles
+import works.merc.keryx.app.platform.FileIO
+import works.merc.keryx.app.platform.StoredBody
+import works.merc.keryx.app.platform.TransportValidation
+
+/**
+ * Fetches the text of the bodies articles name (`articles.body_hash`) and this device does not hold, from the body files
+ * (`ks_body_location`) that keep them.
+ *
+ * Only a visible article's body is fetched: a hidden one waits until the article is visible again. A body is found and
+ * stored by its hash alone, never by article id or feed, so it reaches the right rows whatever they were re-keyed to
+ * meanwhile, and a row that names another body by then is left alone. What cannot be had — a file not there, damaged,
+ * not reachable — leaves the articles wanting it, which the next call sees; nothing here fails a sync.
+ */
+internal class BodyFetcher(
+    private val driver: SqlDriver,
+    private val tempDir: String,
+    private val testHook: () -> (suspend (SyncHookPoint, String) -> Unit)? = { null },
+    /** Most body bytes stored in one transaction, so the write lock is held briefly; for tests to lower. */
+    private val batchMaxBytes: Int = BATCH_MAX_BYTES,
+) {
+    private val transacter = object : TransacterImpl(driver) {}
+
+    /** Where one piece of a body is kept. */
+    private data class Place(val seq: Long, val count: Long, val pack: BodyFileName)
+
+    /** One call's body files: those unpacked and checked, by name, and those that could not be had. */
+    private inner class Files(private val cloud: CloudStorage, val listed: Map<BodyFileName, CloudFileEntry>) {
+        val unpacked = mutableMapOf<BodyFileName, String>()
+        val failed = mutableSetOf<BodyFileName>()
+
+        /** By body: the places whose file, though it could be had, does not hold the piece they say. */
+        val rejected = mutableMapOf<String, MutableSet<Place>>()
+
+        /** By body: the places whose pieces, all there, did not make it up together. Which one is wrong is not known. */
+        val mismatched = mutableMapOf<String, MutableSet<List<Place>>>()
+
+        /** Set once a download failed for a reason that would fail the next one too: no further one is tried. */
+        var unreachable = false
+
+        /** How many files could not be downloaded, and are not known to be gone. */
+        var refused = 0
+            private set
+        private var next = 0
+
+        /** The unpacked file, downloading it first; `null` when it cannot be had. */
+        suspend fun get(name: BodyFileName): String? {
+            unpacked[name]?.let { return it }
+            val path = FileIO.join(tempDir, "ks-bodies-${next++}.db")
+            var valid = false
+            try {
+                valid = download(name, path)
+                if (valid) unpacked[name] = path else failed += name
+            } finally {
+                deleteBestEffort("$path.gz")
+                if (!valid) deleteDbBestEffort(path)
+            }
+            return if (valid) path else null
+        }
+
+        private suspend fun download(name: BodyFileName, path: String): Boolean {
+            // A file failing its check is downloaded once more, as every sync file is.
+            repeat(2) {
+                val entry = listed[name]
+                if (entry != null && entry.size > KS_RECEIVE_MAX_GZ_BYTES) {
+                    Log.warn(TAG, "Sync: body file $name is of ${entry.size} bytes, more than any has; it is not downloaded")
+                    return false
+                }
+                val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz") else cloud.download(cloudPathOf(name.fileName), "$path.gz")
+                if (downloaded is Result.Err) {
+                    // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
+                    // all, but not that of several in one call.
+                    val lookup = cloud.metadata(cloudPathOf(name.fileName))
+                    if ((lookup !is Result.Ok || lookup.value != null) && ++refused >= KS_BODY_FETCH_MAX_REFUSED) unreachable = true
+                    Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
+                    return false
+                }
+                val verdict = try {
+                    unpackSyncFile("$path.gz", path, name.hash, SyncFileLimits.PART).let {
+                        if (it.isEmpty()) BodyFiles.validate(path, name) else TransportValidation.Corrupt(it)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A local fault (a full disk, say), which the next file would meet as well.
+                    Log.warn(TAG, "Sync: body file $name could not be unpacked; the next sync tries again", e)
+                    unreachable = true
+                    return false
+                }
+                if (verdict == TransportValidation.Valid) return true
+                if (verdict is TransportValidation.TooNew) {
+                    Log.warn(TAG, "Sync: body file $name is of version ${verdict.version}, which only a newer build reads")
+                    return false
+                }
+                val problem = verdict.toString()
+                Log.warn(TAG, "Sync: body file $name failed its check: $problem")
+            }
+            return false
+        }
+
+        fun discard(names: Collection<BodyFileName>) {
+            for (name in names) unpacked.remove(name)?.let(::deleteDbBestEffort)
+        }
+    }
+
+    /**
+     * Fetches every body a visible article wants, the newest articles' first, one body file after another, and returns
+     * whether it stored any (the caller then indexes them). [mayTransfer] is asked before each download; once it says no,
+     * the rest waits. [reread] is asked for more places when a body has none that can be used, and returns whether
+     * it looked at anything new.
+     */
+    suspend fun fetchWanted(
+        cloud: CloudStorage,
+        listed: Map<BodyFileName, CloudFileEntry>,
+        mayTransfer: suspend () -> Boolean,
+        reread: suspend () -> Boolean = { false },
+    ): Boolean {
+        if (wanted().isEmpty()) return false
+        val files = Files(cloud, listed)
+        // The bodies settled in this call: found as their hash names them, and stored where still wanted.
+        val settled = mutableSetOf<String>()
+        try {
+            var stored = false
+            while (true) {
+                val pass = Pass(files, places(), settled)
+                stored = pass.run(wanted() - settled, mayTransfer) || stored
+                if (pass.stopped && !files.unreachable || (wanted() - settled).isEmpty()) return stored
+                // Also after too many refusals: files refused at every sync must not keep the other places from ever being
+                // known. They are used from the next sync on.
+                if (!reread() || files.unreachable) return stored
+            }
+        } finally {
+            files.discard(files.unpacked.keys.toList())
+        }
+    }
+
+    /** One walk over the wanted bodies with the [places] known when it began; what it settles is added to [settled]. */
+    private inner class Pass(
+        private val files: Files,
+        private val places: Map<String, List<Place>>,
+        private val settled: MutableSet<String>,
+    ) {
+        /** Set when no further file can be had now: the network does not allow it, or the storage is not reachable. */
+        var stopped = false
+            private set
+
+        /** Every body any article wants: one a file at hand holds is stored in a hidden article too, at no transfer. */
+        private val open = strings("SELECT body_hash FROM articles WHERE $WANTED;").toSet()
+        private var stored = false
+
+        suspend fun run(wanted: List<String>, mayTransfer: suspend () -> Boolean): Boolean {
+            var order = if (files.refused > 0) wanted.shuffled() else wanted
+            var lastUse = lastUse(order)
+            var index = 0
+            while (index < order.size) {
+                currentCoroutineContext().ensureActive()
+                val hash = order[index]
+                val refusedBefore = files.refused
+                fetch(hash, mayTransfer)
+                if (stopped) break
+                // From a refusal on, everything goes in any order, this body's other places among the rest ([choose] mixes
+                // them as well): in a fixed one, the same files refused at every sync would stop each at the same place,
+                // and never let it reach the others.
+                if (files.refused > refusedBefore) {
+                    order = order.subList(0, index + 1) + (order.subList(index + 1, order.size) + hash).shuffled()
+                    lastUse = lastUse(order)
+                }
+                files.discard(files.unpacked.keys.filter { (lastUse[it] ?: -1) <= index })
+                index++
+            }
+            return stored
+        }
+
+        /** Until which body of [order] a file is kept: the last one with a piece of several in it. Whole ones are stored at once. */
+        private fun lastUse(order: List<String>): Map<BodyFileName, Int> = buildMap {
+            order.forEachIndexed { i, hash -> places[hash].orEmpty().filter { it.count > 1 }.forEach { put(it.pack, i) } }
+        }
+
+        /**
+         * Stores [hash] from the first places whose files can all be had, unless an earlier body's file already did. A refused
+         * file ends it for now: the others get their turn before another place is tried ([run]).
+         */
+        private suspend fun fetch(hash: String, mayTransfer: suspend () -> Boolean) {
+            val refusedBefore = files.refused
+            while (hash !in settled && files.refused == refusedBefore) {
+                val chosen = choose(hash, places[hash].orEmpty(), files) ?: return
+                for (pack in chosen.map { it.pack }.distinct()) {
+                    if (pack in files.unpacked) continue
+                    stopped = !mayTransfer()
+                    if (stopped) return
+                    val path = files.get(pack) ?: break
+                    storeWhole(pack, path)
+                }
+                stopped = files.unreachable
+                if (stopped) return
+                if (chosen.all { it.pack in files.unpacked } && hash !in settled) storePieced(hash, chosen)
+            }
+        }
+
+        /** Stores every wanted body [pack] (unpacked at [path]) holds whole. */
+        private suspend fun storeWhole(pack: BodyFileName, path: String) {
+            val whole = BodyFiles.pieces(path).filter { it.hash in open && it.hash !in settled }.groupBy { it.hash to it.count }.values
+                .filter { it.size.toLong() == it.first().count }.distinctBy { it.first().hash }
+            var from = 0
+            while (from < whole.size) {
+                var until = from
+                var bytes = 0L
+                while (until < whole.size && (until == from || bytes + whole[until].first().size <= batchMaxBytes)) {
+                    bytes += whole[until++].first().size
+                }
+                val batch = mutableListOf<StoredBody>()
+                BodyFiles.forEachBody(path, whole.subList(from, until)) { batch += it }
+                store(pack, batch)
+                from = until
+            }
+        }
+
+        /**
+         * Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand — or notes what is wrong with
+         * these places, so that [choose] gives others.
+         */
+        private suspend fun storePieced(hash: String, chosen: List<Place>) {
+            val bytes = chosen.map { place ->
+                val path = files.unpacked.getValue(place.pack)
+                BodyFiles.pieces(path).singleOrNull { it.hash == hash && it.seq == place.seq && it.count == place.count }?.let { it to path }
+            }
+            val pieces = bytes.filterNotNull().toMap()
+            val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
+            if (body != null) store(chosen.first().pack, listOf(body))
+            if (hash in settled) return
+            Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
+            val absent = chosen.filterIndexed { i, _ -> bytes[i] == null }
+            if (absent.isNotEmpty()) files.rejected.getOrPut(hash) { mutableSetOf() } += absent
+            else files.mismatched.getOrPut(hash) { mutableSetOf() } += listOf(chosen)
+        }
+
+        private suspend fun store(pack: BodyFileName, bodies: List<StoredBody>) {
+            val sound = bodies.filter { body -> body.matches.also { if (!it) Log.warn(TAG, "Sync: a body in $pack is not the one ${body.hash} names") } }
+            if (sound.isEmpty()) return
+            testHook()?.invoke(SyncHookPoint.BEFORE_BODY_STORE, pack.fileName)
+            if (storeInRows(sound)) stored = true
+            sound.mapTo(settled) { it.hash }
+        }
+    }
+
+    /**
+     * One place for each piece of the body [hash], all of the same cut, out of [places]: none in a file that could not be had
+     * or that lacks the piece, and not all of them together found not to make the body up. `null` when there is no such
+     * choice (left), or after [MAX_MISMATCHES] that did not. A place the listing shows is preferred — one it does not show may
+     * be gone — until a file was refused: from then on they are taken in any order ([Pass.run]).
+     */
+    private fun choose(hash: String, places: List<Place>, files: Files): List<Place>? {
+        val rejected = files.rejected[hash].orEmpty()
+        val mismatched = files.mismatched[hash].orEmpty()
+        if (mismatched.size >= MAX_MISMATCHES) return null
+        val order = compareBy<Place>({ it.pack !in files.listed }, { it.pack.fileName })
+        return places.filter { it.pack !in files.failed && it !in rejected }.groupBy { it.count }.toList().sortedBy { it.first }
+            .firstNotNullOfOrNull { (count, cut) ->
+                val bySeq = cut.groupBy { it.seq }
+                if (bySeq.size.toLong() != count) return@firstNotNullOfOrNull null
+                val options = bySeq.entries.sortedBy { it.key }.map { if (files.refused > 0) it.value.shuffled() else it.value.sortedWith(order) }
+                combinations(options).firstOrNull { it !in mismatched }
+            }
+    }
+
+    /**
+     * Every way to take one place of each of [options], from the first ones on: those with fewer others taken come first,
+     * since one wrong piece is likelier than several.
+     */
+    private fun combinations(options: List<List<Place>>): Sequence<List<Place>> = sequence {
+        for (others in 0..options.count { it.size > 1 }) yieldWith(others, options, options.map { it.first() }, from = 0)
+    }
+
+    /** [taken] with [others] of its places from the index [from] on replaced, in every way. */
+    private suspend fun SequenceScope<List<Place>>.yieldWith(others: Int, options: List<List<Place>>, taken: List<Place>, from: Int) {
+        if (others == 0) return yield(taken)
+        for (i in from until options.size) {
+            for (other in options[i].drop(1)) {
+                yieldWith(others - 1, options, taken.toMutableList().also { it[i] = other }, i + 1)
+            }
+        }
+    }
+
+    /**
+     * Stores each of [bodies] in the rows that name it and do not hold it, in one transaction, and registers them for the
+     * search index. Wrapped in `sync_merging`, so nothing is recorded in the outbox: every device can fetch the same.
+     * Returns whether any row changed.
+     */
+    private fun storeInRows(bodies: List<StoredBody>): Boolean {
+        val changed = transacter.transactionWithResult {
+            driver.execute(null, "INSERT INTO sync_merging (flag) VALUES (1);", 0)
+            var rows = 0L
+            for (body in bodies) {
+                driver.execute(null, "INSERT OR IGNORE INTO ks_search_pending (rowid) SELECT rowid FROM articles WHERE $WANTED AND body_hash = ?;", 1) {
+                    bindString(0, body.hash)
+                }
+                // Cast from bytes, so the text is stored exactly as hashed on every platform.
+                rows += driver.execute(
+                    null,
+                    "UPDATE articles SET content = CAST(? AS TEXT), summary = CAST(? AS TEXT), held_body_hash = body_hash " +
+                        "WHERE $WANTED AND body_hash = ?;",
+                    3,
+                ) {
+                    bindBytes(0, body.bytes.takeIf { body.kind == ArticleBody.KIND_CONTENT })
+                    bindBytes(1, body.bytes.takeIf { body.kind == ArticleBody.KIND_SUMMARY })
+                    bindString(2, body.hash)
+                }.value
+            }
+            if (rows > 0) driver.execute(null, MARK_INDEX_PENDING_SQL, 0)
+            driver.execute(null, "DELETE FROM sync_merging;", 0)
+            rows > 0
+        }
+        if (changed) driver.notifyListeners("articles")
+        return changed
+    }
+
+    /** The bodies visible articles want, the newest article's first. */
+    private fun wanted(): List<String> =
+        strings("SELECT body_hash FROM articles WHERE $WANTED AND ${articleVisibleSql()} ORDER BY published_at DESC, created_at DESC, id;").distinct()
+
+    /** The places of every wanted body. */
+    private fun places(): Map<String, List<Place>> {
+        val places = mutableMapOf<String, MutableList<Place>>()
+        driver.executeQuery(
+            null,
+            "SELECT hash, seq, count, pack FROM ks_body_location WHERE hash IN (SELECT body_hash FROM articles WHERE $WANTED);",
+            { cursor ->
+                while (cursor.next().value) {
+                    val pack = BodyFileName.parse(cursor.getString(3)!!) ?: continue
+                    places.getOrPut(cursor.getString(0)!!) { mutableListOf() } += Place(cursor.getLong(1)!!, cursor.getLong(2)!!, pack)
+                }
+                QueryResult.Unit
+            },
+            0,
+        )
+        return places
+    }
+
+    private fun strings(sql: String): List<String> = driver.executeQuery(
+        null,
+        sql,
+        { cursor -> QueryResult.Value(buildList { while (cursor.next().value) add(cursor.getString(0)!!) }) },
+        0,
+    ).value
+
+    private companion object {
+        const val TAG = "BodyFetcher"
+        const val BATCH_MAX_BYTES = 4 * 1024 * 1024
+
+        /**
+         * How many choices of places that do not make a body up are tried in one call: each reads the whole body, and their
+         * number grows exponentially with its pieces. It takes files whose pieces are wrong although the files are as written.
+         */
+        const val MAX_MISMATCHES = 64
+
+        /** A row naming a body it does not hold; exactly the terms of `idx_articles_body_wanted`. */
+        const val WANTED = "body_hash IS NOT NULL AND held_body_hash IS NOT body_hash"
+    }
+}
