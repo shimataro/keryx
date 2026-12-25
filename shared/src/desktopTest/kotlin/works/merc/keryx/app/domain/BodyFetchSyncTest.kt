@@ -501,6 +501,27 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("text", c.content("a1"))
     }
 
+    @Test
+    fun aBaseNotAllThereIsLookedAtOncePerSync() = runTest {
+        val cloud = newCloud()
+        val generation = generationOf(cloud)
+        val c = plainDevice("c", cloud)
+        cloud.plantBodies(1, storedBody("other") to null)
+        cloud.plantDelta(generation, x, 1, feed("fx"), article("a1", "fx", namesContent = "nowhere"))
+        c.syncOk()
+        cloud.base()
+        cloud.plantBase(generation, "1eeeeeee-ffff-4fff-bfff-ffffffffffff", mapOf(x to 1L), feed("fx"))
+        val missing = segmentFile(generation, y, 1, article("a1", "fx", namesContent = "nowhere"))
+        cloud.plantBase(generation, y, mapOf(x to 1L), feed("fx"), partRow(missing))
+        val lookups = AtomicInteger()
+        cloud.downloadHook = { if (it == missing.first.fileName) lookups.incrementAndGet() }
+        for (sync in 1..2) {
+            now += 60_000
+            c.syncOk()
+            assertEquals(sync, lookups.get(), "once a sync, and again in the next")
+        }
+    }
+
     /** A listing can lag: a base it leaves out once is not gone, and must not be read all over again when it is back. */
     @Test
     fun aBaseReadForPlacesIsNotReadAgainAfterAListingLeftItOut() = runTest {

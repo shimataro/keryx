@@ -1776,11 +1776,12 @@ internal class DeltaSync(
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<Unit> {
+        val unreadable = mutableSetOf<TransportFileName>()
         val stored = bodyFetcher.fetchWanted(
             cloud,
             listing.bodyFiles,
             mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.DOWNLOADING) } },
-            reread = { rereadBodyLocations(cloud, listing, downloads, bulkTransferAllowed) },
+            reread = { rereadBodyLocations(cloud, listing, downloads, unreadable, bulkTransferAllowed) },
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
@@ -1790,12 +1791,14 @@ internal class DeltaSync(
      * for, its segments included, and returns whether it did: a device that merged every change through deltas never
      * reads the base that says where a body was moved to. Nothing else of the base is merged or recorded. A base not all
      * there, or unusable, is left for a later sync, and an older one read instead: it may stay so forever. Any other
-     * failure ends it until the next sync (logged): the bodies wait either way.
+     * failure ends it until the next sync (logged): the bodies wait either way. [unreadable] keeps the bases passed over, so
+     * that a sync calling this several times looks at each once.
      */
     private suspend fun rereadBodyLocations(
         cloud: CloudStorage,
         listing: Listing,
         downloads: Downloads,
+        unreadable: MutableSet<TransportFileName>,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Boolean {
         // Without a body file there is nothing a place could name.
@@ -1804,7 +1807,7 @@ internal class DeltaSync(
         // A listing can lag, so one not showing a base does not make it unread: a number of those are kept.
         val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
         val read = omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
-        for (base in listing.bases.keys.filter { it.fileName !in read }.sortedWith(compareBy({ it.createdAt }, { it.fileName })).asReversed()) {
+        for (base in listing.bases.keys.filter { it.fileName !in read && it !in unreadable }.sortedWith(compareBy({ it.createdAt }, { it.fileName })).asReversed()) {
             if (!bulkTransferAllowed()) return false
             when (val result = readPlacesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
                 is Result.Ok -> if (result.value) {
@@ -1817,6 +1820,7 @@ internal class DeltaSync(
                     if (result.exception !is CloudDataIncompatibleException && result.exception !is SchemaVersionException) return false
                 }
             }
+            unreadable += base
         }
         return false
     }
