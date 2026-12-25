@@ -63,6 +63,15 @@ class BodyFilesTest {
         }
     }
 
+    /** What a single piece belongs to cannot be checked by its bytes, but a hash that names nothing can. */
+    @Test
+    fun aPieceOfABodyWithAMalformedHashIsCorrupt() {
+        val body = body("x".repeat(2 * BodyFileSchema.PIECE_BYTES))
+        val file = file().also { BodyFiles.add(it.absolutePath, body, untilSeq = 1) }
+        connect(file).use { c -> c.createStatement().use { it.execute("UPDATE bodies SET hash = 'not a hash'") } }
+        assertIs<TransportValidation.Corrupt>(BodyFiles.validate(file.absolutePath, name))
+    }
+
     @Test
     fun aDamagedOrForeignFileIsCorruptAndANewerOneTooNew() {
         for (broken in listOf(

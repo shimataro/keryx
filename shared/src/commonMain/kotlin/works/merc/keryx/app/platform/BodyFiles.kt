@@ -88,6 +88,8 @@ object BodyFiles {
             return TransportValidation.Corrupt("bodies holds a piece beyond its count")
         }
         for ((hash, pieces) in pieces(connection).groupBy { it.hash }) {
+            // Also of a body held in part, whose bytes cannot be checked here.
+            if (!HASH.matches(hash)) return TransportValidation.Corrupt("bodies holds a malformed hash")
             val whole = pieces.groupBy { it.count }.values.firstOrNull { it.size.toLong() == it.first().count } ?: continue
             val problem = whole.any { it.kind != whole.first().kind || it.size != whole.first().size } ||
                 read(connection, whole.sortedBy { it.seq })?.matches != true
