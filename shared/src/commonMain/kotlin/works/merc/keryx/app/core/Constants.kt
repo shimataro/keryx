@@ -523,7 +523,11 @@ const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
  */
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
-/** How many body files — and, looking for places, bases and segments — a sync may be refused before it takes the storage not to serve any. */
+/**
+ * How many body files a sync may be refused before it takes the storage not to serve any and downloads no more of them.
+ * Looking for places, it may be refused as many bases and segments, counted on their own: body files refused at every sync
+ * must not keep the places of other bodies from being found.
+ */
 const val KS_BODY_FETCH_MAX_REFUSED = 3
 
 /**
