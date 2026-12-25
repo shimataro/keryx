@@ -524,10 +524,14 @@ const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /**
- * The names (comma-separated) of the listed bases whose body places this device has read again for a body it had no place
- * for (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once.
+ * The names (comma-separated) of the bases whose body places this device has read again for a body it had no place for
+ * (`domain/DeltaSync.rereadBodyLocations`), so each is read for that at most once: every listed one, and the last
+ * [KS_BODY_PLACES_READ_UNLISTED_MAX] the listing did not show.
  */
 const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
+
+/** How many names no listing shows any more [SYNC_STATE_KS_BODY_PLACES_READ] keeps; one dropped is only read once more. */
+const val KS_BODY_PLACES_READ_UNLISTED_MAX = 100
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"

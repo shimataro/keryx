@@ -12,6 +12,7 @@ import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import works.merc.keryx.app.platform.StoredBody
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -25,6 +26,7 @@ import kotlin.test.assertTrue
 internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
 
     private val x = "0fffffff-ffff-4fff-bfff-ffffffffffff"
+    private val y = "1fffffff-ffff-4fff-bfff-ffffffffffff"
 
     private fun TestScope.plainDevice(
         label: String,
@@ -346,5 +348,34 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         now += 60_000
         c.syncOk()
         assertEquals(afterwards, cloud.downloadCount, "the base is not read again")
+    }
+
+    /** A listing can lag: a base it leaves out once is not gone, and must not be read all over again when it is back. */
+    @Test
+    fun aBaseReadForPlacesIsNotReadAgainAfterAListingLeftItOut() = runTest {
+        val cloud = newCloud()
+        val generation = generationOf(cloud)
+        val c = plainDevice("c", cloud)
+        cloud.plantBodies(1, storedBody("other") to null)
+        cloud.plantDelta(generation, x, 1, feed("fx"), article("a1", "fx", namesContent = "nowhere"))
+        val first = cloud.base()
+        val ofFirst = AtomicInteger()
+        val ofSecond = AtomicInteger()
+        c.syncOk()
+        assertEquals(listOf("a1"), c.wanting())
+        now += 60_000
+        c.syncOk()
+
+        val second = cloud.plantBase(generation, y, mapOf(x to 1L), feed("fx"))
+        cloud.downloadHook = { if (it == first.fileName) ofFirst.incrementAndGet() else if (it == second.fileName) ofSecond.incrementAndGet() }
+        cloud.listingHides = { it == first.fileName }
+        now += 60_000
+        c.syncOk()
+        cloud.listingHides = { false }
+        repeat(2) {
+            now += 60_000
+            c.syncOk()
+        }
+        assertEquals(0 to 1, ofFirst.get() to ofSecond.get(), "each is read for its places once")
     }
 }

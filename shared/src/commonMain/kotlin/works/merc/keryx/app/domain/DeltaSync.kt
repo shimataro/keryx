@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_BODY_PLACES_READ_UNLISTED_MAX
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
@@ -1799,7 +1800,9 @@ internal class DeltaSync(
         // Without a body file there is nothing a place could name.
         if (listing.bodyFiles.isEmpty()) return false
         val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
-        val read = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it in listed }
+        // A listing can lag, so one not showing a base does not make it unread: a number of those are kept.
+        val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
+        val read = omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
         val base = listing.bases.keys.filter { it.fileName !in read }.maxWithOrNull(compareBy({ it.createdAt }, { it.fileName })) ?: return false
         if (!bulkTransferAllowed()) return false
         val files = when (val result = placesOf(cloud, base, listing, downloads, bulkTransferAllowed)) {
