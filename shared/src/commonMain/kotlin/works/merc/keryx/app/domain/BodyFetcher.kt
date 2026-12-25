@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
+import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -77,6 +78,10 @@ internal class BodyFetcher(
             // A file failing its check is downloaded once more, as every sync file is.
             repeat(2) {
                 val entry = listed[name]
+                if (entry != null && entry.size > KS_RECEIVE_MAX_GZ_BYTES) {
+                    Log.warn(TAG, "Sync: body file $name is of ${entry.size} bytes, more than any has; it is not downloaded")
+                    return false
+                }
                 val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz") else cloud.download(cloudPathOf(name.fileName), "$path.gz")
                 if (downloaded is Result.Err) {
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at

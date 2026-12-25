@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.domain.TransportFixtures.article
@@ -105,6 +106,21 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         val c = plainDevice("c", cloud)
         c.syncOk()
         assertEquals("one" to "two", c.content("one") to c.content("two"))
+    }
+
+    /** The listing says what would only be found out, and refused, after downloading it all. */
+    @Test
+    fun aBodyFileLargerThanAnyIsNotDownloaded() = runTest {
+        val cloud = newCloud()
+        val oversized = BodyFileName(1, "ab".repeat(16))
+        cloud.put(oversized.fileName, ByteArray(KS_RECEIVE_MAX_GZ_BYTES.toInt() + 1))
+        val sound = cloud.plantBodies(2, storedBody("text") to null)
+        cloud.base(article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), oversized), placeRow(storedBody("text"), sound))
+        val downloads = cloud.countDownloads(oversized)
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals("text", c.content("a1"))
+        assertEquals(0, downloads())
     }
 
     @Test
