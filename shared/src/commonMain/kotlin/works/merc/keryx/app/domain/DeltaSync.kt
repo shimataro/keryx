@@ -326,7 +326,7 @@ internal class DeltaSync(
     var foldLimits: FoldLimits = FoldLimits()
 
     /**
-     * The generation whose fold came out larger than [maxSendBytes] in this process: not folded again until the app
+     * The generation whose fold came out larger than [maxSendBytes], or with a segment larger than [maxSegmentBytes], in this process: not folded again until the app
      * restarts (which is also when its cache cleanup can make it smaller), rather than downloading and folding every
      * input again at each sync.
      */
@@ -5278,7 +5278,10 @@ internal class DeltaSync(
             sendLeftovers(bodies, accumulator).valueOrElse { return it }
             if (rewrite) building(accumulator) { BaseExporter.dropUnusedBodyFiles(accumulator) }.valueOrElse { return it }
             if (!compactionAllowed()) return Result.Ok(null)
-            val parts = sendSegments(cloud, accumulator, meta).valueOrElse { return it }
+            val parts = sendSegments(cloud, accumulator, meta).valueOrElse {
+                if (it.exception is CloudDataTooLargeException) tooLargeToFold = generation
+                return it
+            }
             setPhase(SyncPhase.PREPARING)
             building(directory) { BaseExporter.directory(accumulator, directory, meta, parts, sizes(listing.bodyFiles) + bodies.uploaded) }
                 .valueOrElse { return it }

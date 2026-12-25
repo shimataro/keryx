@@ -90,6 +90,28 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         fold()
     }
 
+    /** An article too large for a segment stays in its delta; the fold is not made again, for nothing, at every sync. */
+    @Test
+    fun aFoldWithASegmentLargerThanADeviceAcceptsIsNotTriedAtEverySync() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(5)
+        a.syncOk()
+        val first = cloud.newestBase()
+        val deltas = a.sendArticles(cloud, 1)
+        a.repo.maxSegmentBytes = 1
+        a.fold()
+        assertEquals(first, cloud.newestBase())
+        assertEquals(deltas, cloud.of(TransportFileKind.DELTA))
+        val downloaded = mutableListOf<String>()
+        cloud.downloadHook = { downloaded += it }
+        a.fold()
+        assertEquals(emptyList(), downloaded)
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals(text(500), b.content("n0"))
+    }
+
     @Test
     fun aFoldWritesOnlyWhatTheDeltasHold() = slowTest {
         val cloud = FakeCloudStorage()
