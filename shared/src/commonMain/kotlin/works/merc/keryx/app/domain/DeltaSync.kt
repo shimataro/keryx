@@ -1873,6 +1873,7 @@ internal class DeltaSync(
         search: PlaceSearch,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Boolean {
+        val neededElsewhere = downloads.pathFor(base) != null
         if (readPlaces(cloud, listOf(base), listing, downloads, search).isEmpty()) return false
         val recorded = read.toMutableList()
         fun record(names: Collection<TransportFileName>) {
@@ -1880,6 +1881,7 @@ internal class DeltaSync(
             setState(SYNC_STATE_KS_BODY_PLACES_READ, recorded.joinToString(","))
         }
         val segments = TransportFiles.segments(checkNotNull(downloads.pathFor(base))).filter { it.fileName !in read }
+        if (!neededElsewhere) downloads.discard(base)
         // In any order from the start, since several are asked for at once.
         val left = segments.filter { it !in search.passedOver }.shuffled().toMutableList()
         var got = 0
