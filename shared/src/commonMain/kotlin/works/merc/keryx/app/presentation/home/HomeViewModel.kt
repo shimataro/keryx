@@ -8,12 +8,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -27,12 +29,14 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Log
+import works.merc.keryx.app.core.OPENED_BODY_FETCH_DELAY_MS
 import works.merc.keryx.app.core.READER_HEADER_FIRST_GRACE_MS
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
 import works.merc.keryx.app.core.SEARCH_DEBOUNCE_MS
@@ -56,7 +60,9 @@ import works.merc.keryx.app.domain.ArticleFlags
 import works.merc.keryx.app.domain.LocalWriteFailureReporter
 import works.merc.keryx.app.domain.PendingLocalWrites
 import works.merc.keryx.app.domain.ArticleSearchResult
+import works.merc.keryx.app.domain.BodyProblem
 import works.merc.keryx.app.domain.displayTitle
+import works.merc.keryx.app.domain.isBodyMissing
 import works.merc.keryx.app.domain.toListRow
 import works.merc.keryx.app.domain.FeedRepository
 import works.merc.keryx.app.domain.FolderRepository
@@ -615,6 +621,19 @@ class HomeViewModel(
      */
     private val _bodyLookupFailedId = MutableStateFlow<String?>(null)
 
+    /** The selected article whose text is not on this device and could not be fetched, and why; see [obtainMissingBody]. */
+    private val _missingBodyProblem = MutableStateFlow<Pair<String, BodyProblem>?>(null)
+
+    /** Fetches and waits for the text of the article in [_selectedArticle]; see [obtainMissingBody]. Main thread only. */
+    private var missingBodyJob: Job? = null
+
+    /** See [articleContents]. Declared above the `init` that restores the previous session's article, which uses it ([obtainMissingBody]). */
+    private val articleContentCache = ArticleContentCache(
+        scope = viewModelScope,
+        dispatcher = dispatcher,
+        load = { articleRepository.getArticleById(it) },
+    )
+
     /**
      * The id of the article the user selected, updated the instant [selectArticle] is called — before
      * its body has loaded, unlike [selectedArticle]. What the article list highlights and scrolls to,
@@ -658,15 +677,16 @@ class HomeViewModel(
         {
             resolveReaderContent(
                 _selectionCursor.value, _selectedArticle.value, _pendingSelectedRow.value, _headerArticleId.value,
-                _bodyLookupFailedId.value,
+                _bodyLookupFailedId.value, _missingBodyProblem.value,
             )
         },
         combine(
             combine(_selectionCursor, _selectedArticle, _pendingSelectedRow, ::Triple),
             _headerArticleId,
             _bodyLookupFailedId,
-        ) { (cursor, hydrated, pending), headerId, failedId ->
-            resolveReaderContent(cursor, hydrated, pending, headerId, failedId)
+            _missingBodyProblem,
+        ) { (cursor, hydrated, pending), headerId, failedId, bodyProblem ->
+            resolveReaderContent(cursor, hydrated, pending, headerId, failedId, bodyProblem)
         },
     )
 
@@ -1025,6 +1045,7 @@ class HomeViewModel(
             // Seed the navigation cursor too, so the first arrow key steps from the restored
             // article instead of jumping back to the top of the list.
             selectionCursorId = restoredArticle.id
+            obtainMissingBody(restoredArticle)
         }
         articleRestoredOnLaunch = restoredArticle != null
         initialHomePane = resolveInitialHomePane(
@@ -1082,6 +1103,7 @@ class HomeViewModel(
         _pendingSelectedRow.value = null
         _headerArticleId.value = null
         _bodyLookupFailedId.value = null
+        missingBodyJob?.cancel()
         _pinnedReadStates.value = emptyMap()
         _pinnedUnstarredArticles.value = emptyMap()
         // Cancels any selection whose body is still loading: without this, a hydration in flight
@@ -1121,12 +1143,6 @@ class HomeViewModel(
      * overtaken by a newer request. Only ever touched on the ViewModel's (main) context.
      */
     private var filterRequestSeq = 0L
-
-    private val articleContentCache = ArticleContentCache(
-        scope = viewModelScope,
-        dispatcher = dispatcher,
-        load = { articleRepository.getArticleById(it) },
-    )
 
     /**
      * Article bodies the reader's pager is holding ready, keyed by article id — see
@@ -1204,6 +1220,9 @@ class HomeViewModel(
         // (a second click, a right-click) leaves the list where it is, as it always has.
         if (movedSelection) _selectionRevealRequests.update { it + 1 }
         _cursorIntentSeq.value = readIntents.currentSeq
+        // Now rather than once this one has been read, which can take as long as a write holds the lock: an article left is
+        // not fetched for. Should this one turn out to be gone, the one still shown is taken up again.
+        if (_selectedArticle.value?.id != article.id) missingBodyJob?.cancel()
         // A header already standing in for a body still loading (a write lock is holding the
         // lookups) moves straight to this selection, rather than the reader going back to the
         // article before it for a new grace period. Otherwise this selection gets its own grace.
@@ -1343,7 +1362,10 @@ class HomeViewModel(
             if (pinnedAtSelect && epoch == browsingEpoch) _pinnedReadStates.update { it - article.id }
             // Resume navigating from what is actually on screen, not from the dead article — and stop
             // standing in for it in the reader and the toolbar.
-            if (selectionCursorId == article.id) selectionCursorId = _selectedArticle.value?.id
+            if (selectionCursorId == article.id) {
+                selectionCursorId = _selectedArticle.value?.id
+                _selectedArticle.value?.let(::obtainMissingBody)
+            }
             if (_headerArticleId.value == article.id) _headerArticleId.value = null
             if (_bodyLookupFailedId.value == article.id) _bodyLookupFailedId.value = null
             if (_pendingSelectedRow.value?.id == article.id) _pendingSelectedRow.value = null
@@ -1374,6 +1396,63 @@ class HomeViewModel(
         _bodyLookupFailedId.value = null
         _pendingSelectedRow.value = null
         settingsRepository.mutateLocalSettings { it.copy(lastArticleId = article.id) }
+        obtainMissingBody(full)
+    }
+
+    /**
+     * Fetches the text of [article], just put in [_selectedArticle], when it is not on this device ([isBodyMissing]), and
+     * shows it once it is there — whether that fetch, a sync or a refresh brought it. While it waits, and should it not be
+     * had, [readerContent] shows the header ([ReaderContent.Header.problem]); choosing the article again tries again.
+     * Ends what it did for the article before. Only the opened article: a page held ready beside it is not fetched for.
+     *
+     * Best effort (docs/error-design.md): a failure of this device's own is logged and shown as a text not found.
+     */
+    private fun obtainMissingBody(article: Articles) {
+        missingBodyJob?.cancel()
+        _missingBodyProblem.value = null
+        if (!article.isBodyMissing) return
+        articleContentCache.forget(article.id)
+        missingBodyJob = viewModelScope.launch {
+            runCatchingUnlessCancelled {
+                articleRepository.watchArticleByIdResolved(article.id, dispatcher)
+                    .distinctUntilChanged { a, b -> a?.body_hash == b?.body_hash && a?.isBodyMissing == b?.isBodyMissing }
+                    .transformWhile { now ->
+                        emit(now)
+                        now != null && now.isBodyMissing
+                    }
+                    .collectLatest { now ->
+                        val hash = now?.body_hash
+                        when {
+                            now == null -> Unit
+                            !now.isBodyMissing || hash == null -> showArrivedBody(article.id, now)
+                            else -> {
+                                _missingBodyProblem.value = null
+                                delay(OPENED_BODY_FETCH_DELAY_MS)
+                                val problem = withContext(dispatcher) { syncRepository.fetchBody(hash) }
+                                _missingBodyProblem.value = problem?.let { currentArticleId(article.id) to it }
+                            }
+                        }
+                    }
+            }.onFailure { e ->
+                Log.warn(TAG, "Fetching the selected article's text failed", e)
+                _missingBodyProblem.value = currentArticleId(article.id) to BodyProblem.NOT_FOUND
+            }
+        }
+    }
+
+    /** Shows [now], the row of the selected article [id] with its text, leaving its ids and its read and star state as shown. */
+    private fun showArrivedBody(id: String, now: Articles) {
+        val shown = _selectedArticle.value?.takeIf { it.id == currentArticleId(id) } ?: return
+        val arrived = now.copy(
+            id = shown.id,
+            feed_id = shown.feed_id,
+            is_read = shown.is_read,
+            read_at = shown.read_at,
+            is_starred = shown.is_starred,
+            starred_at = shown.starred_at,
+        )
+        articleContentCache.arrived(arrived)
+        _selectedArticle.value = arrived
     }
 
     fun selectNext() = moveSelection(1)
@@ -2123,6 +2202,7 @@ class HomeViewModel(
         _pendingSelectedRow.update { row -> row?.moved() }
         _headerArticleId.update { id -> id?.let { applicable[it] ?: it } }
         _bodyLookupFailedId.update { id -> id?.let { applicable[it] ?: it } }
+        _missingBodyProblem.update { problem -> problem?.let { (id, why) -> (applicable[id] ?: id) to why } }
         // The backing flow directly: the setter would forget the intents counted since the selection.
         _selectionCursor.update { id -> id?.let { applicable[it] ?: it } }
         readIntents.remap(applicable)

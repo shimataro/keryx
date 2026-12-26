@@ -22,6 +22,7 @@ import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
 import works.merc.keryx.app.data.cloud.TokenClearOutcome
 import works.merc.keryx.app.data.cloud.TokenSaveOutcome
+import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.TokenStorage
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
@@ -187,6 +188,8 @@ fun newHomeViewModel(
     // The directory holding `local_settings.json`. Null (the default) uses a fresh, unique one; a test
     // that models a process restart passes the previous fixture's, so the saved state is restored.
     settingsDir: String? = null,
+    // The connected cloud storage as the sync repository sees it; none by default.
+    cloudProvider: () -> CloudStorage? = { null },
     // What the feed/article/tag/folder repositories run on — overridable so a test can tell their
     // list queries (off the constructing thread in production) from a read the constructor makes itself.
     repositoryDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
@@ -224,7 +227,7 @@ fun newHomeViewModel(
             driver = driver,
             db = db,
             ftsManager = FtsManager(driver),
-            cloudProvider = { null },
+            cloudProvider = cloudProvider,
             clock = clock,
             scope = syncScope,
             activityCenter = activityCenter,

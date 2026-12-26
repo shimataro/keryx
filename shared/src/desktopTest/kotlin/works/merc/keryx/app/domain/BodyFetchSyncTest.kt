@@ -1,11 +1,15 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.ArticleBody
+import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.NetworkCondition
@@ -19,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -397,6 +402,84 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             device
         }
         assertEquals("text", c.content("a1"))
+    }
+
+    /** A device that has merged an article whose text it did not fetch, as on a network that allows changes only. */
+    private suspend fun TestScope.withoutText(cloud: FakeCloudStorage, net: Net, hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> }): Pair<SyncDevice, BodyFileName> {
+        val device = plainDevice("c", cloud, automaticSyncScopeFlow = net.flow, hook = hook)
+        device.syncOk()
+        val pack = cloud.plantBodies(1, storedBody("needle") to null)
+        cloud.plantDelta(generationOf(cloud), x, 1, feed("fx"), article("a1", "fx", namesContent = "needle"), placeRow(storedBody("needle"), pack))
+        net.set(NetworkCondition(metered = true, dataSaver = false))
+        now += 60_000
+        device.repo.sync(SyncTrigger.AUTOMATIC)
+        assertEquals(listOf("a1"), device.wanting())
+        return device to pack
+    }
+
+    @Test
+    fun theTextOfAnOpenedArticleIsFetchedAtOnceOnAnyNetwork() = runTest {
+        val cloud = newCloud()
+        val (c, _) = withoutText(cloud, Net())
+        assertNull(c.repo.fetchBody(storedBody("needle").hash))
+        testScheduler.runCurrent()
+        assertEquals("needle", c.content("a1"))
+        assertEquals(listOf("a1"), c.searchIds("needle"))
+        assertTrue(c.outbox().isEmpty(), "a fetched body is nothing to send")
+        assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
+    }
+
+    /** Held until a sync is in the middle of its receive, so waiting for that sync would never end. */
+    @Test
+    fun theTextOfAnOpenedArticleDoesNotWaitForARunningSync() = runTest {
+        val cloud = newCloud()
+        val reached = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var hold = false
+        val (c, _) = withoutText(cloud, Net()) { _, _ -> }
+        cloud.plantDelta(generationOf(cloud), x, 2, feed("fx"), article("a2", "fx", namesContent = null))
+        cloud.downloadHook = { name -> if (hold && BodyFileName.parse(name) == null) { reached.complete(Unit); release.await() } }
+        hold = true
+        now += 60_000
+        val sync = async { c.repo.sync(SyncTrigger.AUTOMATIC) }
+        reached.await()
+        assertNull(c.repo.fetchBody(storedBody("needle").hash))
+        assertEquals("needle", c.content("a1"))
+        assertTrue(sync.isActive)
+        release.complete(Unit)
+        assertTrue(sync.await() is Result.Ok)
+        assertEquals(emptyList(), c.wanting())
+    }
+
+    @Test
+    fun whyAnOpenedArticlesTextCannotBeHadIsTold() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        val hash = storedBody("needle").hash
+        cloud.queueDownload(Result.Err(CloudStorageException("offline")))
+        cloud.queueMetadata(Result.Err(CloudStorageException("offline")))
+        assertEquals(BodyProblem.UNREACHABLE, c.repo.fetchBody(hash))
+        cloud.queueDownload(Result.Err(CloudAuthException("expired")))
+        cloud.queueMetadata(Result.Err(CloudAuthException("expired")))
+        assertEquals(BodyProblem.SIGN_IN_NEEDED, c.repo.fetchBody(hash))
+        cloud.delete("/${pack.fileName}")
+        assertEquals(BodyProblem.NOT_FOUND, c.repo.fetchBody(hash))
+        assertEquals(listOf("a1"), c.wanting(), "the next sync goes on trying")
+        c.connected = false
+        assertEquals(BodyProblem.NOT_CONNECTED, c.repo.fetchBody(hash))
+    }
+
+    /** A disconnect does not wait for the download, and the download does not outlive it. */
+    @Test
+    fun aDisconnectStopsTheFetchOfAnOpenedArticlesText() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        val reached = CompletableDeferred<Unit>()
+        cloud.downloadHook = { name -> if (name == pack.fileName) { reached.complete(Unit); awaitCancellation() } }
+        val fetch = async { c.repo.fetchBody(storedBody("needle").hash) }
+        reached.await()
+        c.repo.clearSyncFailureState { c.connected = false }
+        assertEquals(BodyProblem.NOT_CONNECTED, fetch.await())
     }
 
     @Test

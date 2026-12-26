@@ -365,6 +365,7 @@ struct CloudSyncSettingsTab: View {
         case .checking: return L("settings_cloud_phase_checking")
         case .downloading: return L("settings_cloud_phase_downloading")
         case .merging: return L("settings_cloud_phase_merging")
+        case .fetchingBodies: return L("settings_cloud_phase_fetching_bodies")
         case .indexing: return L("settings_cloud_phase_indexing")
         case .preparing: return L("settings_cloud_phase_preparing")
         case .uploading: return L("settings_cloud_phase_uploading")

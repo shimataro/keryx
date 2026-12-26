@@ -52,6 +52,7 @@ import org.jetbrains.compose.resources.stringResource
 import works.merc.keryx.app.data.local.db.Feeds
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.domain.ArticleReaderRow
+import works.merc.keryx.app.domain.BodyProblem
 import works.merc.keryx.app.domain.displayTitle
 import works.merc.keryx.app.domain.readerBody
 import works.merc.keryx.app.domain.toListRow
@@ -92,6 +93,7 @@ import works.merc.keryx.app.ui.common.KeryxIcons
 import works.merc.keryx.app.ui.common.KeryxPaneTopBar
 import works.merc.keryx.app.ui.common.ToolbarIconGroup
 import works.merc.keryx.app.ui.common.TooltipIconButton
+import works.merc.keryx.app.ui.i18n.bodyProblemMessages
 
 /** How long the copy button shows its inline ✓ / "copied" state before reverting. */
 private const val COPIED_FEEDBACK_MS = 1500L
@@ -273,6 +275,7 @@ internal fun ArticleDetailPaneContent(
     val placeholderText = stringResource(Res.string.home_no_article_selected)
     val noContentText = stringResource(Res.string.article_no_content)
     val noTitleText = stringResource(Res.string.article_no_title)
+    val bodyProblemTexts = bodyProblemMessages()
 
     val surface = MaterialTheme.colorScheme.surface
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -284,8 +287,8 @@ internal fun ArticleDetailPaneContent(
     }
 
     val openInBrowserTooltip = stringResource(Res.string.article_open_in_browser)
-    val readerStrings = remember(noTitleText, noContentText, openInBrowserTooltip) {
-        ReaderStrings(noTitleText, noContentText, openInBrowserTooltip)
+    val readerStrings = remember(noTitleText, noContentText, openInBrowserTooltip, bodyProblemTexts) {
+        ReaderStrings(noTitleText, noContentText, openInBrowserTooltip, bodyProblemTexts)
     }
 
     // Where the feed is named: in the toolbar on desktop, and in each article's own byline on a
@@ -445,10 +448,10 @@ internal fun ArticleDetailPaneContent(
                     } else {
                         val (bylineFeedName, bylineFaviconUrl) = bylineFeeds.readerByline(readerContent.listRow()?.feed_id)
                         val document = remember(
-                            theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                            theme, readerContent, bylineFeedName, bylineFaviconUrl, readerStrings, placeholderText,
                         ) {
                             singleReaderDocument(
-                                theme, readerContent, bylineFeedName, bylineFaviconUrl, noTitleText, placeholderText, noContentText, openInBrowserTooltip,
+                                theme, readerContent, bylineFeedName, bylineFaviconUrl, readerStrings, placeholderText,
                             )
                         }
                         reader(document, true)
@@ -620,6 +623,7 @@ internal data class ReaderStrings(
     val noTitleText: String,
     val noContentText: String,
     val openInBrowserTooltip: String,
+    val bodyProblemTexts: Map<BodyProblem, String> = emptyMap(),
 )
 
 /**
@@ -638,6 +642,8 @@ internal data class ReaderStrings(
  * @param feedFaviconUrl The owning feed's favicon, shown before the byline alongside [feedName].
  * @param bodyPending Whether a body not loaded yet ([full] `null`) is still on its way
  *   ([ReaderDocument.bodyPending]); ignored once [full] is there.
+ * @param problemText Why the body cannot be shown and what to do about it
+ *   ([ReaderContent.Header.problem]), shown under the header in its place; ignored once [full] is there.
  */
 internal fun readerDocument(
     theme: ArticleHtmlTheme,
@@ -649,6 +655,7 @@ internal fun readerDocument(
     noContentText: String,
     openInBrowserTooltip: String,
     bodyPending: Boolean = false,
+    problemText: String? = null,
 ): ReaderDocument {
     val url = full?.url ?: row.url
     val title = (full?.title ?: row.title).ifBlank { noTitleText }
@@ -659,9 +666,10 @@ internal fun readerDocument(
         wrapArticleHtml(theme, title, meta, body, baseUrl = url, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl)
     // A body not loaded yet (full == null, so body is null too) renders as an empty article rather
     // than the "no content" placeholder, which is only for an article that really has none.
+    val notice = if (full != null) noContentText.takeIf { body.isNullOrBlank() } else problemText
     return when {
-        full != null && body.isNullOrBlank() -> ReaderDocument(
-            articleNoContentHtml(theme, title, meta, noContentText, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl),
+        notice != null -> ReaderDocument(
+            articleNoContentHtml(theme, title, meta, notice, titleUrl = url, titleTooltip = openInBrowserTooltip, metaIconUrl = metaIconUrl),
             body = "",
             articleUrl = url,
             articleId = row.id,
@@ -694,18 +702,19 @@ private fun singleReaderDocument(
     content: ReaderContent,
     feedName: String?,
     feedFaviconUrl: String?,
-    noTitleText: String,
+    strings: ReaderStrings,
     placeholderText: String,
-    noContentText: String,
-    openInBrowserTooltip: String,
 ): ReaderDocument = when (content) {
     ReaderContent.None -> ReaderDocument(articlePlaceholderHtml(theme, placeholderText), body = "", articleUrl = null)
     is ReaderContent.Header -> readerDocument(
-        theme, content.row, full = null, feedName, feedFaviconUrl, noTitleText, noContentText, openInBrowserTooltip,
+        theme, content.row, full = null, feedName, feedFaviconUrl,
+        strings.noTitleText, strings.noContentText, strings.openInBrowserTooltip,
         bodyPending = content.bodyPending,
+        problemText = content.problem?.let(strings.bodyProblemTexts::get),
     )
     is ReaderContent.Full -> readerDocument(
-        theme, content.article.toListRow(), content.article.toReaderRow(), feedName, feedFaviconUrl, noTitleText, noContentText, openInBrowserTooltip,
+        theme, content.article.toListRow(), content.article.toReaderRow(), feedName, feedFaviconUrl,
+        strings.noTitleText, strings.noContentText, strings.openInBrowserTooltip,
     )
 }
 
