@@ -122,6 +122,33 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** The time counts from the listing that showed the body files, over all the deltas of a send, not from each delta's creation. */
+    @Test
+    fun theDeltasOfOneSendShareTheTimeSinceTheirListing() = slowTest {
+        val cloud = FakeCloudStorage()
+        val stops = mutableListOf<SyncHookPoint>()
+        var late = ""
+        val a = plainDevice("a", cloud) { at, name ->
+            if (at == stops.firstOrNull()) {
+                stops.removeAt(0)
+                late = name
+                now += KS_BODY_FILE_NAMED_WITHIN_MS / 4 * 3
+            }
+        }
+        a.db.insertFeed("f", now = 1)
+        a.syncOk()
+        val r = Random(6)
+        repeat(80) { i -> a.exec(article("s$i", "f", content = String(CharArray(4_500) { 'a' + r.nextInt(26) }))) }
+        a.exec(article("x", "f", content = body))
+        stops += listOf(SyncHookPoint.AFTER_SEND_COMMIT, SyncHookPoint.BEFORE_SEND_UPLOAD)
+        assertIs<Result.Err>(a.repo.sync())
+        assertTrue(stops.isEmpty())
+        assertTrue(cloud.names().none { it == late.removePrefix("/") }, "a delta went up too long after the listing")
+        later()
+        a.syncOk()
+        assertANewDeviceGetsTheText(cloud)
+    }
+
     private companion object {
         val LIMITS = SendLimits(packed = 150_000, unpacked = 240_000, inlineBody = 5_000)
     }
