@@ -302,7 +302,7 @@
 
 `key`(PK), `value`。既知キー: `last_synced_at`（Unix ミリ秒）, `ks_device_id`（現在の世代でのこの端末の同期 ID）,
 `ks_generation`, `ks_last_seq`（この端末が最後に確定した差分）, `ks_attempt`（送信中のファイル: 番号・名前・outbox の
-上限・全量送信かどうか）, `ks_pointer_record`（`<format>|<generation>|<revision>`: `ks_generation` の転送形式、
+上限・全量送信かどうか・名指す本文ファイルを一覧で見た時刻）, `ks_pointer_record`（`<format>|<generation>|<revision>`: `ks_generation` の転送形式、
 その世代——ほかの世代を指す記録は以前のビルドの参加が残したもので、無視する。ただし形式 4 以降の世代を指す記録はその世代を
 `ks_trailing_receive` に入れてから消す（[sync-architecture.ja.md](sync-architecture.ja.md) の「転送形式 3 からの移行」）——、
 それを指すポインタのリビジョン（分からない間は空））, `ks_pointer_rev`（以前のビルドがポインタのリビジョンを置き、読んだものとみなすキー。形式 3 のポインタのとき

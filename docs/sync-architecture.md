@@ -530,7 +530,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    was written locally (and perhaps uploaded) but never committed. If it was created at most `KS_RESUME_MAX_AGE_MS`
    (12 hours) ago by the creation time in its name, its saved file is decompressed and checked against the hash in its
    name; if it matches, it is uploaded again under the same name and committed (step 4 of "Sending").
-   If the send is older than that (or dated in this device's future), the file is missing, its hash does not match, or
+   If the send is older than that (or dated in this device's future), the body files it names were listed more than
+   `KS_BODY_FILE_NAMED_WITHIN_MS` ago ("What a place is worth"), the file is missing, its hash does not match, or
    the record itself cannot be read, the device takes a **new sync identity** (new `ks_device_id`, `ks_last_seq = 0`): the outbox entries the attempt covered were never deleted,
    so they are sent again under the new identity, and the old identity's file — whether or not it reached the cloud —
    can only ever be applied harmlessly. A disk-corrupted file is never uploaded, and neither is an old one: uploaded
@@ -849,7 +850,7 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      have moved the row to another id. Any other dangling reference still fails the export.
 2. **Record before uploading**: the file is named by the hash of the exporter's own output (never opened for writing
    again — on Android that would add `android_metadata` and change its bytes), written compressed to the app's data
-   directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full)` is recorded. A file with no
+   directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full, when the body files it names were listed)` is recorded. A file with no
    rows at all (only rows left out, above) is not uploaded: the outbox entries it covered are deleted at once.
 3. **Upload** with `create(name)`. An "already exists" answer means the same file is there (same name, same
    content), which counts as success — but only once `metadata` finds a file of that name: a storage can answer a
@@ -876,7 +877,7 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
 - **What a place is worth.** A body file is named as the place of a body only while the listing shows it and every copy is at
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
   the text is uploaded again. A file naming body files goes up within `KS_BODY_FILE_NAMED_WITHIN_MS` (7 days) of the listing
-  that showed them and of its own creation, which is asked right before each upload: a sync that stood still for longer (a
+  that showed them and of its own creation, which is asked right before each upload, a resumed one's too: a sync that stood still for longer (a
   device asleep) fails instead, and the next one looks again.
 - **Receiving.** The name decides which body wins ("Merge"), so a row without its text decides like one with it, whichever arrives first.
   `articles.held_body_hash` is the name of the text actually stored. While it differs from `body_hash` the article **wants** its

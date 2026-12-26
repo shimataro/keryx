@@ -3,6 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
+import works.merc.keryx.app.core.MILLIS_PER_HOUR
 import works.merc.keryx.app.core.MILLIS_PER_MINUTE
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
@@ -144,6 +145,34 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         assertIs<Result.Err>(a.repo.sync())
         assertTrue(stops.isEmpty())
         assertTrue(cloud.names().none { it == late.removePrefix("/") }, "a delta went up too long after the listing")
+        later()
+        a.syncOk()
+        assertANewDeviceGetsTheText(cloud)
+    }
+
+    /** One refused so is not sent as it is by the next sync either, however soon after its creation that one comes. */
+    @Test
+    fun aDeltaRefusedForTheAgeOfItsListingIsNotSentAgain() = slowTest {
+        val cloud = FakeCloudStorage()
+        val stops = mutableListOf<Pair<SyncHookPoint, Long>>()
+        var late = ""
+        val a = plainDevice("a", cloud) { at, name ->
+            if (at == stops.firstOrNull()?.first) {
+                late = name
+                now += stops.removeAt(0).second
+            }
+        }
+        a.db.insertFeed("f", now = 1)
+        a.syncOk()
+        val r = Random(6)
+        repeat(80) { i -> a.exec(article("s$i", "f", content = String(CharArray(4_500) { 'a' + r.nextInt(26) }))) }
+        a.exec(article("x", "f", content = body))
+        stops += SyncHookPoint.AFTER_SEND_COMMIT to KS_BODY_FILE_NAMED_WITHIN_MS - MILLIS_PER_HOUR
+        stops += SyncHookPoint.BEFORE_SEND_UPLOAD to 2 * MILLIS_PER_HOUR
+        assertIs<Result.Err>(a.repo.sync())
+        assertTrue(stops.isEmpty())
+        a.syncOk()
+        assertTrue(cloud.names().none { it == late.removePrefix("/") }, "a delta refused for the age of its listing went up later")
         later()
         a.syncOk()
         assertANewDeviceGetsTheText(cloud)

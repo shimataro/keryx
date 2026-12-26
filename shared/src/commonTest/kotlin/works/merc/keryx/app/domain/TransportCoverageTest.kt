@@ -500,15 +500,17 @@ class TransportCoverageTest {
     @Test
     fun aSendAttemptRoundTripsAndRejectsMalformedRecords() {
         val name = delta(a, 7)
-        for (attempt in listOf(SendAttempt(7, name, 42, false), SendAttempt(7, name, null, true))) {
+        for (attempt in listOf(SendAttempt(7, name, 42, false), SendAttempt(7, name, null, true), SendAttempt(7, name, 42, false, bodyFilesSeenAt = 5))) {
             assertEquals(attempt, SendAttempt.decode(attempt.encode()))
         }
+        assertEquals(SendAttempt(7, name, 42, false, name.createdAt), SendAttempt.decode("7|${name.fileName}|42|0"), "one of an earlier version")
         assertNull(SendAttempt.decode(null))
         assertNull(SendAttempt.decode("7|${name.fileName}|42"))
         assertNull(SendAttempt.decode("8|${name.fileName}|42|0"), "the number must match the name")
         assertNull(SendAttempt.decode("7|not-a-name|42|0"))
         assertNull(SendAttempt.decode("7|${name.fileName}|x|0"))
         assertNull(SendAttempt.decode("7|${name.fileName}|42|2"))
+        assertNull(SendAttempt.decode("7|${name.fileName}|42|0|x"))
     }
 
     @Test

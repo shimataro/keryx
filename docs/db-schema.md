@@ -270,7 +270,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 
 `key`(PK), `value`. Known keys: `last_synced_at` (Unix millis), `ks_device_id` (this device's sync identity in the
 current generation), `ks_generation`, `ks_last_seq` (the last delta this device committed), `ks_attempt` (the file
-being sent: number, name, outbox high-water mark, whether it is the full send), `ks_pointer_record` (`<format>|<generation>|<revision>`: the transport format of
+being sent: number, name, outbox high-water mark, whether it is the full send, when the body files it names were listed), `ks_pointer_record` (`<format>|<generation>|<revision>`: the transport format of
 `ks_generation`, that generation — a record naming another was left by an earlier build's join and is ignored, except
 that one naming a generation of format 4 or later puts that generation into `ks_trailing_receive` and is then removed
 ("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)) — and the revision of the pointer

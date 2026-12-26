@@ -3342,6 +3342,12 @@ internal class DeltaSync(
             takeNewIdentity()
             return Result.Ok(true)
         }
+        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt)) {
+            // Refused for this before, most likely ([uploadAndCommit]): the body files it names may be gone by now.
+            Log.warn(TAG, "Sync: the recorded send names files listed too long ago; taking a new sync identity")
+            takeNewIdentity()
+            return Result.Ok(true)
+        }
         if (!pendingFileMatches(pending, attempt.name.hash)) {
             Log.warn(TAG, "Sync: the saved send is missing or damaged; taking a new sync identity")
             takeNewIdentity()
@@ -5114,13 +5120,13 @@ internal class DeltaSync(
         }
         // Only now: a base refused above is not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
-        val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
+        val attempt = SendAttempt(meta.number, name, highWaterSeq, full, bodyFilesSeenAt)
         db.transaction {
             setState(SYNC_STATE_KS_ATTEMPT, attempt.encode())
             recordLeftOut(leftOut)
         }
         setPhase(SyncPhase.UPLOADING)
-        uploadAndCommit(cloud, attempt, pending, bodyFilesSeenAt).valueOrElse { return it }
+        uploadAndCommit(cloud, attempt, pending).valueOrElse { return it }
         return Result.Ok(name)
     }
 
@@ -5128,18 +5134,17 @@ internal class DeltaSync(
      * Steps 3–4 of "Sending": uploads [pending] under [attempt]'s name and commits what it covered. A failure leaves
      * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
      * sends the same file again (step 0) — or, once it is too old for that, a new one, as is the case when the body files it
-     * names may be gone by now ([mayNameBodyFiles]): judged by [bodyFilesSeenAt], when they were listed, and by the file's
-     * creation. A saved file's listing is not known, but [resumeAttempt] sends it only for hours after its creation.
+     * names may be gone by now ([mayNameBodyFiles]): judged by when they were listed
+     * ([SendAttempt.bodyFilesSeenAt]) and by the file's creation.
      */
     private suspend fun uploadAndCommit(
         cloud: CloudStorage,
         attempt: SendAttempt,
         pending: String,
-        bodyFilesSeenAt: Long = attempt.name.createdAt,
     ): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
-        if (!mayNameBodyFiles(bodyFilesSeenAt) || !mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
+        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
         cloud.createOnce(name, pending).valueOrElse { return it }
         testHook?.invoke(SyncHookPoint.AFTER_SEND_UPLOAD, name)
         db.transaction {
