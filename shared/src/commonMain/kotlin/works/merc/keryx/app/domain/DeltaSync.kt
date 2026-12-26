@@ -4834,24 +4834,6 @@ internal class DeltaSync(
     private fun sizes(bodyFiles: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, Long> = bodyFiles.mapValues { it.value.size }
 
     /**
-     * [listed], and the body files it misses that keep a body this device does not hold, each looked up by name and found: a
-     * listing can miss a file it showed before. Without them the first base would name only what is listed, which may be a
-     * file about to go ([refreshBodyLocations]).
-     */
-    private suspend fun withUnlistedPlaces(
-        cloud: CloudStorage,
-        listed: Map<BodyFileName, CloudFileEntry>,
-    ): Result<Map<BodyFileName, CloudFileEntry>> {
-        val found = mutableMapOf<BodyFileName, CloudFileEntry>()
-        for (file in bodyFetcher.placesOutside(listed.keys)) {
-            currentCoroutineContext().ensureActive()
-            val meta = cloud.metadata(cloudPathOf(file.fileName)).valueOrElse { return it } ?: continue
-            found[file] = CloudFileEntry(file.fileName, meta.rev, size = 0)
-        }
-        return Result.Ok(listed + found)
-    }
-
-    /**
      * Sends everything this device holds as the first base of [generation], which it has just joined (the first device's, a
      * reset's): the bodies into body files, then the articles in segments, and last the base itself, the directory that names
      * the segments and holds everything else — so no file names what is not in the cloud, and a stop before the last one
@@ -4875,15 +4857,18 @@ internal class DeltaSync(
         try {
             // Nothing is listed while this device knows of no place.
             val listed = if (db.sync_bookkeepingQueries.hasBodyLocations().executeAsOne()) {
-                withUnlistedPlaces(cloud, bodyFilesIn(cloud.list("").valueOrElse { return it })).valueOrElse { return it }
+                bodyFilesIn(cloud.list("").valueOrElse { return it })
             } else {
                 emptyMap()
             }
-            val usable = reusable(listed).filterTo(mutableSetOf()) { bodiesSince == null || it.createdAt >= bodiesSince }
+            // Of a body not held here every place known is named, listed or not, unless it is wholly in files that are sure to stay:
+            // a listing can miss a file, and an older one it shows can be about to go ([refreshBodyLocations]).
+            val staying = reusable(listed)
+            val usable = staying.filterTo(mutableSetOf()) { bodiesSince == null || it.createdAt >= bodiesSince }
             val bodies = bodyUploader.Run(cloud, usable, sendLimits)
             sendHeldBodies(bodies).valueOrElse { return it }
             setPhase(SyncPhase.PREPARING)
-            val snapshot = building(plain) { BaseExporter.snapshot(localDbPath, snapshotPath, meta, vector, bodies.usable, listed.keys) }.valueOrElse { return it }
+            val snapshot = building(plain) { BaseExporter.snapshot(localDbPath, snapshotPath, meta, vector, bodies.usable, staying) }.valueOrElse { return it }
             sendLeftovers(bodies, snapshotPath).valueOrElse { return it }
             // Its rows are this device's own: a base that names one has nothing in it to receive.
             val parts = sendSegments(cloud, snapshotPath, meta) { db.sync_bookkeepingQueries.insertApplied(it.fileName) }.valueOrElse { return it }

@@ -45,9 +45,8 @@ object BaseExporter {
 
     /**
      * Writes every row of the live database at [localDbPath] but the bodies' texts to [destPath] (replacing it), with
-     * [vector], and the places of the bodies: for one held here, only files of [usable]; for any other, those of [listed], as
-     * far as it is in them. The texts held that are in none of
-     * them are kept beside ([leftovers]).
+     * [vector], and the places of the bodies: for one held here, only files of [usable]; for any other, those of [staying] if
+     * it is wholly in them, else every place known. The texts held that are in none of [usable] are kept beside ([leftovers]).
      *
      * @throws IllegalStateException when the result would hold a dangling reference; nothing is left at [destPath].
      */
@@ -57,7 +56,7 @@ object BaseExporter {
         meta: TransportMeta,
         vector: List<VectorHead>,
         usable: Collection<BodyFileName>,
-        listed: Collection<BodyFileName>,
+        staying: Collection<BodyFileName>,
     ): BaseSnapshot {
         require(vector.all { TransportFileName.isSyncId(it.device) && it.seq >= 1 && TransportChain.isChain(it.chain) }) { "Malformed vector" }
         return checkNotNull(
@@ -68,7 +67,7 @@ object BaseExporter {
                     connection.exec("INSERT INTO main.ks_vector (device, seq, chain) VALUES ('${head.device}', ${head.seq}, '${head.chain}')")
                 }
                 val leftOut = DeltaExporter.removeOrphans(connection)
-                BaseExportSql.snapshotBodyStatements(listed).forEach(connection::exec)
+                BaseExportSql.snapshotBodyStatements(staying).forEach(connection::exec)
                 DeltaExporter.finish(connection)
                 BaseSnapshot(s, leftOut)
             },
