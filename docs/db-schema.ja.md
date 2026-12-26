@@ -65,7 +65,8 @@
   （`IdGenerator.tagId` / `folderId`）に振り直し、各移動を `ks_id_remap` に、組 `(v2_id, id)` を `ks_v2_edge` に記録する。
   べき等で、2 度走らせても何も変わらない。
 - バージョン 4（`3.sqm`）は、記事の本文に名前を付け（`articles.body_kind`・`body_hash`・`held_body_hash`。「articles」参照）、
-  `articles` の記録用トリガーが文章の代わりに名前を見るようにし、索引 `idx_articles_body_unhashed` を追加する。SQL ではハッシュを
+  `articles` の記録用トリガーが文章の代わりに名前を見るようにし、`ks_body_location`・`ks_search_title_only` と、索引
+  `idx_articles_body_unhashed`・`idx_articles_body_wanted` を追加する。SQL ではハッシュを
   計算できないので、既存の行の列は `data/local/ArticleBodyHashes` が次の同期の前に小分けで埋め、何も送信待ちに記録しない。
   まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。
 - スキーマを変えるときは `domain/MergeSchema.EXPECTED_SCHEMAS`（`DatabaseMerger.validateSchema` が参照する）、
@@ -190,11 +191,12 @@
 - 既読の競合解決は `read_at` で後勝ち。スターは `starred_at` で後勝ちの独立したグループで、削除（後述）とは別に決める。どちらも状態が実際に変わったときだけ打刻される（`updateReadStatus` / `updateStarStatus` が変化を条件にしている）ため、既読の記事を再度開いても `read_at` は更新されない。
 - **本文には名前がある。** `body_kind`（0 なし、1 `summary` だけ、2 `content`）と `body_hash`（種別と文章の SHA-256 の 32 桁。
   `core/ArticleBody`。本文が無ければ NULL）は、記事が**持つべき**本文の名前で、同期する。`held_body_hash` は端末ローカルで、
-  `content` / `summary` が実際に持つ本文の名前である。文章を伴わずに新しい本文を名指す行をマージが採ると、2 つは食い違う。
-  その間、記事は名指された文章をファイルが運んでくるまで、古い文章を（無ければ本文なしで）表示する。文章を書く処理は、
-  必ず `held_body_hash` も書く。`body_kind` / `body_hash` が変わるのは、行が別の本文を名指すようになるときだけで、すでに名指している
-  本文の文章を入れる場合（フィード更新で取得したときや、同一性の畳み込みで同じ記事の別の行から取るとき）は変えない。
-- `body_updated_at` は本文自身のスタンプで、マージが 1 つの版からまとめて取る `content`・`summary`・`title`・`url`・
+  `content` / `summary` が実際に持つ本文の名前である。`body_hash IS NOT NULL AND held_body_hash IS NOT body_hash` の間
+  （部分索引 `idx_articles_body_wanted`）、記事は本文を待っており、文章を取得するまで古い文章を（無ければ本文なしで）表示する
+  （[sync-architecture.ja.md](sync-architecture.ja.md) の「本文」）。文章を書く処理は、必ず `held_body_hash` も書く。
+  `body_kind` / `body_hash` が変わるのは、行が別の本文を名指すようになるときだけで、すでに名指している本文の文章を入れる場合
+  （本文ファイルやフィード更新で取得したときや、同一性の畳み込みで同じ記事の別の行から取るとき）は変えない。
+- `body_updated_at` は本文自身のスタンプで、マージが 1 つの版からまとめて取る本文・`title`・`url`・
   `author`・`published_at`・`thumbnail_url` に対するもの。`insert` / `insertIfAbsent` は新しい行でこれを入れ、本文の列が
   実際に変わったときだけ進める（取得した文章は、行の名前 `body_hash` が指す本文と比べる）。既読・スター・削除の書き込みは決して触れないので、記事を開いただけの端末が、自分の
   古い本文で別の端末の新しい本文に勝つことはない。`updated_at` は行の汎用のタイムスタンプ（どの書き込みでも進む）の
@@ -204,7 +206,7 @@
   タイトル・URL などの列は取得した値にする。`search_text` は残した本文のものを保つ。これはマージ自身の優先順位と同じで
   ある: `content` を要約に置き換えた端末は、他のどの端末のマージも受け付けない本文を持つことになる。空白だけの
   `content` は NULL として保存し、Atom の `<summary>` を `content` の代わりにすることもない。
-- `content` は `summary` より優先して表示。両方 NULL の場合、その場にローカライズされた「本文なし」の
+- `content` は `summary` より優先して表示。本文があるのにまだこの端末に無い記事は、開いたときに文章を取得する。本文の無い記事の場合、その場にローカライズされた「本文なし」の
   プレースホルダーを表示する（外部ブラウザーで開くリンク／ボタン付き）。自動で何かが開くことはない。
 - `search_text` ＝ `content`（無ければ `summary`）の HTML タグを除去した平文。両方 NULL なら `""`。
   挿入・更新時に計算する（`ArticleRepository`、`HtmlText.toPlainText`）。**端末ローカル**で、派生データなので
@@ -308,8 +310,11 @@
 書き込みが行われた予約と、そのポインタに `"created":true` が付いていたかどうかと、`"replaced"` に何が付いていたか
 （フィールドが無ければ `-`、`null`、または世代 ID）と、その形式（以前のビルドが作った記録には無い——形式 3）。書き込みの結果が分かるまで残し、応答が
 失われた作成も見つけられるように、見つからなければ同じポインタをその予約で送り直して確定させられるようにする。[sync-architecture.ja.md](sync-architecture.ja.md) の
-「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_left_out`（JSON: フィードかタグが無いため送信から除いた行）, `ks_exposed_<記事 id>`（このビルドが最後に見た、露出した記事の状態）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、露出した記事の本文と `ks_feed_edge` の辺を一度送信待ちに加えた世代と端末 ID。`<世代>|<端末 ID>` の形。[sync-architecture.ja.md](sync-architecture.ja.md) の「見えない記事の本文」と「送信」参照）, `ks_bases`（JSON:
-この端末が自分の世代のベースについて知っていること）, `ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
+「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_left_out`（JSON: フィードかタグが無いため送信から除いた行）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、`ks_feed_edge` の辺を一度送信待ちに加えた世代と端末 ID。`<世代>|<端末 ID>` の形。[sync-architecture.ja.md](sync-architecture.ja.md) の「送信」参照）, `ks_bases`（JSON:
+この端末が自分の世代のベースについて知っていること）, `ks_unreferenced`（JSON: 一覧に見え、消えたと分かっていないベースと、どのベースも挙げない区分・本文ファイルと、それぞれ初めてそう見えたサーバー時刻）,
+`ks_rewritten_rows`（この端末が最後に区分を書き直した後の、区分の行数の合計）, `ks_lost_body_files`（なくなった本文ファイルのうち、この端末が中の本文を
+ほかのファイルへ入れたもの。この 3 つは [sync-architecture.ja.md](sync-architecture.ja.md) の「ベースとガベージコレクション」参照）,
+`ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
 差分の名前ごとに、一覧で見えた最新のサーバー最終更新時刻。時刻なしで見えたことがあれば `null`。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「受信」の手順 6 参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な
 名前。1 行に 1 つ。手順 2 の複製の検出は、これらの名前の一覧上のファイルを決して数えない。参加で消す——[sync-architecture.ja.md](sync-architecture.ja.md) の
@@ -353,20 +358,21 @@ Google Drive でダウンロードの名前による代替でたどり着いた�
 | テーブル | 内容 |
 | --- | --- |
 | `sync_outbox` | `seq`(PK, AUTOINCREMENT), `tbl`, `pk`, `pk2`（`feed_tags` のみ: タグ id）, `heavy` — 同期対象の行へのローカルの変更 1 件につき 1 行。トリガーが追記する。送信用に記録された同一性の辺（後述の辺の表を参照）も 1 件につき 1 行: `tbl` は `folder_v2_edges` / `tag_v2_edges`（`pk` は移行前の id、`pk2` は行 id）か `feed_edges`（`pk` は `a`、`pk2` は `b`）。受信のマージは、クラウド側と等しくなった同期対象の行のエントリを削除し、クラウドが同じ本文を持つ記事の `heavy` のエントリを light にする（`OutboxPruneSql`。[sync-architecture.ja.md](sync-architecture.ja.md) の「受信」参照） |
-| `sync_capture` | 1 行だけ: `enabled`（接続中は記録する）, `full_pending`（全量送信が必要） |
+| `sync_capture` | 1 行だけ: `enabled`（接続中は記録する）, `full_pending`（参加時に持っていたものがまだ送り終わっていない） |
 | `sync_merging` | マージのトランザクションの中にだけ存在する印の行。記録を止める |
 | `sync_applied` | `name`(PK) — マージ済みのクラウドファイル |
 | `sync_cursor` | `device`(PK), `seq` — 端末ごとに、すべてをマージし終えている差分の最大番号 |
 | `ks_search_pending` | `rowid`(PK) — `search_text` の再計算が必要な記事 |
-| `ks_search_awaiting_body` | `id`(PK) — マージが本文なし（軽量行）で挿入した記事。本文が届くか、日次 rebuild が索引するまで検索索引に入れない |
+| `ks_search_awaiting_body` | `id`(PK) — マージが本文の文章なしで挿入した記事。文章が届くか、日次 rebuild が索引するまで検索索引に入れない |
+| `ks_search_title_only` | `rowid`(PK), `title` — 日次 rebuild がタイトルだけで索引した記事と、索引したタイトル。文章が届いたときに索引から外して索引し直すためのもの |
+| `ks_body_location` | `hash` + `seq` + `count` + `pack`（複合 PK） — クラウドが本文の文章を持つ場所: `count` 個のうちの断片 `seq` が本文ファイル `pack` にある。マージしたファイルとこの端末のアップロードから知る。参加では残し、接続解除で消す |
 | `ks_feed_folder_raw` | `feed_id`(PK), `folder_updated_at`, `folder_id` — フィードごとの生のフォルダー割り当てで、`feeds.folder_id` / `folder_updated_at` の正（「feeds」参照）であり、マージが生と生で比べる値、送信が運ぶ値でもある。フィードごとに 1 行で、フィードと一緒に（トリガーで）作られ、既存のフィードの分は `2.sqm` が埋める。`folder_id` は書かれたまま保つので、この端末が行を持たないフォルダーの同一性の別名を指すことがあり（`ks_id_remap` で解決する）、NULL になるのはフォルダーなしか、差分同期以前のファイルの孤立した参照だけである。参加でも接続解除でも残す |
 | `ks_id_remap` | `kind` + `old_id`（複合 PK）, `new_id` — 振り直しすべての記録: 行が持っていた id と、移った先の id。`kind` `tag` / `folder`: v2→v3 の振り直し（`domain/TagFolderIdRekey.kt`）と、同期マージによる同一性の正規の id への移動。`feed` / `article`: 同期マージやリダイレクトによる統合が、フィードと、統合されたフィードの各記事を正規の id へ移したもの。マージは同一性の別名すべてについて記録し、他の端末のファイルだけ、または同一性の辺だけが指す別名も含む（フィードの生のフォルダー割り当てがそれを指すことがある）。記録は必ず `domain/IdRemapSql.kt` を通し、移動を足すたびに種類の中で連鎖を畳む（`a → b` の後に `b → c` なら `a → c`・`b → c` が残る。元へ戻す移動では、再び生きた id の項目を消す）ので、引くのは 1 回で済み、旧 id を持つ行は存在しない（`insertIfNameAbsent` と `feeds.isIdTaken` は写される id を使用中として扱う）。書き込みはこの表を通して解決し（上の「id は動くことがあり…」）、同期マージはこの表の移動も同一性の辺として読むので、この端末が離れた id も、移った先の同一性に残る。データベースの外で保持される id もこれに従う——タグ・フォルダー・フィードの移動は `local_settings.json` と `HomeViewModel` に公開され（`domain/IdRemaps.kt`）、記事 id は 1 つずつ解決する（`articles.resolveId`）: [app-architecture.ja.md](app-architecture.ja.md) の「id の振り直し」参照。無期限に保持するので、再適用しても何も変わらない。新規作成 DB では、何かが振り直すまで空 |
 | `ks_v2_edge` | `kind` + `v2_id` + `id`（複合 PK）— タグとフォルダーの同一性の辺（`kind` は `tag` / `folder`）: 移行前の id と、それを持つ行が振り直された先の行 id の組。v2→v3 の振り直しが `v2_id` を持つすべての行について書き、マージのたびに（クラウドファイルの辺の表と、クラウドと main の行のうち `v2_id` を持つものの `(v2_id, id)` を）加える。転送ファイルは `folder_v2_edges` / `tag_v2_edges` として運び、capture 有効でマージ用マーカーが無いときに加わった辺は `sync_outbox` にも記録される（トリガー `ks_capture_v2_edge_insert`）。正規の id はその同一性の最小の行 id（[sync-architecture.ja.md](sync-architecture.ja.md) の「タグとフォルダーの同一性」参照） |
 | `ks_feed_edge` | `a` + `b`（複合 PK、`WITHOUT ROWID`）— フィードの同一性の辺: ある時点で同じ `url` を持った 2 つのフィード id の組で、書く側が `a < b` に正規化したもの。マージのたびに（main とファイルの間、ファイルの中で気付いた URL の衝突と、転送ファイルの `feed_edges` を）書き、同じホストへの恒久的なリダイレクトが別のフィードの URL に着いたフィード更新も書く（`feeds.recordRedirectEdge`）。転送ファイルは `feed_edges` として運び、capture 有効の間に加わった辺はすべて `sync_outbox` に記録される（トリガー `ks_capture_feed_edge_insert`）——ほかの capture のトリガーと違い、マージの中でも記録する。端末が衝突に気付くかどうかは到着順に左右されるため。正規の id は連結成分のうち（バイト順で）最小の id（[sync-architecture.ja.md](sync-architecture.ja.md) の「フィードと記事の同一性」参照） |
 
 2 つの辺の表はどちらも増えるだけの集合——辺でつながる id は 1 つの同一性——で、削除はせず、参加時にも接続解除時にも
-消さない（辺は 2 つの id についての事実であり、接続についてのものではない）。全量送信とベースは表全体を運び、通常の
-差分は outbox に記録された辺を運ぶ（運ぶ生のフォルダー割り当てが別名を指すときは、その別名の連結成分のフォルダーの辺も）。
+消さない（辺は 2 つの id についての事実であり、接続についてのものではない）。世代の最初のベースは表全体を運び、参加はすべてを送信待ちに加え、差分は outbox に記録された辺を運ぶ（運ぶ生のフォルダー割り当てが別名を指すときは、その別名の連結成分のフォルダーの辺も）。
 それ以外のこれらの表も、`sync_state`、`feed_fetch_state`、`articles_fts` も、端末の外に出ることは決してない: 転送ファイルは
 同期対象のテーブルだけから作り、フィードの `folder_id` / `folder_updated_at` はその `ks_feed_folder_raw` の行から取る
 （[sync-architecture.ja.md](sync-architecture.ja.md) の「転送用スキーマ」と「送信」参照）。
@@ -457,12 +463,10 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 ## キャッシュ削除
 
 `cache_retention_days` に基づき、起動時に前回削除から 24 時間以上経過していればバックグラウンドで実行。
-その起動の同期が、送るものが大きすぎて失敗したとき（`CLOUD_DATA_TOO_LARGE`）は、削除で小さくできるので 24 時間を待たずに実行する（それで足りるとは限らない。[sync-architecture.ja.md](sync-architecture.ja.md) の「大きさの上限」参照）。
 スター付き記事とフィードごとの最新 10 件は保持期間に関わらず削除しない（別の端末のキャッシュ削除が削除したスター付き記事も、そのまま表示される。上の `articles` 参照）。`null`（無期限）なら実行しない。
 削除は行の物理削除ではなく**論理削除**（`articles.deleted_at` / `deleted_updated_at` を刻む）で、削除が
-クラウドから復活せず同期マージで伝播する。古いトゥームストーンの物理回収は将来対応。削除されていて
-スターのない記事の本文は、ローカルの行には残るが、削除から 30 日たつと、クラウドへ送るファイルには含めない（[sync-architecture.ja.md](sync-architecture.ja.md) の
-「見えない記事の本文」）。
+クラウドから復活せず同期マージで伝播する。古いトゥームストーンの物理回収は将来対応。削除された
+記事の本文は、ローカルの行にもクラウドにも残る（[sync-architecture.ja.md](sync-architecture.ja.md) の「本文」）。
 
 キャッシュ削除は、起動時の同期とフィード更新の**後**に行う。クラウドプロバイダーに接続している間は、その起動の同期が、
 いまの接続で受信を終えたときだけ行う（`SyncRepository.completedReceives`。その後の送信の成否は問わない。保留・停止された同期は

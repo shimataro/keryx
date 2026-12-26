@@ -7,13 +7,18 @@ Target: cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud). Implementati
 `domain/TransportCoverage.kt` (what a base covers, the base cache, the recorded send), `domain/LegacyCloudFile.kt` (the
 pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
 `domain/ReduceSql.kt`, `domain/TransportSchema.kt`, `domain/MergeFailureClassifier.kt`, `domain/MergeSchema.kt`,
-`domain/DeltaExportSql.kt`, `domain/TagFolderIdRekey.kt` (the v2→v3 tag/folder id re-key), `platform/DatabaseMerger`, `platform/DeltaExporter`, `platform/TransportFiles`.
+`domain/DeltaExportSql.kt`, `domain/BodyUploader.kt` / `domain/BodyFetcher.kt` (body files), `domain/TagFolderIdRekey.kt` (the v2→v3 tag/folder id re-key), `platform/DatabaseMerger`, `platform/DeltaExporter`, `platform/BaseExporter`, `platform/BodyFiles`,
+`platform/TransportFiles`.
 
 ## Design Philosophy
 
 - **Delta sync.** Each device appends only the changes it made itself to the cloud, as small immutable delta files;
   every other device merges them. Once enough deltas have accumulated, any device folds them into a full snapshot
   (a *base*). Nothing is ever re-uploaded just because it exists: a sync where nothing changed transfers no payload.
+- **No limit on the total.** What is sent is split into files of a few MiB ("Splitting"), so how much the library holds is
+  bounded by the user's cloud storage, not by what one upload or one file may be — except that two things are not cut, a single row and the
+  directory of a base, each of which has to fit into one file ("Splitting", which gives the limits). An article's row and its text
+  (its *body*) are kept in different files, so a device need not download the bodies it does not show.
 - **State-based, not operation-based.** A delta carries the *current state* of each changed row, with its
   per-field last-write-wins stamps — never "star article X" as an operation. The merge is per-field-group
   last-write-wins, so it is **idempotent** (applying a file twice changes nothing), **commutative** (the order files
@@ -49,8 +54,7 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   is dropped once there is `content`) — or an explicit fold rule (`RowFold`: the earliest `created_at`, an article's
   latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
   deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. The
-  body of an article that is deleted and not starred is such a deletion: it leaves the cloud's files, normally 30 days later, while the devices
-  that have it keep it and send it again should the article be seen again ("Bodies of hidden articles"). Identity merges (feeds, articles, tags, folders) move
+  body of a deleted article is kept as well, in the cloud too and with no time limit, since the article can be seen again ("Bodies"). Identity merges (feeds, articles, tags, folders) move
   children onto the surviving id instead of dropping them.
 - **Eventual consistency.** Sync guarantees eventual consistency, defined as three requirements that every change
   to sync must keep together. A change that cannot keep one of them needs the user's approval and an entry in
@@ -154,6 +158,8 @@ encoded in its name rather than in a folder.
 /keryx-sync.json                                     ← pointer: {"format":4,"generation":"<genId>"} (plus "created":true when a first device created it where none was, or "replaced":"<genId>"|null when a reset or self-repair wrote it, and "discarded":[…] carrying earlier resets' discards); updated with a revision check
 /ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>.db.gz       ← base: every synced row folded together (immutable)
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz     ← delta: device <dev>'s <seq>-th batch of changes (immutable)
+/ks-<gen>-s-<dev>-<n>-<createdAt>-<hash>.db.gz       ← segment: a part of a base, holding article rows (immutable)
+/ks-p-<createdAt>-<pieces>-<hash>.db.gz              ← body file: article bodies by their hash, of no generation (immutable)
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-v4-retired.json                            ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
@@ -247,6 +253,30 @@ device's upload unnoticed" in [known-issues.md](known-issues.md); OneDrive: `eTa
 `ETag` via `If-Match`, 412 → conflict). No lock file is used. On Nextcloud these files live in the `/Keryx/`
 folder of the user's own files rather than an app folder.
 
+### Splitting
+
+A file this device sends is at most `KS_SEND_MAX_GZ_BYTES` (4 MiB) compressed and `KS_SEND_MAX_BYTES` (16 MiB) unpacked
+(`domain/SendLimits`), well below what every provider takes in one upload request (Google Drive documents 5 MB for
+such a request, OneDrive 250 MB), so no provider-specific chunked upload is needed and every write keeps its guard (a
+revision check, create-only). How each kind of file stays within it:
+
+| File | Split by |
+| --- | --- |
+| Delta | The outbox is sent in as many deltas as it takes, in order ("Sending") |
+| Base | The base's own file, the **directory**, holds the feeds, tags, folders, settings, links and edges, and names its **segments** in `ks_part`: files holding its articles, cut by article id |
+| Body file | Bodies are cut into pieces of at most `BodyFileSchema.PIECE_BYTES` (256 KiB), which can be in different files, so one article larger than a file is no exception |
+
+Two things are not cut, and can make a file larger: a single row (an article's title and URL, say), and the directory: with very many feeds it can pass 4 MiB. Receivers take a delta, base or segment of up to
+`MAX_SYNC_DB_SIZE_BYTES` (1 GiB, a bound against damaged files), and a body file of up to `KS_RECEIVE_MAX_GZ_BYTES` /
+`KS_RECEIVE_MAX_BYTES` (16 / 64 MiB), four times what is sent, so that a later build can write larger ones.
+A segment beyond what receivers take is not uploaded, since a base naming it would keep every device from joining: the send
+fails as a storage error, and a fold that needs one is not tried again until the app restarts.
+
+A base is one *logical* file: it is written after its segments and counts as received only once every one of them is
+merged, so everything said below of "a base" — what it covers, the cursors, clones, receipts — holds for it with its
+segments. Segments and body files stay as they are when a base is replaced: a new base names the same ones ("Bases and
+Garbage Collection").
+
 ### Listing (`CloudStorage.list`)
 
 `list(prefix)` returns every file whose name starts with `prefix` (name, revision, size), following every page:
@@ -310,9 +340,10 @@ write, which is left to the next sync.
 
 ### Transport schema (`domain/TransportSchema.kt`)
 
-A delta or base holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,
+A delta, base or segment holds the six synced tables (`feeds`, `articles`, `tags`, `feed_tags`, `folders`,
 `global_settings`) with their synced columns only — `feeds`' fetch state (now `feed_fetch_state`, device-local) and
-`articles.search_text` (recomputed by the receiver) and `articles.held_body_hash` (which body this device holds) are not in it — and without UNIQUE or foreign-key constraints:
+`articles.search_text` (recomputed by the receiver) and `articles.held_body_hash` (which body this device holds) are not
+in it — and without UNIQUE or foreign-key constraints:
 a base folds rows from several devices, and a tag or folder name can legitimately be held by two different ids once
 a rename crosses a same-named creation (the name-derived id of a row is the one its original name derived).
 A tag's or folder's `v2_id` — the id it carried before the v2→v3 re-key, NULL for a row created afterwards — travels
@@ -322,8 +353,8 @@ Each file carries `PRAGMA user_version` and:
 
 - `folder_v2_edges(v2_id, id)` / `tag_v2_edges(v2_id, id)` (version 2) — identity edges: a pre-upgrade id and a row
   id the row carrying it was re-keyed to, the sender's `ks_v2_edge` (see "Local Bookkeeping") split by kind. Rows
-  connected by edges are one identity. Filled in full by a full send (and so by a base uploaded from one) — less the
-  edges its except file already carries; an ordinary delta carries the edges recorded in the outbox up to its
+  connected by edges are one identity. Filled in full by a generation's first base, and by the deltas a join queues; any
+  other delta carries the edges recorded in the outbox up to its
   high-water mark (an edge a merge run with capture on added, see "Local Bookkeeping") and the folder edges a feed's folder
   reference needs (an alias with no row in the file, see "Sending"); a fold unions them, adding the
   `(v2_id, id)` of every input tag or folder row that carries a `v2_id` (a row keeps only one `v2_id` per id, so a
@@ -331,14 +362,14 @@ Each file carries `PRAGMA user_version` and:
   applies to the edges themselves: an edge means something without its rows. The 1→2 transport migration creates them empty;
 - `feed_edges(a, b)` (version 3) — feed identity edges: two feed ids that held the same `url` at some point,
   normalized `a < b`, the sender's `ks_feed_edge` (see "Local Bookkeeping"). Feeds connected by edges are one feed
-  (see "Identities of feeds and articles" under "Merge"). Filled in full by a full send, whatever its except file
-  carries (see "Sending"); an ordinary delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
+  (see "Identities of feeds and articles" under "Merge"). Filled in full by a
+  generation's first base, and by the deltas a join queues; any other delta carries the feed edges recorded in the outbox up to its high-water mark; a fold
   unions them and adds every URL collision it sees between its inputs (`ReduceSql.feedUrlEdges`, recorded before a
   feed's `url` can change in the fold). No reference check applies to them either. The 2→3 transport migration
   creates it empty;
 
-- `ks_meta(key, value)` — `format`, `generation`, `device` (the writing device), `created_at`, `kind` (`delta`/`base`)
-  and `number` (the delta's `seq` or the base's `n`); generation, device, kind, number and creation time must match
+- `ks_meta(key, value)` — `format`, `generation`, `device` (the writing device), `created_at`, `kind`
+  (`delta`/`base`/`segment`) and `number` (the delta's `seq`, or the `n` of the base, which its segments share); generation, device, kind, number and creation time must match
   the file name;
 - `ks_vector(device, seq, chain)` (bases only) — per device, the head of its **chain** (version 4): the highest
   `seq` folded, and a hash naming the exact copies folded at `1..seq` — `chain_0 = SHA-256(device)`,
@@ -353,11 +384,20 @@ Each file carries `PRAGMA user_version` and:
 - `ks_seen(device, seq, name, chain)` (version 4, bases only) — the copies on the chains that the fold's listing
   showed, each with the chain value right after it. It stays as large as the listing at most;
 - `ks_checkpoint(device, seq, chain)` (version 4, bases only) — the heads of the listed bases this base folded (and
-  the losing head of two lineages it met, below), so a later base can tell it folded every copy another base did.
+  the losing head of two lineages it met, below), so a later base can tell it folded every copy another base did;
+- `ks_part(name, size, rows)` (version 4, bases only) — the base's segments, each with its size in the cloud and its number of
+  articles. A segment has the same tables, with rows in `articles` and `body_locations` only;
+- `body_locations(hash, seq, count, pack)` (version 4) — where the text of a body the file's articles name is kept: piece
+  `seq` of `count` in the body file `pack`. A body can have several places;
+- `ks_body_file(name, size)` (version 4, bases only) — the body files the articles of the base's segments have their texts
+  in, each with its size (0 while unknown). Not needed to receive the base, but nothing is deleted on its account while one is
+  missing ("Garbage collection").
 
 `articles` carries from version 4 `body_kind` (0 none, 1 `summary` only, 2 `content`) and `body_hash`, the name of the
 article's body (`core/ArticleBody`: the first 32 hex digits of the SHA-256 of its kind and text), whether or not the
-text itself, `content` / `summary`, is in the file.
+text itself, `content` / `summary`, is in the file. A **body file** has a schema of its own (`domain/BodyFileSchema`):
+`ks_meta` and `bodies(hash, kind, size, seq, count, data)`. It says nothing of articles or feeds, so a body stays right
+whatever id or feed its article moves to, and it names no generation, so it is used on across generations.
 
 A base covers a delta `(device, seq)` either by its vector (`seq ≤ ks_vector[device]`) or by name (`ks_covered`). The
 vector implies a delta only if the delta was created at least `KS_DELTA_GRACE_MS` before the base itself (the
@@ -373,7 +413,7 @@ cursor and the gap search go by sequence, not by file. `ks_covered` therefore st
 `KS_DELTA_GRACE_MS`, deltas past a gap, and forks — rather than growing with every delta ever folded (see "Bases and
 Garbage Collection" for when the vector may extend).
 
-The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the two empty tables, names
+The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_covered.fork` (0) and the empty tables, names
 every article's body from its text (`platform/TransportBodyNames`, since SQL cannot compute the hash), and
 leaves `ks_meta.format` at 3, so validation holds a migrated file to version 3's coverage (no chain, fork, `ks_seen`
 or `ks_checkpoint` row). Such a base is received from — a generation of an earlier build, or one this device left —
@@ -387,12 +427,14 @@ but never folded into a version-4 base: its vector says nothing of which copies 
 | Object | Purpose |
 | --- | --- |
 | `sync_outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl, pk, pk2, heavy)` | Every local change to a synced row, in order, every identity edge a merge run with capture on adds to `ks_v2_edge` (`tbl` `folder_v2_edges` / `tag_v2_edges`, `pk` the pre-upgrade id, `pk2` the row id), and every feed identity edge added to `ks_feed_edge` while capture is on, a merge's included (`tbl` `feed_edges`, `pk` `a`, `pk2` `b`) |
-| `sync_capture(id = 1, enabled, full_pending)` | Whether changes are recorded (only while connected), and whether a full send is due |
+| `sync_capture(id = 1, enabled, full_pending)` | Whether changes are recorded (only while connected), and whether what was held when joining is still to be sent (the **full send**, see "Sending") |
 | `sync_merging(flag)` | Present only inside a merge transaction (inserted first, deleted just before `COMMIT`), so no other connection ever sees it |
 | `sync_applied(name)` | Cloud files already merged (including this device's own) |
 | `sync_cursor(device, seq)` | Per device, the highest `seq` up to which every delta has been merged |
 | `ks_search_pending(rowid)` | Articles whose `search_text` must be recomputed (see "FTS5 Handling") |
-| `ks_search_awaiting_body(id)` | Articles a merge inserted without a body (a light row), kept out of the search index until one arrives (see "FTS5 Handling") |
+| `ks_search_awaiting_body(id)` | Articles a merge inserted without the text of their body, kept out of the search index until one arrives (see "FTS5 Handling") |
+| `ks_search_title_only(rowid, title)` | Articles the daily rebuild indexed by their title alone, their body not being here, with the title indexed (see "FTS5 Handling") |
+| `ks_body_location(hash, seq, count, pack)` | Where the cloud keeps the text of a body: learned from every file merged and from this device's own uploads. Cleared by a disconnect, kept by a join, since body files outlive generations |
 | `ks_feed_folder_raw(feed_id, folder_updated_at, folder_id)` | Per feed, its raw folder assignment — the folder id and stamp as the winning version wrote them, whether or not that folder is alive here. The source of truth for a feed's folder: every local move writes it, the merge records the winner into it, and a send carries it; `feeds.folder_id` / `folder_updated_at` are a cache resolved from it (see "Merge"). Every feed has exactly one row, created with the feed. Its `folder_id` is kept exactly as written — never mapped or replaced afterwards — so it can name an alias of a folder identity this device holds no row for (resolved through `ks_id_remap`); only a pre-delta file's orphan reference is recorded as NULL. This device's data, kept across joining and disconnect |
 | `ks_feed_folder_resolved` (view) | The one definition of a feed's resolved folder: the raw `folder_id` mapped one hop through `ks_id_remap`, while that folder exists and is alive, else NULL, with the raw stamp. Triggers write it into `feeds` whenever a raw row changes, a folder is inserted, deleted or revived, or a folder entry of `ks_id_remap` is added, changed or removed — in every transaction, the merge's included |
 | `ks_id_remap(kind, old_id, new_id)` | Every re-key, by `kind`: `tag` / `folder` — the v2→v3 migration's (`domain/TagFolderIdRekey.kt`) and any a merge makes, which records every alias of an identity it maps onto the canonical id, including aliases only another device's file used (a feed's raw folder assignment can name one, and `ks_feed_folder_resolved` resolves it through this table) —, and `feed` / `article` — a merge's or a refresh's redirect merge's move of a feed, and of each article of the folded feeds, onto its canonical id (see "Identities of feeds and articles"). Recorded through `domain/IdRemapSql.kt`, which folds chains within a kind so an old id maps in one hop to the id its row has now. Ids held outside the database follow it: `domain/IdRemaps.kt` loads the tag, folder and feed moves (not the article ones) in the background after startup and republishes them after every merge's commit, and from that value `SettingsRepository` rewrites the same ids in `local_settings.json` and `HomeViewModel` its selection and expansion; an article id held across a move is resolved one at a time from this table instead. Every write taking a tag, folder, feed or article id resolves it through the table in the same statement. Kept indefinitely, so re-applying it is a no-op. The merges' identity steps read its moves as identity edges too, which normally duplicate edges already in `ks_v2_edge` / `ks_feed_edge` (see "Identities of tags and folders" and "Identities of feeds and articles" under "Merge") |
@@ -407,9 +449,12 @@ records what it writes (the feed identity edge trigger on `ks_feed_edge` alone h
 …`), so a refresh that rewrites an unchanged row records nothing. For articles:
 
 - a change to the body's name (`body_kind`, `body_hash`), the name of the text held (`held_body_hash`), `title`, `url`,
-  `author`, `published_at`, `thumbnail_url` or the body's stamp `body_updated_at` (or an insert) is recorded with `heavy = 1` — the delta carries the article's body;
+  `author`, `published_at`, `thumbnail_url` or the body's stamp `body_updated_at` (or an insert) is recorded with `heavy = 1` — the
+  text goes to the cloud with the row or before it ("Bodies");
 - a change to the read, star or deletion columns alone is recorded with `heavy = 0` — the delta carries a *light*
-  row, which names the body with `content` and `summary` left NULL;
+  row, which names the body without its text;
+- storing a text fetched from a body file is not recorded: every device can fetch the same. One a refresh fetched is, as a change of
+  `held_body_hash`;
 - `cached_at` is recorded only when its day (`cached_at / 86400000`) changes — a refresh bumps it on every article
   still in the feed, and sending that every 30 minutes would dwarf every other change (see "Sync Target Article
   Range" for what this means for cache cleanup);
@@ -427,7 +472,7 @@ row of a tag, folder, feed or article moved onto its canonical id; that is not s
 move from the same edges.
 
 `sync_state` keys: `last_synced_at`, `ks_device_id`, `ks_generation`, `ks_last_seq`, `ks_attempt` (the file being
-sent: its number, name, outbox high-water mark, and whether it is the full send), `ks_pointer_record` (what this build
+sent: its number, name, outbox high-water mark, and whether it is part of the full send), `ks_pointer_record` (what this build
 knows of the pointer naming `ks_generation`, as `<format>|<generation>|<revision>`: the generation's transport format,
 the generation itself — a record naming another one was left by an earlier build's join and says nothing — and the
 pointer's revision, empty while none is known), `ks_pointer_rev` (the key an earlier build keeps that revision under;
@@ -439,10 +484,10 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
 is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
-what an earlier build may have left unsent was queued once: the bodies of exposed articles, see "Bodies of hidden articles",
-and every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
-`ks_exposed_<article id>` (one per exposed article: the star,
-deletion and body this build last saw it with, see "Bodies of hidden articles"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
+every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
+`ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
+base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
+wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
@@ -470,8 +515,8 @@ its files of a newer transport schema awaiting an update, each with the transpor
 been seen and every file awaiting an update or listed before and not seen is gone (not listed, every recorded revision absent, and not found by name; one awaiting an update recorded without a revision is never taken as gone), or until this device joins it (the revisions it holds for that generation's unseen files, and the version of each file awaiting an update, then move to `ks_departure_copies`); "Receiving afterwards" under "Never pointed at again"), `ks_departure_copies` (JSON: this device's own generation — the one it is in, or is about to leave — with, per file name of it, the revisions of the copies the ordinary receive and the receive before leaving learned of for each of its files not yet merged: every listing entry of each such listed file — recorded before any download (the ordinary receive's for a base right before it downloads it) — and the copies they reached through a download's fallback by name or a failed download's lookup by name found — recorded as each is found, a fallback's before its contents are requested — so a failed or stopped attempt keeps them; cleared by a join of another generation (a rejoin of the same generation after a clone was detected keeps it), the join that leaves the generation moving those of every file not settled into `ks_trailing_receive`; a join of a generation `ks_trailing_receive` records adds the revisions that record holds for its unseen files with the transport schema version of each file awaiting an update — those recorded without a revision by name alone — so a receive before leaving it asks after them too, and the join that leaves it records those files as awaiting an update again — unless that receive settled them or `sync_applied` holds them; while this device is in the generation it names — the one it is in all along, or one it left and is back in — its ordinary receive records the same way the copies of every file of it not in `sync_applied` — every listing entry of each such delta, and of each file it already holds (known copies and files awaiting an update alike), before any download, a base's right before the receive downloads it, and the copies its downloads, and compaction's, reach by name or a failed download's lookup by name finds — so the receive that leaves the generation asks after them too; a file leaves it once in `sync_applied` or covered by a base this device has merged, in the transaction of the receive that drops stale names from `sync_applied`; one naming another generation is ignored — same section), `ks_legacy_stub_rev`, `sync_index_pending` (present
 from a merge's commit until the search index has caught up with it — see "Receiving"; without the `ks_` prefix, since
 that work belongs to the local search index and survives a disconnect). `sync_state` and the tables
-above are device-local and never leave the device — except that a full send copies `ks_v2_edge`'s and
-`ks_feed_edge`'s edges into its edge tables, an ordinary delta carries the edges recorded in the outbox, and an ordinary delta whose raw folder assignment names an alias copies the folder edges of that alias's
+above are device-local and never leave the device — except that a generation's first base copies `ks_v2_edge`'s and
+`ks_feed_edge`'s edges into its edge tables, a delta carries the edges recorded in the outbox, and an ordinary delta whose raw folder assignment names an alias copies the folder edges of that alias's
 connected component (see "Sending").
 
 ## Sync Flow (`SyncRepository.sync()`)
@@ -584,9 +629,10 @@ Everything below runs under `SyncRepository`'s `mutex`.
    unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
    (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
    transport format 3") included, which a receipt retires in place of a retirement marker.
+   Then **fetch the bodies** visible articles name and this device does not hold (see "Bodies").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
-7. Record `last_synced_at`.
+7. Record `last_synced_at`, unless the send left rows behind ("Sending").
 
 An automatic sync on a network that allows deltas only stops before any bulk transfer these steps would start, and
 records nothing in step 7 (see "Network Gate" below).
@@ -638,7 +684,16 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      left, every listed base this device does not know and has not fetched in this receive is fetched then, in the same
      receive, as for a gap the listing shows: a garbage-collected delta can stay listed for a while, and its change may
      then be in a base alone.
-2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
+   - **A base with segments.** The base's own rows are merged first, unrecorded, since the articles need their feeds; then
+     each segment not in `sync_applied`, in a transaction of its own that records its name, at most
+     `KS_DOWNLOAD_CONCURRENCY` downloaded at a time. The base's name, what it covers and the cursors are recorded only with
+     the last merge, once every segment is in. Stopped on the way, the next sync goes on with the segments left; what was
+     merged is part of the base, and merging it again changes nothing. A segment that is not there (the listing lagging)
+     leaves the base unreceived, with the deltas it covers received themselves, and the next sync looks again. A segment
+     with an article of a feed its base does not hold is unusable data.
+2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged, except what a base with
+   segments has merged before the failing one: its own rows and the segments before that, each in a transaction of its own. The base's name, what
+   it covers and the cursors are not recorded then (step 1). Bases are downloaded and
    validated one at a time; the deltas, at most `KS_DOWNLOAD_CONCURRENCY` (4) at once, since a delta is small and its
    round trips dominate the time. Once a file fails, no further download starts (those running finish) and the first
    failure in name order is reported, as a one-by-one download would have stopped at it. A file that ends up in
@@ -670,7 +725,7 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    copy's from the receive's start, a copy a fallback by name reached as soon as the fallback found it, before its
    contents were requested), so the
    record and the generation's files stay while that copy is found ("Receiving afterwards"). A recorded base that a later receive still needs (it covers a delta this device has not
-   merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged, about 1.25× a base. The cache is
+   merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged: a base with its segments, and the deltas below the folding thresholds. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
    it, which costs only a download), not the temp directory, which is `/tmp` on Linux and readable by other local
    users there, and so no place for the user's data to stay between syncs. Pruning is best effort and never fails a
@@ -688,19 +743,19 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    **Redundant outbox entries are dropped** (`domain/OutboxPruneSql.kt`). For every key with an outbox entry, the
    merged local row is compared, in the form a send would carry, with the cloud row the merge read for the same id,
    after the identity steps folded its aliases onto the canonical id (for `feed_tags`, any cloud link that maps onto
-   the key): when every column is equal (`IS`), every entry of the key is deleted. An article with no `heavy` entry
-   goes out as a light row, so its `content` and `summary` are left out of the comparison; with one, `summary` is
-   compared against the cloud row's normalized `summary` (NULL once there is `content`), as the merge writes it. A
+   the key): when every column is equal (`IS`), every entry of the key is deleted. An article's body is compared by its name.
+   A `heavy` entry sends a text, though, so it goes only once the cloud has that text too: in the row itself, or at a known
+   place of all of its pieces. A
    `heavy` article entry left behind whose body group equals the cloud row's is turned light (`heavy = 0`). Only equality is tested, never a winner: a
    row equal to one in the cloud carries nothing the cloud's versions do not already add up to, and every receiver
-   gets those (see "Design Philosophy"), so sending it would change nothing; a light row never replaces a body. So a
+   gets those (see "Design Philosophy"), so sending it would change nothing. So a
    local change another device's newer change overwrote is not sent, and when nothing else is left, nothing is
    uploaded. Two devices fetching the same new article still send their row (its earliest `created_at` and newest
    body stamp have to reach every device), light when the other's body already won. An article's entry is also kept
    unless the file holds a row under that very id: an article's canonical id is the smallest id present for its key, so a
    row folded onto an id the cloud never held (this device's own row is the smaller one) must still be sent, or no other
-   device would ever re-key onto it. Identity edge entries are never
-   dropped, and the pre-delta merge (`MergeSql.all`) prunes nothing: `keryx.db.gz` never reaches a device that
+   device would ever re-key onto it. A tag or folder edge entry is dropped when the file carries that edge, a feed edge entry
+   never, and the pre-delta merge (`MergeSql.all`) prunes nothing: `keryx.db.gz` never reaches a device that
    receives only deltas. The statements run inside the merge transaction, after the identity steps moved the
    entries onto canonical ids, so no local write interleaves; a write after the commit is recorded under a new
    `seq` and sent.
@@ -745,7 +800,8 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    - **Ordinary delta** — inside one read transaction: `S = MAX(sync_outbox.seq)`, then the **current** row for
      every key with an outbox entry `≤ S`, plus every row those rows reference (a feed's folder, an article's feed,
      a `feed_tags` row's tag and feed), so the receiving merge never finds a referenced row missing. An article
-     with no `heavy` entry is written as a light row. A feed's `folder_id` / `folder_updated_at` are written from its
+     with no `heavy` entry is written as a light row; `heavy` counts if **any** of the article's entries is, also one after
+     `S`, so no row reaches the cloud before the body it names. A feed's `folder_id` / `folder_updated_at` are written from its
      raw assignment (`ks_feed_folder_raw`) exactly as stored, not the resolved `feeds.folder_id`, since receivers rank
      raw against raw; the folder it names is carried even when it is soft-deleted here. A raw value can name an id
      this device holds no row for — an alias of a folder identity that a merge moved onto its canonical id, or one
@@ -757,16 +813,27 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      an outbox holding only edges still yields a delta.
      Because `S` and the rows come from one snapshot, any write
      after it carries a `seq > S` and goes into the next delta.
-   - **Full send** (when joining) — from a `VACUUM INTO` copy, as the pre-delta upload did, so the live database's
-     read lock is held only for the copy; `S` is read from the copy too. Rows identical to the base just merged
-     (`EXCEPT`) are left out — a fresh device with an empty database sends almost nothing — and, after the
-     filtering, the rows the kept rows reference are added back (the feed of every kept article, the folder of
-     every kept feed — with an alias's identity edges and rows as above —, the tag and feed of every kept `feed_tags`
-     row), so the file passes validation check 9 even when a kept article's feed is identical to the merged base. Every edge of `ks_v2_edge` the merged
-     base does not carry and every edge of `ks_feed_edge` is written to the edge tables, and counts as a row: a full send
-     left with only edges is still uploaded. A feed edge is written even if the merged base has it, because that file is
-     this device's own fold, which adds the URL collisions it sees itself: the edge may be in no file of the cloud, and no
-     other device need ever see that collision.
+   - **Limited size.** A delta takes the outbox in order, as much as fits `SendLimits`, and what is left goes into the next
+     one, each committed before the next is built, so an interruption leaves only what has not been sent. How much fits is
+     estimated from the rows and then judged by the file: one too large is built again of less. Each delta is closed by
+     itself (check 9). What fits one delta, as nearly every sync does, is one upload.
+   - **Rows left behind.** When a body to upload is changed again and again while it is uploaded
+     (`MAX_BODY_UPLOADS_PER_DELTA`, 5 times), its row and those after it stay in the outbox for the next sync. Such a sync
+     (`SyncOutcome.LeftRowsToSend`) finishes nothing that waits for the send: it leaves the pre-delta file in place, places no
+     receipt marker, and records no `last_synced_at`, since what it merged from there may not have gone out yet.
+   - **Full send** (when joining) — the same deltas. The transaction that joins queues every row and edge this device holds
+     (`domain/JoinQueueSql`: edges, then the rows others refer to, then articles, newest first, as `heavy`); the receive that
+     follows drops what the cloud has ("Redundant outbox entries are dropped"), so a device with nothing new sends nothing;
+     and the rest goes out as any change does. `full_pending` stays set until the last of these deltas is committed: they may
+     be large, so each file of them waits for a network that allows bulk transfers. Feed edges are never dropped: a
+     collision this device alone observed may be in no file of the cloud.
+   - **A generation's first base** (the first device, a reset, a repair, a migration) is written in the order **body files,
+     segments, base, pointer**, so no file ever names what is not in the cloud (`DeltaSync.sendFirstBase`). The bodies held are
+     uploaded first, those of visible articles and the newest first. Then one read transaction copies the rows without their texts into
+     a snapshot (`ks-first-base.db`), together with the texts changed since, which go into another body file; `S` is read in it
+     too, so a later change goes into the next delta. The snapshot's articles are cut into segments, and the base is written
+     last. Interrupted, it leaves files no base names; the next try starts another generation but uses the body files again.
+     A reset uploads the bodies this device holds anew and names existing files only for those it does not hold.
    - **Orphans are left out, in both.** An article whose feed, or a `feed_tags` row whose feed or tag, this device
      itself does not hold is not written, and their number is logged. Foreign keys rule such rows out, but one written
      while they were not enforced cannot be excluded, and failing the export for it would stop this device's sends for good.
@@ -777,80 +844,62 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
 2. **Record before uploading**: the file is named by the hash of the exporter's own output (never opened for writing
    again — on Android that would add `android_metadata` and change its bytes), written compressed to the app's data
    directory as `pending-<n>.db.gz`, and `ks_attempt = (n = ks_last_seq + 1, name, S, full)` is recorded. A file with no
-   rows at all — a full send whose every row the cloud already holds — is not uploaded: the outbox entries it covered
-   are deleted and `full_pending` cleared at once.
+   rows at all (only rows left out, above) is not uploaded: the outbox entries it covered are deleted at once.
 3. **Upload** with `create(name)`. An "already exists" answer means the same file is there (same name, same
    content), which counts as success — but only once `metadata` finds a file of that name: a storage can answer a
    conflict having written nothing (a lock, a throttled or refused write), and committing then would drop changes that
    never reached the cloud. If the lookup finds nothing, or fails, the sync fails with the send still recorded, and the
    next sync sends the file again (step 0); a lookup lagging behind the write only postpones the send that way.
 4. **Commit**, in one transaction: `DELETE FROM sync_outbox WHERE seq ≤ S`, `ks_last_seq = n`, add the name to
-   `sync_applied`, clear `full_pending` if this was the full send, clear `ks_attempt`. Then delete the saved file.
+   `sync_applied`, clear `ks_attempt`. Then delete the saved file.
 
 Wherever this is interrupted, nothing is lost or doubled: unsent changes are still in the outbox, and a file that
 did reach the cloud is re-sent under the same name before the commit (step 0 of the flow).
 
-### Bodies of hidden articles
+### Bodies
 
-An article that is deleted and not starred is shown nowhere (`articleVisibleSql`), yet its body would make up most of
-the cloud's data over time, until a full copy passed what a device accepts (`MAX_SYNC_DB_SIZE_BYTES`) and nobody could
-sync. `domain/HiddenArticleSql` keeps such bodies out of the cloud:
+An article's row says which body it has (`body_kind`, `body_hash`); the text is somewhere in the cloud, and a device
+fetches it when it needs it. **A body a row in the cloud names is always in the cloud** is the rule everything here keeps:
 
-- **Left out.** Once a hidden article has been deleted for `KS_HIDDEN_BODY_GRACE_MS` (30 days: its `deleted_at` against the
-  file's creation time), a delta, a full send and a new base carry it as a light row, `content` and `summary` NULL. Until
-  then its body stays, so a device that joins has it should the article be seen again. A wrong clock only moves the day it goes.
-  A full send compares its rows with the `EXCEPT` file in that form on both sides, so an earlier build's base that still
-  holds the bodies makes nothing go out again. A base drops them once its inputs are folded (`TransportFiles.finalizeBase`), then
-  is rewritten without the space they took, before it is hashed. Merging and folding themselves are unchanged. A light row
-  still names its body, so a device that has the text keeps it; nothing is removed locally.
-- **Sent again.** An article is *exposed* when it is visible although a deletion was recorded for it: deleted but
-  starred, or undeleted. The files may lack its body, so whoever holds the body its row names sends it. A device whose text
-  is another, older one shows that text but does not send it: under the newer name it would pass for a body it is not. Until a device
-  holding the named text sends it, a device without any shows the article without its body.
-  - a delta always writes an exposed article with its body, even for a light entry — that covers this device's own star or
-    undelete;
-  - a merge that makes an article exposed, or changes the star (its time included) or deletion of one that already was,
-    queues it with its body if this device has one; so does one that gives an exposed article a body it did not have and
-    no file holds with the exposure: one from a hidden row, its own or one folded into it. The state before is noted once the canonical article ids are known and before main's rows move onto them, so a
-    starred and a hidden row folded into one article count too; the same holds for a local fold (a refresh's redirect).
-    Entries already queued for an exposed article become `heavy`. All this precedes the dropping of redundant entries
-    ("Receiving"), so an entry goes only if the cloud's row of the same id already carries that body and is exposed alike: files keep the
-    rows of one article under several ids apart, and a hidden one loses its body. That row must be whole in **one** of the
-    files received, not only in the fold of several (`TransportFiles.recordHeld`): with the body in one file and the star in another, a
-    device whose listing does not show the star yet can fold a base that drops the body. For the same reason the full
-    send of a joining device leaves out an exposed article only where one file has it whole. While capture is off (before joining)
-    nothing is queued: the full send carries it.
-  - once per generation and sync identity (`ks_catch_up_queued`), before a send, every exposed article with a body is queued: one that became
-    exposed under an earlier build changes in no later merge. A pending full send, or the base of a new generation,
-    carries them by itself.
-  - at the first sync after each start, before anything is merged, every exposed article with a body that is not in the state
-    noted for it (`ks_exposed_<article id>`): an earlier build, gone back to for a while, exposes articles without
-    sending their bodies, also in a generation this build had caught up in. Every merge and local fold notes what it
-    exposes in its own transaction, but not an article already exposed without a note, which is still to be queued.
+- **Where a text goes.** A delta carries a body of up to a quarter of its size limit with the row (`SendLimits.inlineBody`), so
+  an ordinary change is one file, received whole. Larger ones go into body files first (`domain/BodyUploader`), each recorded in
+  `ks_body_location` once it is in the cloud, so an interrupted upload goes on; the delta then says where they are. A
+  fold moves the bodies its deltas carry into body files. A device that names a body it does not hold passes on its place.
+- **What a place is worth.** A body file is named as the place of a body only while the listing shows it and every copy is at
+  most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
+  the text is uploaded again.
+- **Receiving.** The name decides which body wins ("Merge"), so a row without its text decides like one with it, whichever arrives first.
+  `articles.held_body_hash` is the name of the text actually stored. While it differs from `body_hash` the article **wants** its
+  body: the older text stays readable, and is never sent.
+- **Fetching** (`domain/BodyFetcher`). After its send a sync fetches the bodies *visible* articles want, the newest first, file by
+  file, and stores every wanted body a file holds. A body is found, checked and stored by its hash alone — never by article or feed id — in
+  the rows still naming it, so a re-keyed article gets its own, and one edited meanwhile keeps the newer. Nothing of it
+  is recorded for sending. A body that cannot be had fails no sync: the article keeps wanting it, and the next one tries
+  again. With no usable place known, the listed bases and their segments are read again for their places, newest base first,
+  each file on its own: what one says is used though another cannot be had.
+  A file that is gone costs only itself. One the storage refuses, though it is not known to be gone, is passed over, and
+  `KS_BODY_FETCH_MAX_REFUSED` (3) of them end the fetch for this sync, and as many the search for places. From the first one
+  on, the rest is taken in random order, and a base ends its turn at a refusal, the last allowed one being left to a base
+  taken at random, so that the same files refused at every sync never keep the others from being reached for good.
+- **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
+  device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
+  device tries to fetch it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. That is best effort: with
+  a file the storage refuses then, the body can go. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
+  like any other, and the cloud has it, but for that case, even if no device that ever held it still syncs.
+- **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
+  metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
+  (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found) and what to do.
+- **A text that is not what its name says** would make every receiver refuse the body file holding it: a sender that finds one while
+  building the file makes the article name the text it holds, as an edit would.
 
-Sending again involves no clock and no age: a device away for any time that then stars such an article makes the others, or itself,
-send the body. Receiving a body changes neither star nor deletion, so devices never answer each other's sends; each device
-holding the body sends it at most once per such change and once per generation, and once more after a restart if it was exposed outside a merge. Between the star's arrival and the body's, a device that never
-had it shows the article without its body. An earlier build neither leaves bodies out nor sends them again; what that
-leaves open is in [known-issues.md](known-issues.md#sync-the-body-of-an-article-seen-again-is-missing-where-no-updated-device-has-it).
-
-**Size limit.** A file to send larger than `MAX_SYNC_DB_SIZE_BYTES`, unpacked or packed, would be refused by every
-receiver, so it is not uploaded: the sync fails with `CloudDataTooLargeException`, the outbox stays, and receiving goes on
-working. Before that, a file that comes out too large is built once more without the body of any hidden article, the 30
-days not waited for; a fold is treated alike. So a shorter retention period usually gets out of it: the next launch receives, cleans up (which does not need the send,
-"Sync Target Article Range", nor 24 hours since the last cleanup), and the bodies of what it deleted are left out at once.
-That cleanup needs a sync that received everything, which one rare case rules out
-([known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)).
-A cleanup deletes only articles older than the retention period, and never a starred one or a feed's latest 10. So where starred
-ones are what is too large, unstarring some comes first (it helps only with those the other two rules let go), and where the
-latest 10 of every feed (unsubscribed ones included) are too large by themselves, no cleanup is enough. A fold still too large is not an error: it is
-skipped and logged, not tried again until the app restarts, and the deltas it would have replaced keep serving. A cloud
-an earlier build already made too large is rebuilt small by a reset from an updated device.
+Rows stored before schema version 4, and those of files older than format 4, are named by
+`data/local/ArticleBodyHashes` and `platform/TransportBodyNames`; the former runs in batches before a sync and records nothing.
 
 ### Bases and Garbage Collection
 
 **When.** After sending, once the listed deltas no known base covers reach `KS_COMPACT_MIN_DELTAS` (100) files or
-`KS_COMPACT_MAX_DELTA_RATIO` (25%) of the largest listed base's size. Bases this device does not know are downloaded
+`KS_COMPACT_DELTA_BYTES` (8 MiB) — a fold costs what the deltas hold, not what the base does. One fold takes in about
+`KS_COMPACT_MAX_INPUT_BYTES` (32 MiB) of deltas; the rest waits for the next. Bases this device does not know are downloaded
 first — they may cover those deltas already — and the thresholds checked again. Any device may fold; two folding at
 once is safe. Folding is skipped on a metered network or under Data Saver / Low Data Mode, even for a manual sync
 (`NetworkUsagePolicy.compactionAllowed`), and may be cancelled at any point — a fold's delta downloads run
@@ -862,7 +911,10 @@ A fold's downloads record the copies of every delta of the generation not in `sy
 again"); a failure to record one is a local failure, not the fold's, and fails the sync.
 
 **How.** Every base that no other base dominates, plus every listed delta none of them covers, is validated and
-folded with `ReduceSql` into a new base. A base is **never built from the local database**: the local merge skips
+folded with `ReduceSql` into a new base, in the order of a first base (body files, segments, base): the texts the deltas
+carry go into body files, their articles into new segments, and the feeds, tags and so on into the new directory. **The
+segments and body files of the bases folded are taken over by name**, neither downloaded nor uploaded. A base with a segment that is not
+listed with its size is no input. A base is **never built from the local database**: the local merge skips
 rows its guards reject (a feed whose URL main holds under another id, an article whose feed main lacks, say), and a
 base built from it would silently drop them for every other
 device. The new base is named `ks-<gen>-b-<dev>-<n>-<createdAt>-<hash>`, `n` one above this device's highest listed
@@ -907,7 +959,22 @@ same rule. The new base is uploaded with `create`; an "already exists" answer is
 without a lookup, since garbage collection confirms a base with `metadata` before deleting anything on its account,
 and a base that is not there is built again by a later fold. If any input fails validation, no base is built.
 
-**Garbage collection** keeps "no change is ever unreachable" true:
+**Smaller and fewer files.** Taking segments over leaves some small, and an article changed since is in two of them. So a fold also:
+
+- makes one segment of 4 to 16 small ones (`KS_SMALL_SEGMENTS`, `KS_SMALL_SEGMENTS_AT_ONCE`; small is under a quarter of the size
+  limit);
+- **writes every segment anew**, each article once, when the segments hold more than `KS_REWRITE_ROWS_FACTOR` (2) times as many
+  rows as there are articles — counted here, or as `ks_rewritten_rows` left it, so a device holding fewer articles does not do it at every fold;
+- at such a rewrite, moves what is left of a body file of which less than half (`KS_REPACK_FRACTION`) is in use into new
+  ones. **What is in use is judged by the articles of the cloud alone, never by the local database**, so a change not sent
+  yet cannot cost others the text it replaces. A body cut over several files stays where it is;
+- replaces a body file that is gone (not listed and not found by name, or of another size): its texts are taken from this device's
+  articles, or from the deltas still there. Each device does so once per file (`ks_lost_body_files`).
+
+**Garbage collection** keeps "no change is ever unreachable" true. A base is a reason to delete another base or a delta only
+while every segment and body file it names is listed with the size it was uploaded with: what it would replace may hold the only
+copy of those rows or texts.
+
 
 - A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
   vector** — by the server time this listing shows, as a reader judges it (`BaseCoverage.impliesByVector`) — the base
@@ -956,8 +1023,19 @@ and a base that is not there is built again by a later fold. If any input fails 
   that old. The price is cloud storage: up to one grace period's worth of superseded bases (one per fold in that time)
   stays before it goes, and two forked bases stay until a fold of both; nothing is lost.
 
-**Cost of a new device.** One base (about the size of the pre-delta database file) plus at most the deltas below the
-thresholds; deltas a base covers are not downloaded. That is at most about 1.25× what joining cost before.
+- **A segment** goes once no base names it. A listing can miss a base, so this takes: every listed base read; every base a
+  listing ever showed this device and this one does not looked up and found gone; and the segment seen unnamed, and every
+  listed copy of it being, at least `KS_DELTA_GRACE_MS` old by the server's clock (`domain/UnreferencedFiles`).
+- **A body file** goes once nothing can name it: the same as for a segment but with `KS_BODY_FILE_GRACE_MS` (30 days) — twice as
+  long as anything new may name it —, no listed delta names it, no file of another generation is listed and this device receives from none
+  (a reset's previous data stays recoverable), and the pointer is still the one this sync read. Before a device leaves
+  its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay.
+
+At most `KS_STALE_DELETE_MAX_PER_SYNC` of each kind go in one sync. The bodies of current versions are never deleted, so the data grows with the library;
+only superseded versions and duplicates are reclaimed.
+
+**Cost of a new device.** The base's directory, its segments (every article's row, at most about twice over), the deltas
+below the thresholds, and the bodies of visible articles only.
 
 ### Stale Generations and Archives
 
@@ -1087,8 +1165,7 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     something it lacks, is fetched however recently the device received, since a change only a base holds — its delta
     garbage-collected, perhaps still listed — would otherwise be left behind as seen ("Receiving afterwards" below). A device that sent nothing and finds nothing only places a receipt marker naming no file for a generation
     without files, which is harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
-    device's cursor below it while everything else is merged; the merged copy a receive keeps for a full send's
-    except-file is dropped, since the new base is sent whole; and no clone check runs, since whichever copy wrote a
+    device's cursor below it while everything else is merged; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
     by a later sync — never without its files received; what the failed attempt learned of the copies — its listing's
     entries and those a download's fallback by name reached — is kept for that sync, with what the ordinary receives
@@ -1155,9 +1232,11 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
     brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
     transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
-    transfer ("Network Gate"), while deltas are still received on a restricted one; and unusable cloud data offers no
+    transfer ("Network Gate"), while deltas are still received on a restricted one, and it stays unseen while a segment of it is
+    missing or waits for such a network (the base and its other segments are merged all the same); and unusable cloud data offers no
     reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
-    are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync;
+    are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync, while of a
+    base with an unusable segment only that segment is left out;
     when the merge itself finds the data unusable, which does not tell the file it came from, nothing is recorded for it
     yet: each file it folded is merged alone, in fetch order, recording its name — a file whose own merge finds the
     data unusable is recorded as seen and merged not at all, and the next goes on, while a transient failure stops there
@@ -1510,9 +1589,9 @@ again" in [known-issues.md](known-issues.md).
 
 - **Joining** (connecting, switching provider, a generation change, a detected clone): issue a new `ks_device_id`
   and clear the cursors, `sync_applied`, the outbox and `ks_attempt` — in the same transaction, set
-  `sync_capture = (enabled 1, full_pending 1)`, so every write from then on is recorded. Then receive everything and
-  make the full send. The result is what the pre-delta "merge, then upload the whole database" produced.
-- **The first device** joins a new generation, uploads its full send as the first base, and only then creates the
+  `sync_capture = (enabled 1, full_pending 1)`, so every write from then on is recorded, and queue everything held here in it. Then receive everything and
+  make the full send (what the cloud does not hold; "Sending"). The result is what the pre-delta "merge, then upload the whole database" produced.
+- **The first device** joins a new generation, uploads its data as the first base, and only then creates the
   pointer (`create`) — so whenever a pointer is visible, its base exists. That base, `b-<dev>-1`, covers the device's
   own delta `1` through its vector (`ks_vector = {dev: 1}`, its chain entry its own, "Transport schema") without a
   delta file of that number ever existing, so every
@@ -1706,20 +1785,24 @@ which joins only format-3 generations, and its format-3 bases keep their vectors
 ### Validating Cloud Files
 
 Every downloaded delta, base or pre-delta database passes these checks, in order, before any of it is merged —
-including the inputs of a fold. One failure, and nothing from that sync is merged. Checks run read-only on the
+including the inputs of a fold. One failure, and nothing from that sync is merged, but for what a
+base with segments has merged already (step 2 of "Receiving"). Checks run read-only on the
 temporary file.
 
 | # | Check | On failure |
 | --- | --- | --- |
 | 1 | Name matches the pattern | Not ours — ignored |
 | 2 | Download completes | Transient; retried next sync |
-| 3 | gzip decompresses (capped at `MAX_SYNC_DB_SIZE_BYTES`), the SQLite header, the hash in the name (a pre-delta database has no hash in its name) | Any of these failing → downloaded once more in the same sync; failing again → corrupt. A local failure while decompressing (the output cannot be written — a full disk, say) is not the file failing: the sync fails as with any storage error and is tried again, the download kept |
+| 3 | gzip decompresses (capped at `MAX_SYNC_DB_SIZE_BYTES`; a body file at `KS_RECEIVE_MAX_BYTES`), the SQLite header, the hash in the name (a pre-delta database has no hash in its name) | Any of these failing → downloaded once more in the same sync; failing again → corrupt. A local failure while decompressing (the output cannot be written — a full disk, say) is not the file failing: the sync fails as with any storage error and is tried again, the download kept |
 | 4 | `user_version` | Newer than this build → `SchemaVersionException` (at `keryx.db.gz`, an empty file of `user_version` 1000 is the stub, recognized before this check; any other newer version, 1000 with tables included, is this failure) |
 | 5 | Expected tables and columns for that version (`TransportSchema`; `MergeSchema` for a pre-delta database). A transport file's expected tables must have exactly the expected columns: a writer that adds a column bumps the transport version, so an extra column at the same version is a broken file, which a fold would otherwise drop without a word. A pre-delta database, a full local database with device-local columns of its own (`search_text`, say), is checked for missing columns only. Tables the expectation does not name are allowed | Missing (or, in a transport file, extra) → corrupt. No expectation registered for the version → undetermined, treated as transient (never answered with a reset) |
 | 6 | An older version is migrated up (`TransportSchema` migrations; `KeryxDatabase.Schema.migrate` for a pre-delta database) | An SQLite error while migrating → corrupt |
 | 7 | Types and value ranges, by a query generated from the expected schema: ids are non-empty text, stamps are integer or NULL, booleans are 0 or 1, NOT NULL columns hold no NULL | Any violating row → corrupt |
-| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a delta's coverage tables are empty; a base's covered names are deltas of its generation, its chains are well formed (or unknown in `ks_vector`), a `ks_vector` head with a known chain is at seq 1 or above, each `ks_seen` row agrees with its name and lies within its head, each `ks_checkpoint` row lies within its device's head, and a base of format 3 carries no chain, fork, `ks_seen` or `ks_checkpoint` row | Corrupt |
-| 9 | References are closed: every feed's folder, every article's feed, every `feed_tags` row's tag and feed is in the same file. In a transport file, a feed's folder may instead reach a folder row of the file through the file's folder edges (`folder_v2_edges`, either direction, transitively) — an alias of a folder identity, carried with its identity (see "Sending"). The identity edge tables (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`) are not checked for references: an edge means something without its rows | Corrupt |
+| 8 | `ks_meta` (generation, kind, device, number, creation time) matches the file name; a delta's coverage tables are empty; a base's covered names are deltas of its generation, its chains are well formed (or unknown in `ks_vector`), a `ks_vector` head with a known chain is at seq 1 or above, each `ks_seen` row agrees with its name and lies within its head, each `ks_checkpoint` row lies within its device's head, and a base of format 3 carries no chain, fork, `ks_seen` or `ks_checkpoint` row; only a base names segments and body files; a segment holds nothing but articles and places; an article's text is of the kind `body_kind` says, and `body_hash` is there exactly when there is a body (the text itself is not hashed, below) | Corrupt |
+| 9 | References are closed: every feed's folder, every article's feed, every `feed_tags` row's tag and feed is in the same file. In a transport file, a feed's folder may instead reach a folder row of the file through the file's folder edges (`folder_v2_edges`, either direction, transitively) — an alias of a folder identity, carried with its identity (see "Sending"). The identity edge tables (`folder_v2_edges`, `tag_v2_edges`, `feed_edges`) are not checked for references: an edge means something without its rows. A segment's articles need their feeds in the base that names it, checked when it is merged | Corrupt |
+
+A body file passes checks 1–5 and 7 with its own schema, and each body its hash as it is stored. A body file that fails
+does not suspend syncing: its articles keep wanting their bodies.
 
 "Corrupt" is `CloudDataIncompatibleException`, handled as before: automatic syncing is suspended, and the
 notification center offers a reset (a new generation). A reset recovers even the corrupt file's content as long as
@@ -1755,7 +1838,7 @@ Deferring a change never loses it, even when the sync that would have sent it fa
 ### Sync Progress Feedback
 
 `SyncRepository` exposes `syncPhase: StateFlow<SyncPhase>` (`IDLE`, `CHECKING`, `DOWNLOADING`, `MERGING`,
-`INDEXING`, `PREPARING`, `UPLOADING`, `ARCHIVING`), so the cloud-sync settings tab can show *what* a sync is
+`INDEXING`, `FETCHING_BODIES`, `PREPARING`, `UPLOADING`, `ARCHIVING`), so the cloud-sync settings tab can show *what* a sync is
 currently doing rather than only *whether* one is running (the `syncing` flag of the `ActivityCenter.activity`
 snapshot, a plain boolean). Every transition happens inside the same `mutex` `sync()`/`resetCloudData()`
 already hold, so a sync queued behind another never observes a stale phase left by the one ahead of it, and the
@@ -1764,6 +1847,7 @@ already hold, so a sync queued behind another never observes a stale phase left 
 The phases map onto the steps above: `CHECKING` for the pointer/stub `metadata()` calls and the listing (steps 1–2),
 `DOWNLOADING` for fetching cloud files (receiving, and a fold's inputs), `MERGING` for validation, folding and
 `DatabaseMerger.merge()`, `INDEXING` for the `search_text` recomputation and `ftsManager.indexMissing()`,
+`FETCHING_BODIES` for fetching article bodies after the send,
 `PREPARING` for building a delta or base (`DeltaExporter`, `ReduceSql`, compression), and `UPLOADING` for the
 `create` calls and the pointer/stub replacement. `resetCloudData()` goes through `PREPARING`/`UPLOADING` for its new
 generation's base; `ARCHIVING` is used while the pre-delta file is archived and the stub put in its place.
@@ -1864,7 +1948,12 @@ before every bulk transfer, before any local state is changed for it, and once i
 - receiving — before each base download (`firstBases`, including every unknown base when away too long, and the
   unknown bases fetched for a gap), discarding what was folded so far: the merge runs only at the end, so nothing of
   that receive is merged or recorded;
-- sending while `full_pending` is set — before the full send.
+- receiving a base's segments — before each few of them; those merged stay merged and recorded;
+- sending while `full_pending` is set, and a generation's first base — before **each** file (`domain/SendGate`), so a send of many files stops
+  soon after the network turns metered. What is committed or uploaded stays, and the next sync goes on from there (a first
+  base in another generation, with the same body files).
+
+Fetching the bodies articles want waits for such a network too, without stopping or deferring the sync.
 
 Receiving from a generation this device left ("Receiving afterwards" under "Never pointed at again") follows the same
 rule without stopping the sync: its bases wait for such a network, left unseen (and the generation's record kept) until
@@ -1872,8 +1961,7 @@ then, while its deltas are received — merged and recorded — on any network, 
 
 There is no partial sync — sending deltas past a skipped base: clone detection relies on the bases, and a send under
 a stale generation or a clone's identity would go to the wrong place. A receive merged before the stop stays merged
-(merging is idempotent), and a transfer already started finishes even if the network changes meanwhile, as a fold
-does. Folding is governed by `compactionAllowed` alone, as before. A sync that stopped this way did reach the cloud,
+(merging is idempotent), and a file already being transferred finishes even if the network changes meanwhile, as in a fold. Folding is governed by `compactionAllowed` alone, as before. A sync that stopped this way did reach the cloud,
 so as far as errors go it succeeded — `lastSyncError` clears, no notification, `autoSyncSuspended` lifts — but it
 may have sent nothing, so the pending-changes flag is restored as on a failure, `last_synced_at` is not recorded
 (only a completed sync records it), and the deferral is raised requiring `FULL`.
@@ -2151,14 +2239,16 @@ Merge SQL (`MergeSql`) key points:
     `body_updated_at`, then the values, the body's by its hash. So `content` is effectively OR-merged, a summary never
     replaces content, and the title, URL, author and the rest always come from the same version as the body. **The text
     follows the name**: `content` / `summary` are taken from a row that carries the text of the winning name, and otherwise
-    stay as they are, with `held_body_hash` saying which body they are. So in the local merge a light row never erases a text, and
-    whether the named text or the row alone came first makes no difference. A transport file has no `held_body_hash`, so a text in it
-    is always the one its row names: folding two rows keeps the text of the winning name if either row carries it, and
-    otherwise leaves the text out, dropping that of the body that lost. A body that lost and is then named again by a row without its
-    text can therefore stay without it, depending on the order of folding
-    ([known-issues.md](known-issues.md#sync-a-body-that-comes-back-without-its-text-can-stay-without-it)). A device that receives a fold without the text keeps the text it
-    already held, but does not get the older text it would have shown meanwhile had the files been merged one by one; the synced
-    data is the same either way, and the named text replaces both once it arrives. `summary` is dropped to NULL once the article has
+    stay as they are, with `held_body_hash` saying which body they are ("Bodies"). So in the local merge a light row never erases a
+    text, and whether the named text or the row alone came first makes no difference. A transport file has no `held_body_hash`, so a
+    text in it is always the one its row names: folding two rows keeps the text of the winning name if either row carries it, and
+    otherwise leaves the text out, dropping that of the body that lost; the places of both stay until a fold takes in every segment, which
+    keeps only those of the bodies its articles name. A body that lost and is then named again by a row with neither its text nor a place can
+    therefore stay without it, depending on the order of folding
+    ([known-issues.md](known-issues.md#sync-a-body-that-comes-back-without-its-text-can-stay-without-it)). A device that receives a
+    fold without the text keeps the text it already held, but does not get the older text it would have shown meanwhile had the
+    files been merged one by one; the synced data is the same either way, and the named text replaces both once it arrives.
+    `summary` is dropped to NULL once the article has
     `content`. A refresh's local write follows the same precedence (`articles.insert` keeps the stored `content` when
     the fetch has none), so a device cannot end up holding a body the others' merges refuse. `body_updated_at` moves only when a body column changes (a refresh that rewrites an unchanged article
     leaves it) — the text fetched is compared with the body the row names, not with the text held, so every device treats one
@@ -2253,13 +2343,15 @@ Two versions are in play:
   (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
   swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
   `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`. Version 4 (`3.sqm`) names article
-  bodies (`articles.body_kind`, `body_hash`, `held_body_hash`; filled in batches before the next sync, not by the migration).
-- **The transport schema** (`user_version` of each delta/base, currently 4). A file older than this build is migrated up with
+  bodies (`articles.body_kind`, `body_hash`, `held_body_hash`; filled in batches before the next sync, not by the migration)
+  and adds `ks_body_location` and `ks_search_title_only`.
+- **The transport schema** (`user_version` of each delta, base, segment and body file, currently 4). A delta, base or segment older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
   it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes
   while asking the user to update the app — every sync does, while that file is there, also when the listing omits it
-  ("Receiving afterwards" under "Never pointed at again").
+  ("Receiving afterwards" under "Never pointed at again"). A body file is never migrated and never stops a sync: one of an older version is
+  rejected as corrupt, one of a newer version is passed over, and the articles wanting its bodies wait for them ("Bodies").
 
 Adding a `.sqm` must update, together, the transport schema (DDL, expectations, migration), `MergeSchema`, and the
 column lists the capture triggers compare; a test fails when they disagree. Unknown columns are never ignored: an
@@ -2274,7 +2366,7 @@ offer a destructive reset for what is really a forgotten registration — and is
 ## FTS5 Handling
 
 **Never DROP `articles_fts` on the live DB.** The index never leaves the device: transport files are built from the
-synced tables only, and the full send's `VACUUM INTO` copy is only read from.
+synced tables only.
 
 Index maintenance is two-tier:
 
@@ -2294,18 +2386,14 @@ Index maintenance is two-tier:
   computed text, never with `''`. An
   article that was already indexed keeps its old tokens until the daily rebuild — the same accepted staleness as a
   body changed by a refresh.
-- **An article merged without its body.** A light row (a read, star or deletion change) can reach a device before
-  the file that carries the article's body — an eventually consistent listing lets a later delta be listed first —
-  and the merge then inserts the article with no `content` or `summary`. Indexed at once, it would hold only `''`
-  and, since an indexed row is never revisited, stay unsearchable by its body after the body arrived, rather than
-  merely stale. The merge therefore records such an article in `ks_search_awaiting_body` (in the merge transaction,
-  before the articles statement, matched by id), and `indexMissing()` skips it while it still has no body. Once it
-  has one — from a later merge (which registers it in `ks_search_pending` as any body change) or from this device's
-  own refresh — `indexMissing()` drops its record and indexes it like any new row. A light row and a feed item that
-  genuinely has no body look the same in a delta, so an article that never gets one is indexed by its title at the
-  next daily rebuild, which clears the table. A body that arrives only after that rebuild leaves the row with its
-  earlier tokens again — see "Delta sync: a row's search tokens are not replaced when its text changes" in
-  [known-issues.md](known-issues.md).
+- **An article merged without its body's text.** A row can reach a device before its text does (bodies are fetched after the
+  send, a hidden article's not at all), and the merge then inserts it with no `content` or `summary`. The merge records such an
+  article in `ks_search_awaiting_body` (in the merge transaction, before the articles statement, matched by id), and
+  `indexMissing()` skips it while it has no text. Once it has — from a body file, a later merge or this device's own refresh, all of which register it in
+  `ks_search_pending` — `indexMissing()` drops its record and indexes it like any new row. An article that never gets one is
+  indexed by its title at the next daily rebuild, which clears the table, and that title is kept in
+  `ks_search_title_only`. If the text arrives later still, `indexMissing()` takes the row out of the index with exactly
+  the title that went in (what an external-content `'delete'` needs) and indexes it anew, in one transaction.
 - **Articles a feed merge re-keys.** The feed identity step ("Identities of feeds and articles") keeps the index
   valid without touching it. An article that takes its canonical id keeps its rowid (the id is updated in place), and
   `articles_fts` keys on the rowid, so its index entry stays its own. Of several rows of one article, the one with the
@@ -2767,7 +2855,7 @@ A refresh failure is classified the same way: a transient token-endpoint failure
 ## Sync Target Article Range
 
 Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`)
-rather than physically removing them. The tombstones travel as light rows, or for 30 days still with their body ("Bodies of hidden articles"), and propagate via the merge
+rather than physically removing them. The tombstones travel as light rows and propagate via the merge
 (the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
 article. Tombstones are not physically reclaimed yet (future work).
 
@@ -2786,9 +2874,7 @@ after it succeeds, so a device that cannot send can still clean up. For the same
 to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
 absent, since a device that has replaced it meanwhile may have sent what this one has not received (Google
 Drive's lookup by name can miss one just created: see "Google Drive: a failed first send can allow a cache cleanup before
-another device's data is seen" in [known-issues.md](known-issues.md)) —, and a sync with too much to send that also met a file awaiting an update
-asks for the update, which has to come first (what this leaves open is in
-[known-issues.md](known-issues.md#sync-a-device-with-too-much-to-send-cannot-clean-up-while-a-retired-generation-is-damaged)). A
+another device's data is seen" in [known-issues.md](known-issues.md)) —. A
 self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
 the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in
 [known-issues.md](known-issues.md#sync-a-cache-cleanup-made-while-disconnected-deletes-articles-on-every-device)).
@@ -2810,7 +2896,7 @@ running this version that finds no pointer but a `keryx.db.gz`:
    (an earlier attempt interrupted before creating the pointer) the rows it changes enter the outbox, but the device
    then receives from that generation and leaves it for a new one ("Never pointed at again" under "Stale Generations
    and Archives"), and the new generation's base — its full state — carries the merged rows.
-2. Joins: its full send becomes the first base, and it creates the pointer. If a pointer already exists (another
+2. Joins: its data becomes the first base, and it creates the pointer. If a pointer already exists (another
    device migrated first), this is an ordinary join.
    Steps 3 and 4 come only after the sync's send ("Sync Flow", step 4), so that what was merged has gone out before the
    file goes: a sync that ends earlier, on a device that then never syncs again, leaves the file where another device

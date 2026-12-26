@@ -14,10 +14,10 @@ import works.merc.keryx.app.platform.GzipFormatException
 
 /** The largest sync file accepted, packed and unpacked. */
 internal enum class SyncFileLimits(val packed: Long, val unpacked: Long) {
-    /** A delta or a base. */
+    /** A delta, a base or a segment: one article is never cut, so a row as large as a feed can make it still arrives. */
     WHOLE(MAX_SYNC_DB_SIZE_BYTES, MAX_SYNC_DB_SIZE_BYTES),
 
-    /** A segment or a body file. */
+    /** A body file, whose bodies are cut into pieces. */
     PART(KS_RECEIVE_MAX_GZ_BYTES, KS_RECEIVE_MAX_BYTES),
 }
 

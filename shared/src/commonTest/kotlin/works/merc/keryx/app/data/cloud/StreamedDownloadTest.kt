@@ -34,8 +34,9 @@ import kotlin.time.Duration.Companion.seconds
 class StreamedDownloadTest {
 
     /**
-     * Serves [PART] bytes, and the rest only once some of them are in the destination file: a client that reads the whole
-     * body first never gets there.
+     * Serves the body part by part, and ends it only once some of it is in the destination file: a client that reads the
+     * whole body first never gets there. It goes on sending meanwhile, since Ktor's `readRemaining` can take in all that has
+     * arrived and hand it over only when more does.
      */
     private fun assertStreams(vararg before: String, headers: Pair<String, String>, storage: (HttpClient) -> CloudStorage) = runTest {
         val dest = tempFileWith(ByteArray(0), "keryx-streamed-")
@@ -44,27 +45,30 @@ class StreamedDownloadTest {
                 val bodies = CoroutineScope(coroutineContext)
                 var calls = 0
                 var written = false
+                var sent = 0
                 val client = HttpClient(
                     MockEngine {
                         val call = calls++
                         if (call < before.size) return@MockEngine respond(before[call], HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
                         assertEquals("identity", it.headers[HttpHeaders.AcceptEncoding], "the stored bytes are asked for")
                         val body = bodies.writer {
-                            channel.writeFully(ByteArray(PART))
-                            channel.flush()
-                            written = withTimeoutOrNull(10.seconds) {
-                                while ((SystemFileSystem.metadataOrNull(Path(dest))?.size ?: 0) == 0L) delay(10)
-                                true
-                            } ?: false
-                            channel.writeFully(ByteArray(PART))
+                            withTimeoutOrNull(10.seconds) {
+                                while (!written) {
+                                    channel.writeFully(ByteArray(PART))
+                                    sent += PART
+                                    channel.flush()
+                                    delay(10)
+                                    written = (SystemFileSystem.metadataOrNull(Path(dest))?.size ?: 0) > 0
+                                }
+                            }
                         }.channel
                         respond(body, HttpStatusCode.OK, headersOf(headers.first, headers.second))
                     },
                 ) { expectSuccess = false }
 
                 assertIs<Result.Ok<CloudFileMeta>>(storage(client).download(CLOUD_DB_GZ_PATH, dest))
-                assertTrue(written, "the first part reaches the file before the rest arrives")
-                assertEquals(2 * PART, FileIO.readBytes(dest)?.size)
+                assertTrue(written, "a part reaches the file before the body ends")
+                assertEquals(sent, FileIO.readBytes(dest)?.size)
             }
         }
     }

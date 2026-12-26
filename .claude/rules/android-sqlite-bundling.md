@@ -2,7 +2,7 @@
 paths:
   - "**/DatabaseDriverFactory.android.kt"  # picks the SupportSQLiteOpenHelper.Factory
   - "**/DatabaseMerger.android.kt"
-  - "**/TransportConnections.android.kt"   # DeltaExporter's/TransportFiles' connection, incl. the full send's VACUUM INTO
+  - "**/TransportConnections.android.kt"   # DeltaExporter's/TransportFiles' connection
   - "**/AndroidSqliteSupport.kt"           # NoOpDatabaseErrorHandler + busy_timeout/user_version helpers
   - "**/libs.versions.toml"                # bundled-SQLite dependency declaration
 ---
@@ -10,12 +10,10 @@ paths:
 # Design policy: Android's bundled SQLite is a temporary crutch — plan the exit now
 
 Android's `DatabaseDriverFactory` uses a **bundled SQLite** `SupportSQLiteOpenHelper.Factory`
-instead of the device's own `android.database.sqlite.SQLiteOpenHelper`, because two pieces of
-this app's SQL need a newer SQLite than most Android devices ship: `articles_fts`'s
-`tokenize='trigram'` needs SQLite ≥3.34, and `DeltaExporter.copyForFullSend`'s `VACUUM INTO` needs ≥3.27.
+instead of the device's own `android.database.sqlite.SQLiteOpenHelper`, because
+`articles_fts`'s `tokenize='trigram'` needs a newer SQLite than most Android devices ship (≥3.34).
 Android's own SQLite only guarantees ≥3.34 starting at **API 34 (Android 14)** — below that,
-relying on the device's SQLite would silently degrade search or break the full send's copy on
-older devices.
+relying on the device's SQLite would silently degrade search on older devices.
 
 **SQLite version alone does not guarantee FTS5.** AOSP's own SQLite build (`external/sqlite`'s
 `Android.bp`) enables `FTS3`/`FTS4` but not `FTS5`, and also sets
@@ -62,8 +60,7 @@ dashboard, or Google's official Android version distribution data), drop the bun
    device's own `SQLiteOpenHelper` directly.
 4. Remove the bundled SQLite dependency from `gradle/libs.versions.toml`, and its row from
    `THIRD-PARTY-LICENSES.md` (`.claude/CLAUDE.md` constraint #8).
-5. No SQL changes needed: `VACUUM INTO` already works on the standard driver from API 30
-   onward, well below the API 34 floor this migration requires anyway.
+5. No SQL changes needed: nothing but the trigram tokenizer needs a newer SQLite than API 34 has.
 6. Confirm the APK shrinks — the bundled library's per-ABI native `.so` files go away.
 
 Treat this as its own follow-up task, not something to fold into unrelated Android work.

@@ -58,6 +58,16 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   tell how old the data is), or an earlier-format sync file was too large for Keryx to download (a reset then only renames it); what a reset or migration made
   by an earlier version left is never deleted. See "Stale
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
+- How much is synced is limited by the space in the cloud storage, not by the size of the library, except that two things have to fit into one
+  file each: the title and link of one article, and the list of feeds, folders and tags with the settings and the index of the files holding
+  the articles and their text, which grows slowly with the library (see [known-issues.md](known-issues.md)). Article text stays there with no time limit, a deleted
+  article's too, since the article can be seen again (another device's star, say); text no article uses any more is removed
+  automatically, by a sync about 30 days after one has written all the articles there anew, which happens not at set times but mainly when enough
+  of them have changed since the last time (see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)). Even then it can stay for as long as most of the
+  other text in its file, or part of one very long text there, is still used. When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
+- A device downloads the text of the articles it shows. That of deleted ones without a star is not asked for, though it can come along in a file with other
+  text, and Keryx tries to fetch it where it could otherwise be lost. If the text of an article the user opens is not on the
+  device yet, it is fetched at once, over mobile data too; if it cannot be had, the reader says why and what to do.
 - Sync targets: subscription list, folders, read state, stars, tag structure, article body, global
   settings.
 - Non-sync targets: device-local settings, cloud authentication info, each feed's fetch state (errors, the 410
