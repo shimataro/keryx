@@ -95,6 +95,8 @@ data class BaseCoverage(
      * kept (it is then not known, and a sync in a generation of the current format reads the file again).
      */
     val format: Long? = null,
+    /** The segments it names (`ks_part`), each with its size in the cloud: part of the base as if it held their rows. */
+    val parts: Map<String, Long> = emptyMap(),
     /**
      * Whether this base vouches only by its name and its [covered] names, its vector dropped ([byNameOnly]): a base of
      * an earlier transport format met in a generation of the current one. Never stored: set again as it is loaded.
@@ -292,7 +294,8 @@ object OwnListedRecord {
  *
  * @property highWaterSeq `S`, or `null` when the send covered no outbox entry (a full send from an
  * empty outbox).
- * @property full whether it is the full send that clears `sync_capture.full_pending`.
+ * @property full whether it carries what this device held when it joined (`sync_capture.full_pending`), and so may wait for a network
+ * that allows bulk transfers.
  */
 data class SendAttempt(val number: Long, val name: TransportFileName, val highWaterSeq: Long?, val full: Boolean) {
     fun encode(): String = "$number|${name.fileName}|${highWaterSeq ?: ""}|${if (full) 1 else 0}"

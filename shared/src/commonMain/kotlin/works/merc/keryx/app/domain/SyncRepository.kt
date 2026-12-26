@@ -180,11 +180,25 @@ class SyncRepository(
             engine.testHook = value
         }
 
+    /** [DeltaSync.sendLimits]; for tests only. */
+    internal var sendLimits: SendLimits
+        get() = engine.sendLimits
+        set(value) {
+            engine.sendLimits = value
+        }
+
     /** [DeltaSync.maxSendBytes]; for tests only. */
     internal var maxSendBytes: Long
         get() = engine.maxSendBytes
         set(value) {
             engine.maxSendBytes = value
+        }
+
+    /** [DeltaSync.maxSegmentBytes]; for tests only. */
+    internal var maxSegmentBytes: Long
+        get() = engine.maxSegmentBytes
+        set(value) {
+            engine.maxSegmentBytes = value
         }
 
     /**
@@ -598,7 +612,7 @@ class SyncRepository(
                     val outcome = untilTornDown { syncLocked(bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
-                    // A sync stopped before a bulk transfer did reach the cloud: as far as errors go it
+                    // A sync stopped before a bulk transfer, or with rows left to send, did reach the cloud: as far as errors go it
                     // succeeded (the reason shown clears, a suspension lifts). It may not have sent
                     // everything, though, so the pending flag is restored as on a failure.
                     val result = outcome.map { }
@@ -606,7 +620,13 @@ class SyncRepository(
                     // A completed sync that met a left generation's file only a newer build can merge is
                     // reported — and returned — as that sync failing with it would be: the user is asked to
                     // update the app (no reset), while everything else counts as the completion it was.
-                    val reported = if (completedValue is SyncOutcome.CompletedNeedingUpdate) Result.Err(completedValue.cause) else result
+                    // So is one that also left rows to send.
+                    val needsUpdate = when (completedValue) {
+                        is SyncOutcome.CompletedNeedingUpdate -> completedValue.cause
+                        is SyncOutcome.LeftRowsToSend -> completedValue.needsUpdate
+                        else -> null
+                    }
+                    val reported = needsUpdate?.let { Result.Err(it) } ?: result
                     emitErrorNotification(reported)
                     // Not cancellable: once the sync has completed, a cancellation arriving here
                     // must not skip the withdrawal (the lock wait would throw) and leave a warning
