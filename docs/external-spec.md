@@ -62,8 +62,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   file each: the title and link of one article, and the list of feeds, folders and tags with the settings and the index of the files holding
   the articles and their text, which grows slowly with the library (see [known-issues.md](known-issues.md)). Article text stays there with no time limit, a deleted
   article's too, since the article can be seen again (another device's star, say); text no article uses any more is removed
-  automatically after a while, though one in a file whose other text is mostly still used can stay for as long as that is so. When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
-- A device downloads the text of the articles it shows. That of deleted ones is not asked for, though it can come along in a file with other
+  automatically after a while, though it can stay for as long as most of the other text in its file, or part of one very long text there, is still used. When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
+- A device downloads the text of the articles it shows. That of deleted ones without a star is not asked for, though it can come along in a file with other
   text, and Keryx tries to fetch it where it could otherwise be lost. If the text of an article the user opens is not on the
   device yet, it is fetched at once, over mobile data too; if it cannot be had, the reader says why and what to do.
 - Sync targets: subscription list, folders, read state, stars, tag structure, article body, global
