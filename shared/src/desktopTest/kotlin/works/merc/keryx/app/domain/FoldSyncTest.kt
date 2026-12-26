@@ -1055,6 +1055,34 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(text(11, 300), c.content("a111"))
     }
 
+    /** Where a body not held here is was looked up weeks ago, once a reset goes on after standing still: it may be gone. */
+    @Test
+    fun aResetThatStoodStillSinceItLookedThePlacesUpIsNoReset() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val b = folder("b", cloud)
+        b.syncOk()
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        later()
+        val (left, pointer) = b.generation() to cloud.files.getValue("keryx-sync.json").rev
+        // Only until it has joined the new generation: the time from there on is asked about on its own.
+        cloud.listHook = { if (b.generation() == left) now += KS_BODY_FILE_NAMED_WITHIN_MS + 1 }
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        assertEquals(pointer, cloud.files.getValue("keryx-sync.json").rev)
+        assertEquals(1, cloud.of(TransportFileKind.BASE).size)
+        cloud.listHook = null
+        assertTrue(b.repo.resetCloudData().isOk)
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+    }
+
     /** Nothing names the files a fold's bodies went into before its base does: one that stood still for weeks may name none. */
     @Test
     fun aFoldThatStoodStillMakesNoBase() = slowTest {

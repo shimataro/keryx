@@ -714,9 +714,10 @@ internal class DeltaSync(
                 // Joining a new generation as its first device means a full send as its base.
                 if (!bulkTransferAllowed()) return deferred("creating a generation")
                 val fresh = newId()
+                val placesAt = clock.nowMillis()
                 refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
                 join(fresh, pointerRev = null, leaving = leaving)
-                sendFirstBase(cloud, fresh, bulkTransferAllowed).valueOrElse {
+                sendFirstBase(cloud, fresh, bulkTransferAllowed, placesAt).valueOrElse {
                     // Nothing else to receive in a current generation: no pointer names one. Not done when the send
                     // succeeds: the pointer may still be lost to another device, whose data the next attempt receives.
                     return receiveAfterFailedReplacement(cloud, it, pointerRev = null, bulkTransferAllowed)
@@ -2586,11 +2587,12 @@ internal class DeltaSync(
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
+        val placesAt = clock.nowMillis()
         // A reset stops here as well, with nothing changed yet: it is the way out of data that is unusable, which this passes
         // over, not of a storage that cannot be read for now.
         refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
         join(generation, pointerRev = null, leaving = leaving)
-        sendFirstBase(cloud, generation, bulkTransferAllowed, bodiesSince).valueOrElse { return it }
+        sendFirstBase(cloud, generation, bulkTransferAllowed, placesAt, bodiesSince).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)
         if (retire != null) stale.recordRetirePending(old = retire, new = generation, afterReceive = retireAfterReceive)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_REPLACE, SYNC_POINTER_PATH)
@@ -4938,12 +4940,15 @@ internal class DeltaSync(
      * even when empty, since a pointer must always name a generation that has a base.
      *
      * @param bulkTransferAllowed asked before each file but the last ([SendGate]).
+     * @param placesAt when the places of the bodies not held here were looked up ([refreshBodyLocations]): too long ago, their
+     *   files may be gone ([mayNameBodyFiles]).
      * @param bodiesSince if given, only body files made since then are named for the bodies held here (a reset's first try).
      */
     private suspend fun sendFirstBase(
         cloud: CloudStorage,
         generation: String,
         bulkTransferAllowed: suspend () -> Boolean,
+        placesAt: Long,
         bodiesSince: Long? = null,
     ): Result<TransportFileName?> {
         val gate = SendGate(DeferralStage.RECEIVE, bulkTransferAllowed)
@@ -4953,6 +4958,8 @@ internal class DeltaSync(
         val device = deviceId()
         val n = lastSeq() + 1
         val meta = TransportMeta(generation, TransportFileKind.BASE, device, n, clock.nowMillis())
+        // From here on, the time since the base's creation is asked about ([uploadAndCommit]).
+        if (!mayNameBodyFiles(placesAt)) return Result.Err(bodyFilesTooOld())
         // It is its device's first file (a join has just reset ks_last_seq): its own chain entry carries its
         // name without the hash, which its content decides, and a random UUID (TransportChain.ownEntry).
         check(n == 1L) { "A new generation's base must be its device's first file" }

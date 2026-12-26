@@ -881,7 +881,8 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
 - **What a place is worth.** A body file is named as the place of a body only while the listing shows it and every copy is at
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
   the text is uploaded again. A base or delta naming body files is begun within `KS_BODY_FILE_NAMED_WITHIN_MS` (5 days) of the listing
-  that showed them, and its upload is over within as long of its own creation, so nothing names a body file older than 25 days,
+  that showed them (a generation's first base, of the look at where the bodies its device does not hold are), and its
+  upload is over within as long of its own creation, so nothing names a body file older than 25 days,
   5 days short of the earliest deletion. A send asks both, the latter right before the upload and again after it, before what it
   carries counts as sent: a sync that stood still for longer (a device asleep) fails instead, and the next one looks again. A
   send to be resumed too late for it is dropped, and the same sync sends its changes anew. A base's segments go up before it without
