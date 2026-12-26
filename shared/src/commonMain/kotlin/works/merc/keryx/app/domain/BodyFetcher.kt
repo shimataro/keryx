@@ -25,7 +25,8 @@ import works.merc.keryx.app.platform.TransportValidation
  * Fetches the text of the bodies articles name (`articles.body_hash`) and this device does not hold, from the body files
  * (`ks_body_location`) that keep them.
  *
- * Only a visible article's body is fetched: a hidden one waits until the article is visible again. A body is found and
+ * Only a visible article's body is fetched: a hidden one waits until the article is visible again, unless its file may go
+ * before ([fetchLeaving]). A body is found and
  * stored by its hash alone, never by article id or feed, so it reaches the right rows whatever they were re-keyed to
  * meanwhile, and a row that names another body by then is left alone. What cannot be had — a file not there, damaged,
  * not reachable — leaves the articles wanting it, which the next call sees; nothing here fails a sync.
@@ -147,6 +148,26 @@ internal class BodyFetcher(
                 // known. They are used from the next sync on.
                 if (!reread() || files.unreachable) return stored
             }
+        } finally {
+            files.discard(files.unpacked.keys.toList())
+        }
+    }
+
+    /**
+     * Fetches every body some article wants, a hidden one's included, that is not wholly in files of [staying], from wherever
+     * it is known to be, and returns whether it stored any, as [fetchWanted].
+     */
+    suspend fun fetchLeaving(
+        cloud: CloudStorage,
+        listed: Map<BodyFileName, CloudFileEntry>,
+        staying: Set<BodyFileName>,
+        mayTransfer: suspend () -> Boolean,
+    ): Boolean {
+        val leaving = lacking(staying)
+        if (leaving.isEmpty()) return false
+        val files = Files(cloud, listed)
+        try {
+            return Pass(files, places(), mutableSetOf()).run(leaving, mayTransfer)
         } finally {
             files.discard(files.unpacked.keys.toList())
         }
@@ -369,11 +390,14 @@ internal class BodyFetcher(
         strings("SELECT body_hash FROM articles WHERE $WANTED AND ${articleVisibleSql()} ORDER BY published_at DESC, created_at DESC, id;").distinct()
 
     /** Whether a body some article wants, a hidden one's included, is not wholly in files of [listed] as far as is known. */
-    fun lacksPlace(listed: Set<BodyFileName>): Boolean {
+    fun lacksPlace(listed: Set<BodyFileName>): Boolean = lacking(listed).isNotEmpty()
+
+    /** The bodies some article wants, a hidden one's included, that are not wholly in files of [listed] as far as is known. */
+    private fun lacking(listed: Set<BodyFileName>): List<String> {
         val wanted = strings("SELECT DISTINCT body_hash FROM articles WHERE $WANTED;")
-        if (wanted.isEmpty()) return false
+        if (wanted.isEmpty()) return emptyList()
         val places = places()
-        return wanted.any { hash ->
+        return wanted.filter { hash ->
             places[hash].orEmpty().filter { it.pack in listed }.groupBy { it.count }
                 .none { (count, cut) -> cut.distinctBy { it.seq }.size.toLong() == count }
         }

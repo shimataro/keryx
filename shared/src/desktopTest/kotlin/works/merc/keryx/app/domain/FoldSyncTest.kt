@@ -868,6 +868,50 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /**
+     * The one file with a text the resetting device names but does not hold is about to go, since the others have a newer
+     * version of it: the text is fetched first, and the new generation has it in a file of its own.
+     */
+    @Test
+    fun aResetFetchesATextWhoseOnlyFileMayBeDeletedMeanwhile() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val first = cloud.packs().single()
+        val b = device("b", cloud, compactionAllowed = { false }) { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) cloud.files.remove(first.fileName)
+        }.also { it.sendLimits = LIMITS }
+        b.syncOk()
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        repeat(12) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+        later()
+        a.syncOk()
+        a.fold()
+        repeat(2) {
+            a.exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
+            later()
+            a.syncOk()
+            a.fold()
+        }
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        assertTrue(first in cloud.packs())
+        later()
+        assertTrue(b.repo.resetCloudData().isOk)
+        assertTrue(first !in cloud.packs())
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+        val c = folder("c", cloud)
+        c.syncOk()
+        assertEquals(text(11, 300), c.content("a111"))
+    }
+
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */
     @Test
     fun anInterruptedFoldStartsAgainWithTheTextsItUploaded() = slowTest {

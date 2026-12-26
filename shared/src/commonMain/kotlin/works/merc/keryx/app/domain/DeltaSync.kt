@@ -1956,7 +1956,8 @@ internal class DeltaSync(
      * names the places it knows, and a body whose file nothing there names is deleted with the generation left. A file that is
      * listed can be about to go: another device deletes one no base has named for a while ([collectBodyFiles]), and may have
      * looked at the pointer already. One a listed base names, or a new one ([isReusable]), stays for longer than leaving
-     * takes. Best effort: only the bodies of articles no other device sends either can miss out.
+     * takes; a body found in neither is fetched ([BodyFetcher.fetchLeaving]), so that this device sends it itself. Best effort:
+     * only the bodies of articles no other device sends either can miss out.
      */
     private suspend fun refreshBodyLocations(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean) {
         val own = ownGeneration() ?: return
@@ -1970,8 +1971,10 @@ internal class DeltaSync(
         try {
             while (bodyFetcher.lacksPlace(staying())) {
                 currentCoroutineContext().ensureActive()
-                if (!rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed)) return
+                if (!rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed)) break
             }
+            // What is left may be in no other file, so it is had from there, and sent anew, before that one goes.
+            if (bodyFetcher.fetchLeaving(cloud, listing.bodyFiles, staying(), bulkTransferAllowed)) finishIndexing()
         } finally {
             downloads.deleteAllBestEffort()
         }
