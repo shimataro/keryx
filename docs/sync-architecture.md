@@ -882,9 +882,10 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   on, the rest is taken in random order, and a base ends its turn at a refusal, the last allowed one being left to a base
   taken at random, so that the same files refused at every sync never keep the others from being reached for good.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
-  device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and it is
-  fetched where it could otherwise be lost: before a device leaves its generation, if no file sure to stay has it. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
-  like any other, and the cloud has it, even if no device that ever held it still syncs.
+  device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
+  device tries to fetch it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. That is best effort: with
+  a file the storage refuses then, the body can go. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
+  like any other, and the cloud has it, but for that case, even if no device that ever held it still syncs.
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
   metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
   (`domain/BodyProblem`: not connected, sign-in needed, unreachable, not found) and what to do.
