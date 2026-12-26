@@ -33,10 +33,10 @@ internal object SyncFileNames {
     )
 
     /**
-     * `ks-p-<createdAt>-<hash>.db.gz`, `<hash>` 32 hex digits: a body file, which belongs to no generation; groups:
-     * creation time, hash.
+     * `ks-p-<createdAt>-<pieces>-<hash>.db.gz`, `<hash>` 32 hex digits: a body file, which belongs to no generation;
+     * groups: creation time, number of pieces, hash.
      */
-    val BODY_FILE = Regex("^ks-p-(0|[1-9][0-9]{0,17})-([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS})\\.db\\.gz$")
+    val BODY_FILE = Regex("^ks-p-(0|[1-9][0-9]{0,17})-(0|[1-9][0-9]{0,8})-([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS})\\.db\\.gz$")
 
     /**
      * `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json` — an earlier build's form, or with

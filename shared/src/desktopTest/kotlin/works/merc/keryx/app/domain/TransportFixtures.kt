@@ -64,6 +64,7 @@ internal object TransportFixtures {
         "ALTER TABLE ks_vector DROP COLUMN chain",
         "ALTER TABLE ks_covered DROP COLUMN fork",
         "DROP TABLE ks_part",
+        "DROP TABLE ks_body_file",
         "DROP TABLE body_locations",
         "ALTER TABLE articles DROP COLUMN body_kind",
         "ALTER TABLE articles DROP COLUMN body_hash",
@@ -258,7 +259,7 @@ internal object TransportFixtures {
         val snapshot = File.createTempFile("keryx-snapshot-", ".db").apply { deleteOnExit() }.absolutePath
         val part = File.createTempFile("keryx-part-", ".db").apply { deleteOnExit() }.absolutePath
         val base = meta.copy(kind = TransportFileKind.BASE)
-        val taken = BaseExporter.snapshot(local.absolutePath, snapshot, base, emptyList(), emptySet())
+        val taken = BaseExporter.snapshot(local.absolutePath, snapshot, base, emptyList(), emptySet(), emptySet())
         TransportFiles.createEmpty(dest, meta)
         fun add(meta: TransportMeta) = TransportFiles.fold(dest, part, meta.fileName(ContentDigest.sha256File(part)!!), extendVector = false, coverage = false)
         var after: String? = null
@@ -267,7 +268,7 @@ internal object TransportFixtures {
             after = BaseExporter.segment(snapshot, part, segment, after, maxBytes = 1)?.lastId ?: break
             add(segment)
         }
-        BaseExporter.directory(snapshot, part, base, emptyList())
+        BaseExporter.directory(snapshot, part, base, emptyList(), emptyMap())
         add(base)
         return taken
     }

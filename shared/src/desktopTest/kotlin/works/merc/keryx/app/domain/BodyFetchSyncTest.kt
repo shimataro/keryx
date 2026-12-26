@@ -114,7 +114,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     @Test
     fun aBodyFileLargerThanAnyIsNotDownloaded() = runTest {
         val cloud = newCloud()
-        val oversized = BodyFileName(1, "ab".repeat(16))
+        val oversized = BodyFileName(1, 1, "ab".repeat(16))
         cloud.put(oversized.fileName, ByteArray(KS_RECEIVE_MAX_GZ_BYTES.toInt() + 1))
         val sound = cloud.plantBodies(2, storedBody("text") to null)
         cloud.base(article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), oversized), placeRow(storedBody("text"), sound))

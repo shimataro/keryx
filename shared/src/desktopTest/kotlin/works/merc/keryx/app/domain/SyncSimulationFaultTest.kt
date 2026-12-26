@@ -31,7 +31,7 @@ class SyncSimulationFaultTest {
      */
     @Test
     fun devicesConvergeUnderRandomOperationsWithClocksDaysApart() {
-        for (seed in listOf(11, 23, 37, 101, 202)) simulation.runSimulation(seed, operations = 400, skew = SyncSimulationTest.Skew.DAYS)
+        for (seed in listOf(11, 12, 23, 37, 101, 202)) simulation.runSimulation(seed, operations = 400, skew = SyncSimulationTest.Skew.DAYS)
     }
 
     /**

@@ -54,8 +54,8 @@ fun listingServerNow(entries: Collection<CloudFileEntry>): Long? =
  * [BaseCoverage.coveredBefore], and of the base it deletes that delta on the account of. `false` when there is no
  * entry or any entry's age is unknown.
  */
-fun listedCopiesOldEnough(copies: Collection<CloudFileEntry>): Boolean =
-    copies.isNotEmpty() && copies.all { (it.serverAgeMillis ?: return false) >= KS_DELTA_GRACE_MS }
+fun listedCopiesOldEnough(copies: Collection<CloudFileEntry>, grace: Long = KS_DELTA_GRACE_MS): Boolean =
+    copies.isNotEmpty() && copies.all { (it.serverAgeMillis ?: return false) >= grace }
 
 /**
  * What a base covers — its `ks_vector` with each device's chain, its explicit `ks_covered` names (forks marked), its
@@ -97,6 +97,8 @@ data class BaseCoverage(
     val format: Long? = null,
     /** The segments it names (`ks_part`), each with its size in the cloud: part of the base as if it held their rows. */
     val parts: Map<String, Long> = emptyMap(),
+    /** The body files its articles have their texts in (`ks_body_file`), each with its size in the cloud, 0 when unknown. */
+    val bodyFiles: Map<String, Long> = emptyMap(),
     /**
      * Whether this base vouches only by its name and its [covered] names, its vector dropped ([byNameOnly]): a base of
      * an earlier transport format met in a generation of the current one. Never stored: set again as it is loaded.
