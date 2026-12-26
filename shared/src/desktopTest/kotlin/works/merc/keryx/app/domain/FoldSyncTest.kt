@@ -1035,6 +1035,39 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** A fold of many files stops after the one going up, also between two of the same kind, and the next one completes it. */
+    @Test
+    fun aFoldStopsBetweenItsFilesOnceTheNetworkTurnsMetered() = slowTest {
+        for (point in listOf(SyncHookPoint.AFTER_BODY_UPLOAD, SyncHookPoint.AFTER_SEGMENT_UPLOAD)) {
+            val cloud = FakeCloudStorage()
+            var stop = false
+            val sent = mutableListOf<SyncHookPoint>()
+            val a = folder("a", cloud) { at, _ ->
+                if (at in setOf(SyncHookPoint.AFTER_BODY_UPLOAD, SyncHookPoint.AFTER_SEGMENT_UPLOAD)) sent += at
+                if (stop && at == point) folding = false
+            }
+            a.library(5)
+            a.syncOk()
+            repeat(60) { a.exec(article("n$it", "f", content = text(500 + it))) }
+            later()
+            a.syncOk()
+            a.sendLimits = SendLimits(packed = 60_000, unpacked = 100_000, inlineBody = 5_000)
+            sent.clear()
+            stop = true
+            a.fold()
+            assertEquals(1, sent.count { it == point }, "$point: nothing after the file being sent")
+            assertEquals(1, cloud.of(TransportFileKind.BASE).size, "$point")
+            stop = false
+            sent.clear()
+            a.fold()
+            assertTrue(sent.count { it == point } > 2, "$point: the fold has more than one: $sent")
+            assertEquals(2, cloud.of(TransportFileKind.BASE).size, "$point")
+            val b = reader("b", cloud)
+            b.syncOk()
+            assertEquals((0 until 60).map { text(500 + it) }, (0 until 60).map { b.content("n$it") })
+        }
+    }
+
     /** [inner] with the files [names] listed but not to be downloaded. */
     private class Unreachable(private val inner: CloudStorage, private val names: List<String>) : CloudStorage by inner {
         override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> =
