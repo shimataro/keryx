@@ -169,4 +169,23 @@ class HomeViewModelMissingBodyTest {
         testScheduler.advanceUntilIdle()
         assertEquals(ReaderContent.None, vm.readerContent.value)
     }
+
+    /** A copy held from before the article named a text has none to show, so it must not stand in for the one being fetched. */
+    @Test
+    fun aHeldCopyWithoutTheTextGoesOnceTheArticleIsOpened() = runVmTest { vm ->
+        driver.execute(null, "UPDATE articles SET body_kind = 0, body_hash = NULL WHERE id = 'a2'", 0)
+        vm.requestArticleContent("a2")
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf("a2"), vm.articleContents.value.keys)
+        driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = '${hash("a2")}' WHERE id = 'a2'", 0)
+
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        assertEquals(BodyProblem.UNREACHABLE, vm.header().problem)
+        assertTrue(vm.articleContents.value.isEmpty())
+
+        store("a2")
+        testScheduler.advanceUntilIdle()
+        assertEquals(text("a2"), vm.articleContents.value.getValue("a2").content)
+    }
 }

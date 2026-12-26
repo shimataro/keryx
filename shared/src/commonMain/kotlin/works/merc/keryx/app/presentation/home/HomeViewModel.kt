@@ -627,6 +627,13 @@ class HomeViewModel(
     /** Fetches and waits for the text of the article in [_selectedArticle]; see [obtainMissingBody]. Main thread only. */
     private var missingBodyJob: Job? = null
 
+    /** See [articleContents]. Declared above the `init` that restores the previous session's article, which uses it ([obtainMissingBody]). */
+    private val articleContentCache = ArticleContentCache(
+        scope = viewModelScope,
+        dispatcher = dispatcher,
+        load = { articleRepository.getArticleById(it) },
+    )
+
     /**
      * The id of the article the user selected, updated the instant [selectArticle] is called — before
      * its body has loaded, unlike [selectedArticle]. What the article list highlights and scrolls to,
@@ -1137,12 +1144,6 @@ class HomeViewModel(
      */
     private var filterRequestSeq = 0L
 
-    private val articleContentCache = ArticleContentCache(
-        scope = viewModelScope,
-        dispatcher = dispatcher,
-        load = { articleRepository.getArticleById(it) },
-    )
-
     /**
      * Article bodies the reader's pager is holding ready, keyed by article id — see
      * [ArticleContentCache], which owns the loading, the bound and the eviction.
@@ -1404,6 +1405,7 @@ class HomeViewModel(
         missingBodyJob?.cancel()
         _missingBodyProblem.value = null
         if (!article.isBodyMissing) return
+        articleContentCache.forget(article.id)
         missingBodyJob = viewModelScope.launch {
             runCatchingUnlessCancelled {
                 articleRepository.watchArticleByIdResolved(article.id, dispatcher)
