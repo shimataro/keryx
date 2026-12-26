@@ -346,12 +346,13 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * A segment taken for unnamed, whose base this device is then shown — while another base is missing from the listing, or
-     * without being able to read it — is no longer so, also once that base is missing itself.
+     * A segment taken for unnamed, whose base this device is then shown — while another base is missing from the listing,
+     * without being able to read it, or by a sync that may not delete anything — is no longer so, also once that base is
+     * missing itself.
      */
     @Test
     fun aSegmentWhoseBaseWasShownMeanwhileOutlivesItsOldRecord() = slowTest {
-        for (unreadable in listOf(false, true)) {
+        for (shown in listOf("while another is missing", "unreadable", "to a sync that only receives")) {
             val cloud = FakeCloudStorage()
             val hidden = mutableSetOf<String>()
             val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud) { name -> name in hidden } } }
@@ -369,9 +370,12 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             hidden += base
             a.fold()
             hidden -= base
-            if (unreadable) cloud.queueDownload(Result.Err(CloudStorageException("unavailable"))) else hidden += first
+            when (shown) {
+                "while another is missing" -> hidden += first
+                "unreadable" -> cloud.queueDownload(Result.Err(CloudStorageException("unavailable")))
+            }
             now += MILLIS_PER_DAY
-            folding = true
+            folding = shown != "to a sync that only receives"
             a.repo.sync()
             folding = false
             cloud.clearQueues()
@@ -379,7 +383,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             hidden += base
             now += KS_DELTA_GRACE_MS
             a.fold()
-            assertEquals(segments, cloud.segments(), "unreadable: $unreadable")
+            assertEquals(segments, cloud.segments(), shown)
         }
     }
 

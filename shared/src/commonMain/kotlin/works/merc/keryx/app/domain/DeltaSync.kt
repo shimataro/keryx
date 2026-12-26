@@ -3424,6 +3424,7 @@ internal class DeltaSync(
             }
         }
         val predating = generationsPredatingPointer(entries, pointerRev)
+        if (generation == ownGeneration()) recordBasesSeen(bases[generation].orEmpty().keys)
         return Result.Ok(
             Listing(
                 deltas = deltas[generation].orEmpty(),
@@ -5533,10 +5534,6 @@ internal class DeltaSync(
     ): Result<Unit> {
         val serverNow = listing.serverNow ?: return Result.Ok(Unit)
         val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
-        // On record before anything can end this early: a base seen once is looked up from then on, whether read or not.
-        val recorded = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
-        val before = recorded.copy(bases = recorded.bases + listed)
-        if (before != recorded) setState(SYNC_STATE_KS_UNREFERENCED, before.encode())
         val cache = loadBases().toMutableMap()
         val coverages = { listing.bases.keys.mapNotNull { cache[it.fileName] } }
         fun segments(): List<TransportFileName> {
@@ -5557,6 +5554,7 @@ internal class DeltaSync(
             }
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
         }
+        val before = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
         val hidden = (before.bases - listed).filterTo(mutableSetOf()) { name ->
             currentCoroutineContext().ensureActive()
             cloud.metadata(cloudPathOf(name)).let { it is Result.Err || it is Result.Ok && it.value != null }
@@ -5571,6 +5569,16 @@ internal class DeltaSync(
         val old = segments().filter { it.fileName in due && listedCopiesOldEnough(listing.baseCopies[it].orEmpty()) }
         for (segment in old.sortedBy { it.fileName }.take(KS_STALE_DELETE_MAX_PER_SYNC)) deleteUnnamed(cloud, segment.fileName)
         return collectBodyFiles(cloud, listing, downloads, bodyFiles(), record, serverNow, onCopiesFound)
+    }
+
+    /**
+     * Puts [bases], which a listing of this device's generation shows, on record ([UnreferencedFiles]): with every listing, not
+     * only where something may be deleted, since a base seen once has to be looked up from then on, whether it was read or not.
+     */
+    private fun recordBasesSeen(bases: Set<TransportFileName>) {
+        val record = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
+        val seen = record.copy(bases = record.bases + bases.map { it.fileName })
+        if (seen != record) setState(SYNC_STATE_KS_UNREFERENCED, seen.encode())
     }
 
     /**
