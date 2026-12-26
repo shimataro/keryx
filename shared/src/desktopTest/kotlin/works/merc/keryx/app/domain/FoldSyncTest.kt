@@ -345,6 +345,44 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(segments, cloud.segments())
     }
 
+    /**
+     * A segment taken for unnamed, whose base this device is then shown — while another base is missing from the listing, or
+     * without being able to read it — is no longer so, also once that base is missing itself.
+     */
+    @Test
+    fun aSegmentWhoseBaseWasShownMeanwhileOutlivesItsOldRecord() = slowTest {
+        for (unreadable in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val hidden = mutableSetOf<String>()
+            val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud) { name -> name in hidden } } }
+            a.library(3)
+            a.syncOk()
+            val first = cloud.newestBase()
+            val b = folder("b", cloud)
+            b.syncOk()
+            a.sendArticles(cloud, 1)
+            b.fold()
+            val (base, segments) = cloud.newestBase() to cloud.segments()
+            assertEquals(2, segments.size)
+            a.foldLimits = FoldLimits(due = Long.MAX_VALUE)
+            // Never shown to a so far: what it alone names is taken for unnamed.
+            hidden += base
+            a.fold()
+            hidden -= base
+            if (unreadable) cloud.queueDownload(Result.Err(CloudStorageException("unavailable"))) else hidden += first
+            now += MILLIS_PER_DAY
+            folding = true
+            a.repo.sync()
+            folding = false
+            cloud.clearQueues()
+            hidden -= first
+            hidden += base
+            now += KS_DELTA_GRACE_MS
+            a.fold()
+            assertEquals(segments, cloud.segments(), "unreadable: $unreadable")
+        }
+    }
+
     /** Rows replaced since pile up in the segments taken over, until a fold writes them all anew, each article once. */
     @Test
     fun segmentsMostlyReplacedAreWrittenAnew() = slowTest {

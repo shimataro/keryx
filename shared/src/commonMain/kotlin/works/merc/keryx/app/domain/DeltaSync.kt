@@ -5509,7 +5509,7 @@ internal class DeltaSync(
      * so a segment goes only once
      *
      * - every listed base has been read, and every base a listing ever showed this device and this one does not is looked up
-     *   by name and found gone — else nothing is newly taken for unnamed;
+     *   by name and found gone — else nothing is newly taken for unnamed, and nothing is deleted;
      * - it has been seen unnamed for [KS_DELTA_GRACE_MS] by the server's clock ([UnreferencedFiles]), the time every other
      *   device's new base has to be listed here; and
      * - every listed copy of it is that old itself.
@@ -5524,6 +5524,11 @@ internal class DeltaSync(
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<Unit> {
         val serverNow = listing.serverNow ?: return Result.Ok(Unit)
+        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        // On record before anything can end this early: a base seen once is looked up from then on, whether read or not.
+        val recorded = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
+        val before = recorded.copy(bases = recorded.bases + listed)
+        if (before != recorded) setState(SYNC_STATE_KS_UNREFERENCED, before.encode())
         val cache = loadBases().toMutableMap()
         val coverages = { listing.bases.keys.mapNotNull { cache[it.fileName] } }
         fun segments(): List<TransportFileName> {
@@ -5544,17 +5549,16 @@ internal class DeltaSync(
             }
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
         }
-        val before = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
-        val listed = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
         val hidden = (before.bases - listed).filterTo(mutableSetOf()) { name ->
             currentCoroutineContext().ensureActive()
             cloud.metadata(cloudPathOf(name)).let { it is Result.Err || it is Result.Ok && it.value != null }
         }
         val known = before.copy(bases = listed + hidden)
-        // While a base is hidden, what is on record stays as it is: none of it is named by a base seen since.
         val unnamed = segments().map { it.fileName } + bodyFiles().map { it.fileName }
-        val record = if (hidden.isEmpty()) known.seen(unnamed, serverNow) else known
+        val record = if (hidden.isEmpty()) known.seen(unnamed, serverNow) else known.retaining(unnamed)
         if (record != before) setState(SYNC_STATE_KS_UNREFERENCED, record.encode())
+        // A hidden base may name any of them, also one on record since before that base was made.
+        if (hidden.isNotEmpty()) return Result.Ok(Unit)
         val due = record.due(serverNow, KS_DELTA_GRACE_MS)
         val old = segments().filter { it.fileName in due && listedCopiesOldEnough(listing.baseCopies[it].orEmpty()) }
         for (segment in old.sortedBy { it.fileName }.take(KS_STALE_DELETE_MAX_PER_SYNC)) deleteUnnamed(cloud, segment.fileName)

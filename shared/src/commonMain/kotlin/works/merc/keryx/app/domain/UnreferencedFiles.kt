@@ -21,6 +21,9 @@ data class UnreferencedFiles(val bases: Set<String> = emptySet(), val since: Map
     fun seen(unreferenced: Collection<String>, serverNow: Long): UnreferencedFiles =
         copy(since = unreferenced.associateWith { since[it] ?: serverNow })
 
+    /** This record with only those of its files that are still [unreferenced]: a base has been seen to name the others since. */
+    fun retaining(unreferenced: Collection<String>): UnreferencedFiles = copy(since = since.filterKeys(unreferenced.toSet()::contains))
+
     /** The files unnamed for at least [grace] at [serverNow]. */
     fun due(serverNow: Long, grace: Long): Set<String> = since.filterValues { serverNow - it >= grace }.keys
 
