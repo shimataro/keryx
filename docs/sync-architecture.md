@@ -1061,7 +1061,8 @@ copy of those rows or texts.
 - **A body file** goes once nothing can name it: the same as for a segment but with `KS_BODY_FILE_GRACE_MS` (30 days) — twice as
   long as anything new may name it —, no listed delta names it, no file of another generation is listed and this device receives from none
   (so a reset's previous data stays recoverable for as long as a listing shows it; one that misses it can start the count, and so the deletion, early), and the pointer is still the one this sync read. Before a device leaves
-  its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay. While
+  its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay; a text
+  found only in a file that may go is fetched first, and sent anew. While
   the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for). A
   reset that cannot read them for now fails too, with nothing changed, and can be tried again.
 

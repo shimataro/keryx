@@ -15,8 +15,10 @@ import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
+import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
@@ -239,21 +241,31 @@ internal class BodyFetcher(
         }.onFailure { Log.warn(TAG, "The unusable body files could not be recorded; the next sync downloads them once more", it) }
     }
 
+    /** What [fetchLeaving] did: whether it [stored] any body, and why one it left could not be had for now, if that is why. */
+    class FetchedLeaving(val stored: Boolean, val failure: KeryxException?)
+
     /**
      * Fetches every body some article wants, a hidden one's included, that is not wholly in files of [staying], from wherever
-     * it is known to be, and returns whether it stored any, as [fetchWanted].
+     * it is known to be. One whose files are gone, or unusable, is left without a failure: trying again would find the same.
      */
     suspend fun fetchLeaving(
         cloud: CloudStorage,
         listed: Map<BodyFileName, CloudFileEntry>,
         staying: Set<BodyFileName>,
         mayTransfer: suspend () -> Boolean,
-    ): Boolean {
+    ): FetchedLeaving {
         val leaving = lacking(staying)
-        if (leaving.isEmpty()) return false
+        if (leaving.isEmpty()) return FetchedLeaving(stored = false, failure = null)
         val files = Files(cloud, listed)
         try {
-            return Pass(files, places(), mutableSetOf()).run(leaving, mayTransfer)
+            val stored = Pass(files, places(), mutableSetOf()).run(leaving, mayTransfer)
+            val failure = when (files.problem) {
+                BodyProblem.SIGN_IN_NEEDED -> CloudAuthException("A body file about to go could not be read")
+                BodyProblem.UNREACHABLE, BodyProblem.LOCAL_FAULT -> CloudStorageException("A body file about to go could not be read")
+                else -> null
+            }
+            // A file refused does not matter once another one had the body.
+            return FetchedLeaving(stored, failure.takeIf { lacking(staying).isNotEmpty() })
         } finally {
             files.discard(files.unpacked.keys.toList())
         }

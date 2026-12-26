@@ -1013,7 +1013,8 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * The one file with a text the resetting device names but does not hold is about to go, since the others have a newer
-     * version of it: the text is fetched first, and the new generation has it in a file of its own.
+     * version of it: the text is fetched first, and the new generation has it in a file of its own. A reset that cannot read
+     * it for now changes nothing.
      */
     @Test
     fun aResetFetchesATextWhoseOnlyFileMayBeDeletedMeanwhile() = slowTest {
@@ -1044,6 +1045,11 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         a.pass(24)
         assertTrue(first in cloud.packs())
         later()
+        val names = cloud.names().toSet()
+        b.cloudOverride = { Unreachable(cloud, listOf(first.fileName)) }
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        assertEquals(names, cloud.names().toSet())
+        b.cloudOverride = null
         assertTrue(b.repo.resetCloudData().isOk)
         assertTrue(first !in cloud.packs())
         b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")

@@ -2012,8 +2012,11 @@ internal class DeltaSync(
                 break
             }
             // What is left may be in no other file, so it is had from there, and sent anew, before that one goes.
-            if (bodyFetcher.fetchLeaving(cloud, listing.bodyFiles, staying(), mayTransfer)) finishIndexing()
-            return if (forbidden) Result.Err(BulkSendStopped(DeferralStage.RECEIVE)) else Result.Ok(Unit)
+            val fetched = bodyFetcher.fetchLeaving(cloud, listing.bodyFiles, staying(), mayTransfer)
+            // Should this fail, the next sync does it: nothing here depends on it.
+            if (fetched.stored) finishIndexing()
+            if (forbidden) return Result.Err(BulkSendStopped(DeferralStage.RECEIVE))
+            return fetched.failure?.let { Result.Err(it) } ?: Result.Ok(Unit)
         } finally {
             downloads.deleteAllBestEffort()
         }
