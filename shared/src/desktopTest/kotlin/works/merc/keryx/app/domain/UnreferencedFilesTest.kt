@@ -23,9 +23,16 @@ class UnreferencedFilesTest {
         assertEquals(setOf("s"), record.due(110, 10))
     }
 
+    /** Two copies of a base can be listed at different times: it is gone only once both are. */
+    @Test
+    fun aBaseKeepsEveryRevisionItWasListedWith() {
+        val record = UnreferencedFiles().shown(mapOf("a" to setOf("1"), "b" to setOf("2"))).shown(mapOf("a" to setOf("3")))
+        assertEquals(mapOf("a" to setOf("1", "3"), "b" to setOf("2")), record.bases)
+    }
+
     @Test
     fun theRecordIsReadBackAndAnUnreadableOneIsEmpty() {
-        val record = UnreferencedFiles(setOf("b"), mapOf("s" to 5L))
+        val record = UnreferencedFiles(mapOf("b" to setOf("r")), mapOf("s" to 5L))
         assertEquals(record, UnreferencedFiles.decode(record.encode()))
         for (text in listOf(null, "", "{", "[]")) assertEquals(UnreferencedFiles(), UnreferencedFiles.decode(text))
     }

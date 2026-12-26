@@ -11,11 +11,16 @@ import kotlinx.serialization.json.Json
  * only once it has been seen unnamed for a while ([since]), with no base in between that this device has ever been shown
  * ([bases]) missing from a listing without having been looked up and found gone.
  *
- * @property bases every base a listing has shown and that is not known to be gone.
+ * @property bases every base a listing has shown and that is not known to be gone, each with every revision it was listed with:
+ *   a lookup by name can miss a file as a listing can, one through its revision cannot.
  * @property since the files named by no base, each with the server's time of the listing that first showed it so.
  */
 @Serializable
-data class UnreferencedFiles(val bases: Set<String> = emptySet(), val since: Map<String, Long> = emptyMap()) {
+data class UnreferencedFiles(val bases: Map<String, Set<String>> = emptyMap(), val since: Map<String, Long> = emptyMap()) {
+
+    /** This record once a listing has shown [listed], bases with their revisions. */
+    fun shown(listed: Map<String, Set<String>>): UnreferencedFiles =
+        copy(bases = bases + listed.mapValues { (name, revs) -> bases[name].orEmpty() + revs })
 
     /** This record once a listing of [serverNow] has shown [unreferenced], and nothing else, as named by no base. */
     fun seen(unreferenced: Collection<String>, serverNow: Long): UnreferencedFiles =

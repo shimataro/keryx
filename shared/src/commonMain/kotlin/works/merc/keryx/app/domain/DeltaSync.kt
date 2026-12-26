@@ -3424,7 +3424,7 @@ internal class DeltaSync(
             }
         }
         val predating = generationsPredatingPointer(entries, pointerRev)
-        if (generation == ownGeneration()) recordBasesSeen(bases[generation].orEmpty().keys)
+        if (generation == ownGeneration()) recordBasesSeen(revs[generation].orEmpty().filterKeys { it.kind == TransportFileKind.BASE })
         return Result.Ok(
             Listing(
                 deltas = deltas[generation].orEmpty(),
@@ -5535,8 +5535,8 @@ internal class DeltaSync(
      * can miss a base for a while, and deleting what it names would leave it unusable, with changes whose deltas are gone;
      * so a segment goes only once
      *
-     * - every listed base has been read, and every base a listing ever showed this device and this one does not is looked up
-     *   by name and found gone — else nothing is newly taken for unnamed, and nothing is deleted;
+     * - every listed base has been read, and every base a listing ever showed this device and this one does not is looked up,
+     *   through the revisions it was listed with and by name, and found gone — else nothing is newly taken for unnamed, and nothing is deleted;
      * - it has been seen unnamed for [KS_DELTA_GRACE_MS] by the server's clock ([UnreferencedFiles]), the time every other
      *   device's new base has to be listed here; and
      * - every listed copy of it is that old itself.
@@ -5573,11 +5573,11 @@ internal class DeltaSync(
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
         }
         val before = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
-        val hidden = (before.bases - listed).filterTo(mutableSetOf()) { name ->
+        val hidden = (before.bases - listed).filter { (name, revs) ->
             currentCoroutineContext().ensureActive()
-            cloud.metadata(cloudPathOf(name)).let { it is Result.Err || it is Result.Ok && it.value != null }
+            lookUpCopies(cloud, name, revs, "that a listing no longer shows") != CopyLookup.Gone
         }
-        val known = before.copy(bases = listed + hidden)
+        val known = before.copy(bases = before.bases.filterKeys { it in listed || it in hidden })
         val unnamed = segments().map { it.fileName } + bodyFiles().map { it.fileName }
         val record = if (hidden.isEmpty()) known.seen(unnamed, serverNow) else known.retaining(unnamed)
         if (record != before) setState(SYNC_STATE_KS_UNREFERENCED, record.encode())
@@ -5590,12 +5590,13 @@ internal class DeltaSync(
     }
 
     /**
-     * Puts [bases], which a listing of this device's generation shows, on record ([UnreferencedFiles]): with every listing, not
-     * only where something may be deleted, since a base seen once has to be looked up from then on, whether it was read or not.
+     * Puts [bases], which a listing of this device's generation shows, on record with their revisions ([UnreferencedFiles]): with
+     * every listing, not only where something may be deleted, since a base seen once has to be looked up from then on, whether
+     * it was read or not.
      */
-    private fun recordBasesSeen(bases: Set<TransportFileName>) {
+    private fun recordBasesSeen(bases: Map<TransportFileName, Set<String>>) {
         val record = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
-        val seen = record.copy(bases = record.bases + bases.map { it.fileName })
+        val seen = record.shown(bases.mapKeys { it.key.fileName })
         if (seen != record) setState(SYNC_STATE_KS_UNREFERENCED, seen.encode())
     }
 

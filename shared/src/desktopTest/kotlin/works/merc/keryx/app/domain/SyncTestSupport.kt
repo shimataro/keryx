@@ -766,7 +766,14 @@ internal fun placeRow(body: StoredBody, pack: BodyFileName, seq: Long = 0, count
     "INSERT INTO body_locations (hash, seq, count, pack) VALUES ('${body.hash}', $seq, $count, '${pack.fileName}')"
 
 /** [inner] whose listings leave out the transport files [hidden] accepts, as a lagging listing would. */
-internal class MissingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
+internal class MissingListing(
+    private val inner: FakeCloudStorage,
+    private val byNameToo: Boolean = false,
+    private val hidden: (String) -> Boolean,
+) : CloudStorage by inner {
+    override suspend fun metadata(path: String): Result<CloudFileMeta?> =
+        if (byNameToo && hidden(path.removePrefix("/"))) Result.Ok(null) else inner.metadata(path)
+
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
         is Result.Ok -> Result.Ok(r.value.filterNot { (TransportFileName.parseAny(it.name) ?: BodyFileName.parse(it.name)) != null && hidden(it.name) })
         is Result.Err -> r

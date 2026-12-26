@@ -348,14 +348,14 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * A segment taken for unnamed, whose base this device is then shown — while another base is missing from the listing,
      * without being able to read it, or by a sync that may not delete anything — is no longer so, also once that base is
-     * missing itself.
+     * missing itself, even where a lookup by name misses it too.
      */
     @Test
     fun aSegmentWhoseBaseWasShownMeanwhileOutlivesItsOldRecord() = slowTest {
         for (shown in listOf("while another is missing", "unreadable", "to a sync that only receives")) {
             val cloud = FakeCloudStorage()
             val hidden = mutableSetOf<String>()
-            val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud) { name -> name in hidden } } }
+            val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud, byNameToo = true) { name -> name in hidden } } }
             a.library(3)
             a.syncOk()
             val first = cloud.newestBase()
