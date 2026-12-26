@@ -1220,6 +1220,9 @@ class HomeViewModel(
         // (a second click, a right-click) leaves the list where it is, as it always has.
         if (movedSelection) _selectionRevealRequests.update { it + 1 }
         _cursorIntentSeq.value = readIntents.currentSeq
+        // Now rather than once this one has been read, which can take as long as a write holds the lock: an article left is
+        // not fetched for. Should this one turn out to be gone, the one still shown is taken up again.
+        if (_selectedArticle.value?.id != article.id) missingBodyJob?.cancel()
         // A header already standing in for a body still loading (a write lock is holding the
         // lookups) moves straight to this selection, rather than the reader going back to the
         // article before it for a new grace period. Otherwise this selection gets its own grace.
@@ -1359,7 +1362,10 @@ class HomeViewModel(
             if (pinnedAtSelect && epoch == browsingEpoch) _pinnedReadStates.update { it - article.id }
             // Resume navigating from what is actually on screen, not from the dead article — and stop
             // standing in for it in the reader and the toolbar.
-            if (selectionCursorId == article.id) selectionCursorId = _selectedArticle.value?.id
+            if (selectionCursorId == article.id) {
+                selectionCursorId = _selectedArticle.value?.id
+                _selectedArticle.value?.let(::obtainMissingBody)
+            }
             if (_headerArticleId.value == article.id) _headerArticleId.value = null
             if (_bodyLookupFailedId.value == article.id) _bodyLookupFailedId.value = null
             if (_pendingSelectedRow.value?.id == article.id) _pendingSelectedRow.value = null

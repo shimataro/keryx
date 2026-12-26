@@ -1,6 +1,9 @@
 package works.merc.keryx.app.presentation.home
 
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -35,7 +38,7 @@ import kotlin.test.assertTrue
 class HomeViewModelMissingBodyTest {
 
     private lateinit var scheduler: TestCoroutineScheduler
-    private lateinit var driver: SqlDriver
+    private lateinit var driver: LookupFailingDriver
     private lateinit var db: KeryxDatabase
     private var fixture: HomeViewModelFixture? = null
 
@@ -47,7 +50,7 @@ class HomeViewModelMissingBodyTest {
     fun setUp() {
         scheduler = TestCoroutineScheduler()
         Dispatchers.setMain(StandardTestDispatcher(scheduler))
-        driver = fileDb(foreignKeys = true).second
+        driver = LookupFailingDriver(fileDb(foreignKeys = true).second)
         db = KeryxDatabase(driver)
         db.insertFeed("f1")
         for ((id, at) in listOf("a1" to 3000L, "a2" to 2000L, "a3" to 1000L)) {
@@ -170,6 +173,32 @@ class HomeViewModelMissingBodyTest {
         assertEquals(ReaderContent.None, vm.readerContent.value)
     }
 
+    /** Left before its fetch began, the article is not fetched for, even if the next one cannot be read. */
+    @Test
+    fun anArticleLeftBeforeItsFetchBeganIsNotFetchedForWhileTheNextOneIsRead() = runVmTest { vm ->
+        vm.selectArticle(vm.row("a1"))
+        testScheduler.runCurrent()
+        assertEquals("a1", vm.header().row.id)
+        driver.failingId = "a2"
+        vm.selectArticle(vm.row("a2"))
+        testScheduler.advanceUntilIdle()
+        assertEquals("a2", vm.header().row.id)
+        assertTrue(asked.isEmpty(), "$asked")
+    }
+
+    /** The article chosen next turned out to be deleted: the one still shown goes on being fetched. */
+    @Test
+    fun theArticleStillShownIsFetchedOnceTheNextOneTurnsOutToBeGone() = runVmTest { vm ->
+        vm.selectArticle(vm.row("a1"))
+        testScheduler.runCurrent()
+        val gone = vm.row("a2")
+        driver.execute(null, "UPDATE articles SET deleted_at = 1 WHERE id = 'a2'", 0)
+        vm.selectArticle(gone)
+        testScheduler.advanceUntilIdle()
+        assertEquals("a1", vm.header().row.id)
+        assertEquals(listOf(pack("a1")), asked)
+    }
+
     /** A copy held from before the article named a text has none to show, so it must not stand in for the one being fetched. */
     @Test
     fun aHeldCopyWithoutTheTextGoesOnceTheArticleIsOpened() = runVmTest { vm ->
@@ -187,5 +216,30 @@ class HomeViewModelMissingBodyTest {
         store("a2")
         testScheduler.advanceUntilIdle()
         assertEquals(text("a2"), vm.articleContents.value.getValue("a2").content)
+    }
+}
+
+/** Fails every lookup of the article [failingId] by its id, as one that waited out a write's lock does. */
+private class LookupFailingDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+    var failingId: String? = null
+
+    override fun <R> executeQuery(
+        identifier: Int?,
+        sql: String,
+        mapper: (SqlCursor) -> QueryResult<R>,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<R> {
+        val failing = failingId
+        if (failing != null && binders != null && "FROM articles" in sql && "ks_id_remap" in sql) {
+            val bound = mutableListOf<Any?>()
+            val recorder = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SqlPreparedStatement::class.java)) { _, _, args ->
+                bound += args.last()
+                null
+            }
+            (recorder as SqlPreparedStatement).binders()
+            if (failing in bound) throw IllegalStateException("simulated")
+        }
+        return delegate.executeQuery(identifier, sql, mapper, parameters, binders)
     }
 }
