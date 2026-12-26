@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.CloudStorageException
@@ -9,6 +10,7 @@ import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_UNREFERENCED
 import works.merc.keryx.app.core.isOk
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -18,6 +20,7 @@ import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /** Folding: the deltas' articles into new segments, their texts into body files, everything else taken over by name. */
@@ -418,6 +421,32 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             a.fold()
         }
         assertEquals(segments, cloud.segments())
+    }
+
+    /** That copy is on record at once, also when the sync is cancelled at the next base it looks up. */
+    @Test
+    fun aBaseFoundInAnotherCopyIsRecordedBeforeTheNextOneIsLookedUp() = slowTest {
+        val cloud = FakeCloudStorage()
+        val hidden = mutableSetOf<String>()
+        val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud) { name -> name in hidden } } }
+        a.library(3)
+        a.syncOk()
+        val b = folder("b", cloud)
+        b.syncOk()
+        val first = cloud.newestBase()
+        a.sendArticles(cloud, 1)
+        b.fold()
+        val second = cloud.newestBase()
+        a.repo.sync()
+        a.foldLimits = FoldLimits(due = Long.MAX_VALUE)
+        val listed = cloud.files.getValue(first)
+        cloud.files[first] = FakeCloudStorage.StoredFile(listed.bytes, "another", 0, listed.modifiedAt)
+        hidden += listOf(first, second)
+        cloud.metadataListedHook = { if (it.name == second) throw CancellationException("disconnected") }
+        assertFailsWith<CancellationException> { a.fold() }
+        val recorded = UnreferencedFiles.decode(a.state(SYNC_STATE_KS_UNREFERENCED)).bases
+        assertEquals(setOf("another"), recorded[first])
+        assertEquals(setOf(cloud.files.getValue(second).rev), recorded[second])
     }
 
     /** Rows replaced since pile up in the segments taken over, until a fold writes them all anew, each article once. */
