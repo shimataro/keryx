@@ -135,7 +135,8 @@ internal class BodyUploader(
     /**
      * The bodies [needed] names as their articles hold them now, without those that hold another by now. A text that is not
      * what its name says would make every receiver refuse the whole file, and leaving it out for good would hold up everything
-     * after it: the article is made to name the text it holds, as an edit would, and that is what is sent.
+     * after it: the article is made to name the text it holds, as an edit would (its stamp included, or a device that has the
+     * wrong name could keep it), and that is what is sent.
      */
     private fun read(needed: List<NeededBody>): List<StoredBody> {
         if (needed.isEmpty()) return emptyList()
@@ -159,11 +160,12 @@ internal class BodyUploader(
             if (body.matches) return@mapNotNull body
             Log.error(TAG, "Sync: article $id does not hold the body ${body.hash} it names; naming the one it holds")
             val hash = ArticleBody.hashOf(body.kind, body.bytes)
-            driver.execute(null, "UPDATE articles SET body_hash = ?, held_body_hash = ? WHERE id = ? AND body_hash = ? AND held_body_hash = body_hash", 4) {
+            driver.execute(null, "$RENAME_BODY WHERE id = ? AND body_hash = ? AND held_body_hash = body_hash", 5) {
                 bindString(0, hash)
                 bindString(1, hash)
-                bindString(2, id)
-                bindString(3, body.hash)
+                bindLong(2, clock.nowMillis())
+                bindString(3, id)
+                bindString(4, body.hash)
             }
             null
         }
@@ -208,6 +210,9 @@ internal class BodyUploader(
     }
 
     private companion object {
+        const val RENAME_BODY =
+            "UPDATE articles SET body_hash = ?, held_body_hash = ?, body_updated_at = MAX(?, COALESCE(body_updated_at, 0) + 1)"
+
         const val TAG = "BodyUploader"
 
         /** About what a piece takes in a file beside its bytes. */

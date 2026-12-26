@@ -305,6 +305,29 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /** One row that is too large by itself goes out alone: nothing could make it smaller. */
+    /** The new name wins on a device that has merged the wrong one, whichever of the two sorts higher. */
+    @Test
+    fun aRenamedBodyReachesADeviceThatKnowsTheWrongName() = runTest {
+        for (wrong in listOf("0".repeat(64), "f".repeat(64))) {
+            val cloud = FakeCloudStorage()
+            val a = started("a", cloud)
+            val b = plainDevice("b", cloud)
+            a.exec(article("x", "f", content = "short"))
+            a.syncOk()
+            b.syncOk()
+            val large = text(9, 200_000)
+            for (device in listOf(a, b)) device.exec("UPDATE articles SET content = '$large', body_hash = '$wrong', held_body_hash = '$wrong', body_updated_at = $now WHERE id = 'x'")
+            b.exec("DELETE FROM sync_outbox")
+            later()
+            a.syncOk()
+            later()
+            b.syncOk()
+            fun name(device: SyncDevice) = device.db.articlesQueries.getById("x").executeAsOne().body_hash
+            assertEquals(storedBody(large).hash, name(a))
+            assertEquals(name(a), name(b), wrong)
+        }
+    }
+
     @Test
     fun aSingleRowBeyondTheLimitsIsSentAlone() = runTest {
         val cloud = FakeCloudStorage()
