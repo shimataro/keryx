@@ -205,6 +205,26 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** A device connects again and still holds a text whose file is gone, while the cloud goes on saying that it is there. */
+    @Test
+    fun aBodyFileGoneWhileADeviceWasDisconnectedIsMadeAnewByIt() = slowTest {
+        for (starred in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val a = plainDevice("a", cloud)
+            a.db.insertFeed("f", now = 1)
+            a.syncOk()
+            a.exec(article("x", "f", content = body))
+            later()
+            a.syncOk()
+            a.repo.clearSyncFailureState()
+            cloud.packs().also { assertTrue(it.isNotEmpty()) }.forEach { cloud.files.remove(it) }
+            if (starred) a.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'x'")
+            later()
+            a.syncOk()
+            assertANewDeviceGetsTheText(cloud)
+        }
+    }
+
     /** Between two deltas of one send: the second names no file the listing showed before the stop. */
     @Test
     fun aBodyFileGoneBetweenTwoDeltasIsMadeAnew() = slowTest {
