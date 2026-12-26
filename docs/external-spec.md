@@ -58,10 +58,12 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   tell how old the data is), or an earlier-format sync file was too large for Keryx to download (a reset then only renames it); what a reset or migration made
   by an earlier version left is never deleted. See "Stale
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
-- How much is synced is limited only by the space in the cloud storage. Article text stays there with no time limit, a deleted
+- How much is synced is limited by the space in the cloud storage, not by the size of the library: only the list of feeds, folders and
+  tags with the settings, and the title and link of one article, each have to fit into one file (see [known-issues.md](known-issues.md)). Article text stays there with no time limit, a deleted
   article's too, since the article can be seen again (another device's star, say); text no article uses any more is removed
   automatically after a while. When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
-- A device downloads the text of the articles it shows, not that of deleted ones. If the text of an article the user opens is not on the
+- A device downloads the text of the articles it shows. That of deleted ones is not asked for, though it can come along in a file with other
+  text, and is fetched where it could otherwise be lost. If the text of an article the user opens is not on the
   device yet, it is fetched at once, over mobile data too; if it cannot be had, the reader says why and what to do.
 - Sync targets: subscription list, folders, read state, stars, tag structure, article body, global
   settings.

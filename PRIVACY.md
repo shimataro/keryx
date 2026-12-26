@@ -219,7 +219,9 @@ contacted.
   window are deleted automatically, except starred articles and the 10 most recent
   articles per feed, which are always kept regardless of age. With cloud sync on, the text of a deleted article
   stays in your own cloud storage with no time limit, because another of your devices can bring the article back (by
-  starring it, for example). To remove it, delete the sync files from your cloud storage account.
+  starring it, for example). To remove it, first disconnect cloud sync on every device, then delete the sync files from
+  your cloud storage account: a device still connected would upload what it holds again. Connecting a device again
+  uploads the article text that device still holds, deleted articles' included.
 - To erase all local Keryx data: on desktop, delete `keryx.db` and
   `local_settings.json` from the application data directory described above, along
   with the cache directory named in "Data stored on your device" (it holds the

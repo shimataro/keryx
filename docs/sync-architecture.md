@@ -16,8 +16,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   every other device merges them. Once enough deltas have accumulated, any device folds them into a full snapshot
   (a *base*). Nothing is ever re-uploaded just because it exists: a sync where nothing changed transfers no payload.
 - **No limit on the total.** What is sent is split into files of a few MiB ("Splitting"), so how much the library holds is
-  bounded by the user's cloud storage alone, never by what one upload or one file may be. An article's row and its text
-  (its *body*) are kept in different files, so a device downloads only the bodies it shows.
+  bounded by the user's cloud storage, not by what one upload or one file may be — except that two things are not cut, a single row and the
+  directory of a base, each of which has to fit into one file ("Splitting", which gives the limits). An article's row and its text
+  (its *body*) are kept in different files, so a device need not download the bodies it does not show.
 - **State-based, not operation-based.** A delta carries the *current state* of each changed row, with its
   per-field last-write-wins stamps — never "star article X" as an operation. The merge is per-field-group
   last-write-wins, so it is **idempotent** (applying a file twice changes nothing), **commutative** (the order files
@@ -690,7 +691,9 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
      merged is part of the base, and merging it again changes nothing. A segment that is not there (the listing lagging)
      leaves the base unreceived, with the deltas it covers received themselves, and the next sync looks again. A segment
      with an article of a feed its base does not hold is unusable data.
-2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged. Bases are downloaded and
+2. **Validate** every file ("Validating Cloud Files"). If any file fails, nothing is merged, except what a base with
+   segments has merged before the failing one: its own rows and the segments before that, each in a transaction of its own. The base's name, what
+   it covers and the cursors are not recorded then (step 1). Bases are downloaded and
    validated one at a time; the deltas, at most `KS_DOWNLOAD_CONCURRENCY` (4) at once, since a delta is small and its
    round trips dominate the time. Once a file fails, no further download starts (those running finish) and the first
    failure in name order is reported, as a one-by-one download would have stopped at it. A file that ends up in
@@ -879,7 +882,8 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   on, the rest is taken in random order, and a base ends its turn at a refusal, the last allowed one being left to a base
   taken at random, so that the same files refused at every sync never keep the others from being reached for good.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
-  device fetches it. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
+  device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and it is
+  fetched where it could otherwise be lost: before a device leaves its generation, if no file sure to stay has it. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
   like any other, and the cloud has it, even if no device that ever held it still syncs.
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
   metered network too, since the user asked for it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
@@ -1780,7 +1784,8 @@ which joins only format-3 generations, and its format-3 bases keep their vectors
 ### Validating Cloud Files
 
 Every downloaded delta, base or pre-delta database passes these checks, in order, before any of it is merged —
-including the inputs of a fold. One failure, and nothing from that sync is merged. Checks run read-only on the
+including the inputs of a fold. One failure, and nothing from that sync is merged, but for what a
+base with segments has merged already (step 2 of "Receiving"). Checks run read-only on the
 temporary file.
 
 | # | Check | On failure |
@@ -2339,12 +2344,13 @@ Two versions are in play:
   `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`. Version 4 (`3.sqm`) names article
   bodies (`articles.body_kind`, `body_hash`, `held_body_hash`; filled in batches before the next sync, not by the migration)
   and adds `ks_body_location` and `ks_search_title_only`.
-- **The transport schema** (`user_version` of each delta, base, segment and body file, currently 4). A file older than this build is migrated up with
+- **The transport schema** (`user_version` of each delta, base, segment and body file, currently 4). A delta, base or segment older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
   it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes
   while asking the user to update the app — every sync does, while that file is there, also when the listing omits it
-  ("Receiving afterwards" under "Never pointed at again").
+  ("Receiving afterwards" under "Never pointed at again"). A body file is never migrated and never stops a sync: one of an older version is
+  rejected as corrupt, one of a newer version is passed over, and the articles wanting its bodies wait for them ("Bodies").
 
 Adding a `.sqm` must update, together, the transport schema (DDL, expectations, migration), `MergeSchema`, and the
 column lists the capture triggers compare; a test fails when they disagree. Unknown columns are never ignored: an
