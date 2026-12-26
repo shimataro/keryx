@@ -4834,6 +4834,24 @@ internal class DeltaSync(
     private fun sizes(bodyFiles: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, Long> = bodyFiles.mapValues { it.value.size }
 
     /**
+     * [listed], and the body files it misses that keep a body this device does not hold, each looked up by name and found: a
+     * listing can miss a file it showed before. Without them the first base would name only what is listed, which may be a
+     * file about to go ([refreshBodyLocations]).
+     */
+    private suspend fun withUnlistedPlaces(
+        cloud: CloudStorage,
+        listed: Map<BodyFileName, CloudFileEntry>,
+    ): Result<Map<BodyFileName, CloudFileEntry>> {
+        val found = mutableMapOf<BodyFileName, CloudFileEntry>()
+        for (file in bodyFetcher.placesOutside(listed.keys)) {
+            currentCoroutineContext().ensureActive()
+            val meta = cloud.metadata(cloudPathOf(file.fileName)).valueOrElse { return it } ?: continue
+            found[file] = CloudFileEntry(file.fileName, meta.rev, size = 0)
+        }
+        return Result.Ok(listed + found)
+    }
+
+    /**
      * Sends everything this device holds as the first base of [generation], which it has just joined (the first device's, a
      * reset's): the bodies into body files, then the articles in segments, and last the base itself, the directory that names
      * the segments and holds everything else — so no file names what is not in the cloud, and a stop before the last one
@@ -4857,7 +4875,7 @@ internal class DeltaSync(
         try {
             // Nothing is listed while this device knows of no place.
             val listed = if (db.sync_bookkeepingQueries.hasBodyLocations().executeAsOne()) {
-                bodyFilesIn(cloud.list("").valueOrElse { return it })
+                withUnlistedPlaces(cloud, bodyFilesIn(cloud.list("").valueOrElse { return it })).valueOrElse { return it }
             } else {
                 emptyMap()
             }

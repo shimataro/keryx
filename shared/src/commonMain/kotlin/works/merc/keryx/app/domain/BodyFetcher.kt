@@ -379,6 +379,10 @@ internal class BodyFetcher(
         }
     }
 
+    /** The files not [listed] that some wanted body has a place in as far as is known. */
+    fun placesOutside(listed: Set<BodyFileName>): Set<BodyFileName> =
+        places().values.flatMapTo(mutableSetOf()) { places -> places.map { it.pack } } - listed
+
     /** The places of every wanted body. */
     private fun places(): Map<String, List<Place>> {
         val places = mutableMapOf<String, MutableList<Place>>()
