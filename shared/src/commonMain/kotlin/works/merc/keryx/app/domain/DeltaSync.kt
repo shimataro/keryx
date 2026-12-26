@@ -1865,6 +1865,9 @@ internal class DeltaSync(
         var refused = 0
         val refusalsLeft get() = KS_BODY_FETCH_MAX_REFUSED - refused
         val ended get() = refusalsLeft <= 0
+
+        /** The body files the bases read name. */
+        val named = mutableSetOf<String>()
     }
 
     /**
@@ -1949,9 +1952,11 @@ internal class DeltaSync(
 
     /**
      * Before this device leaves its generation for another: finds out where the bodies it does not hold are now, if not all of
-     * their places are listed ([rereadBodyLocations]). What it sends into the other generation names the places it knows,
-     * and a body whose file nothing there names is deleted with the generation left. Best effort: only the bodies of
-     * articles no other device sends either can miss out.
+     * their places are listed, and sure to stay so for now ([rereadBodyLocations]). What it sends into the other generation
+     * names the places it knows, and a body whose file nothing there names is deleted with the generation left. A file that is
+     * listed can be about to go: another device deletes one no base has named for a while ([collectBodyFiles]), and may have
+     * looked at the pointer already. One a listed base names, or a new one ([isReusable]), stays for longer than leaving
+     * takes. Best effort: only the bodies of articles no other device sends either can miss out.
      */
     private suspend fun refreshBodyLocations(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean) {
         val own = ownGeneration() ?: return
@@ -1959,8 +1964,11 @@ internal class DeltaSync(
         val listing = list(cloud, own).valueOrElse { return }
         val downloads = Downloads(tempDir, "ks-places")
         val search = PlaceSearch()
+        val bases = loadBases()
+        val named = listing.bases.keys.mapNotNull { bases[it.fileName] }.flatMapTo(mutableSetOf()) { it.bodyFiles.keys }
+        fun staying() = listing.bodyFiles.filter { (file, entry) -> isReusable(entry) || file.fileName in named || file.fileName in search.named }.keys
         try {
-            while (bodyFetcher.lacksPlace(listing.bodyFiles.keys)) {
+            while (bodyFetcher.lacksPlace(staying())) {
                 currentCoroutineContext().ensureActive()
                 if (!rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed)) return
             }
@@ -1996,7 +2004,7 @@ internal class DeltaSync(
                 return@filter false
             }
             val recorded = mergeTransportFile(checkNotNull(downloads.pathFor(name)), listOf(MergeSql.recordBodyLocations))
-            if (recorded is Result.Err) passOver(name, recorded.exception)
+            if (recorded is Result.Err) passOver(name, recorded.exception) else search.named += coverage.bodyFiles.keys
             recorded is Result.Ok
         }.map { it.first }
     }

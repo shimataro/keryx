@@ -745,6 +745,49 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(text(11, 300), b.content("a111"))
     }
 
+    /**
+     * As above, but the file the body was in is still there when the reset begins, about to be deleted by a device that has
+     * already looked at the pointer: the new generation names the file the body was moved to as well.
+     */
+    @Test
+    fun aResetNamesNoFileAloneThatMayBeDeletedMeanwhile() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val first = cloud.packs().single()
+        val b = device("b", cloud, compactionAllowed = { false }) { point, _ ->
+            if (point == SyncHookPoint.BEFORE_POINTER_REPLACE) cloud.files.remove(first.fileName)
+        }.also { it.sendLimits = LIMITS }
+        b.syncOk()
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        repeat(10) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+        later()
+        a.syncOk()
+        b.syncOk()
+        a.fold()
+        repeat(2) {
+            a.exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
+            later()
+            a.syncOk()
+            b.syncOk()
+            a.fold()
+        }
+        a.untilUnnamed(cloud, first)
+        a.pass(24)
+        assertTrue(first in cloud.packs())
+        later()
+        assertTrue(b.repo.resetCloudData().isOk)
+        assertTrue(first !in cloud.packs())
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+    }
+
     /** Wherever a fold stops, there is no base of it, and the next one uploads no text again. */
     @Test
     fun anInterruptedFoldStartsAgainWithTheTextsItUploaded() = slowTest {
