@@ -1061,8 +1061,8 @@ copy of those rows or texts.
   long as anything new may name it —, no listed delta names it, no file of another generation is listed and this device receives from none
   (so a reset's previous data stays recoverable for as long as a listing shows it; one that misses it can start the count, and so the deletion, early), and the pointer is still the one this sync read. Before a device leaves
   its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay. While
-  the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for, nor
-  does a reset wait).
+  the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for). A
+  reset that cannot read them for now fails too, with nothing changed, and can be tried again.
 
 At most `KS_STALE_DELETE_MAX_PER_SYNC` of each kind go in one sync. The bodies of current versions are never deleted, so the data grows with the library;
 only superseded versions and duplicates are reclaimed.

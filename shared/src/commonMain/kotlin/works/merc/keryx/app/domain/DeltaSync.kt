@@ -2586,12 +2586,9 @@ internal class DeltaSync(
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
-        val refreshed = refreshBodyLocations(cloud, bulkTransferAllowed)
-        if (refreshed is Result.Err) {
-            // A reset is the way out of cloud data that cannot be read, so it does not wait for it.
-            if (finishOnWin == null) return refreshed
-            Log.warn(TAG, "Reset: reading where the bodies are failed: ${refreshed.exception.message}")
-        }
+        // A reset stops here as well, with nothing changed yet: it is the way out of data that is unusable, which this passes
+        // over, not of a storage that cannot be read for now.
+        refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
         join(generation, pointerRev = null, leaving = leaving)
         sendFirstBase(cloud, generation, bulkTransferAllowed, bodiesSince).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)

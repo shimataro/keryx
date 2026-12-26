@@ -952,7 +952,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * As above, but the file the body was in is still there when the reset begins, about to be deleted by a device that has
      * already looked at the pointer: the new generation names the file the body was moved to as well, also if a later listing
-     * misses that one, and a lookup by name with it.
+     * misses that one, and a lookup by name with it. A reset that cannot read for now where that is changes nothing.
      */
     @Test
     fun aResetNamesNoFileAloneThatMayBeDeletedMeanwhile() = slowTest {
@@ -986,6 +986,11 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             a.pass(24)
             assertTrue(first in cloud.packs())
             later()
+            val names = cloud.names().toSet()
+            b.cloudOverride = { Unreachable(cloud, listOf(cloud.newestBase())) }
+            assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+            assertEquals(names, cloud.names().toSet())
+            b.cloudOverride = null
             val hidden = mutableSetOf<String>()
             val (base, moved) = cloud.newestBase() to cloud.namedPacks()
             if (lagging) {
