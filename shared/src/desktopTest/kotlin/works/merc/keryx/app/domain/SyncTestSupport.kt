@@ -774,6 +774,10 @@ internal class MissingListing(
     override suspend fun metadata(path: String): Result<CloudFileMeta?> =
         if (byNameToo && hidden(path.removePrefix("/"))) Result.Ok(null) else inner.metadata(path)
 
+    /** Through its own revision a file is found all the same, but no other copy of its name. */
+    override suspend fun metadataListed(entry: CloudFileEntry): Result<CloudFileMeta?> =
+        if (hidden(entry.name) && inner.files[entry.name]?.rev != entry.rev) Result.Ok(null) else inner.metadataListed(entry)
+
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {
         is Result.Ok -> Result.Ok(r.value.filterNot { (TransportFileName.parseAny(it.name) ?: BodyFileName.parse(it.name)) != null && hidden(it.name) })
         is Result.Err -> r

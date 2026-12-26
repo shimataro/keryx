@@ -387,6 +387,39 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** The copy of a base that was listed is gone, and another is found by name: that one keeps what the base names from then on. */
+    @Test
+    fun aBaseFoundInAnotherCopyKeepsItsSegments() = slowTest {
+        val cloud = FakeCloudStorage()
+        val hidden = mutableSetOf<String>()
+        var byNameToo = false
+        val a = folder("a", cloud).also { it.cloudOverride = { MissingListing(cloud, byNameToo) { name -> name in hidden } } }
+        a.library(3)
+        a.syncOk()
+        val b = folder("b", cloud)
+        b.syncOk()
+        a.sendArticles(cloud, 1)
+        b.fold()
+        val (base, segments) = cloud.newestBase() to cloud.segments()
+        assertEquals(2, segments.size)
+        a.foldLimits = FoldLimits(due = Long.MAX_VALUE)
+        hidden += base
+        a.fold()
+        hidden -= base
+        a.repo.sync()
+        val listed = cloud.files.getValue(base)
+        cloud.files[base] = FakeCloudStorage.StoredFile(listed.bytes, "another", 0, listed.modifiedAt)
+        hidden += base
+        a.fold()
+        byNameToo = true
+        // Two of them, for a record begun only after the first: each is long enough on its own.
+        repeat(2) {
+            now += KS_DELTA_GRACE_MS
+            a.fold()
+        }
+        assertEquals(segments, cloud.segments())
+    }
+
     /** Rows replaced since pile up in the segments taken over, until a fold writes them all anew, each article once. */
     @Test
     fun segmentsMostlyReplacedAreWrittenAnew() = slowTest {

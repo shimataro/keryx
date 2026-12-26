@@ -5558,11 +5558,18 @@ internal class DeltaSync(
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
         }
         val before = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED))
-        val hidden = (before.bases - listed).filter { (name, revs) ->
-            currentCoroutineContext().ensureActive()
-            lookUpCopies(cloud, name, revs, "that a listing no longer shows") != CopyLookup.Gone
+        val hidden = buildMap {
+            for ((name, revs) in before.bases - listed) {
+                currentCoroutineContext().ensureActive()
+                when (val lookup = lookUpCopies(cloud, name, revs, "that a listing no longer shows")) {
+                    CopyLookup.Gone -> Unit
+                    CopyLookup.Unknown -> put(name, revs)
+                    // Another copy the name finds is looked up through its own revision from now on.
+                    is CopyLookup.Present -> put(name, revs - lookup.absentRevs + setOfNotNull(lookup.foundRev))
+                }
+            }
         }
-        val known = before.copy(bases = before.bases.filterKeys { it in listed || it in hidden })
+        val known = before.copy(bases = before.bases.filterKeys { it in listed } + hidden)
         val unnamed = segments().map { it.fileName } + bodyFiles().map { it.fileName }
         val record = if (hidden.isEmpty()) known.seen(unnamed, serverNow) else known.retaining(unnamed)
         if (record != before) setState(SYNC_STATE_KS_UNREFERENCED, record.encode())

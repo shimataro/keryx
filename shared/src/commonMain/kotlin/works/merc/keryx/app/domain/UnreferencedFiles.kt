@@ -11,7 +11,7 @@ import kotlinx.serialization.json.Json
  * only once it has been seen unnamed for a while ([since]), with no base in between that this device has ever been shown
  * ([bases]) missing from a listing without having been looked up and found gone.
  *
- * @property bases every base a listing has shown and that is not known to be gone, each with every revision it was listed with:
+ * @property bases every base a listing has shown and that is not known to be gone, each with every revision it was listed or found with:
  *   a lookup by name can miss a file as a listing can, one through its revision cannot.
  * @property since the files named by no base, each with the server's time of the listing that first showed it so.
  */
