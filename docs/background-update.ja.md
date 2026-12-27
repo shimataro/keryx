@@ -620,11 +620,11 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 4. 自動/バックグラウンドのスケジュールでのアップデート確認（`checkForUpdateAndNotify`）。
 5. FTS 全再構築（`maybeRebuildFtsIndex`、前回から 24 時間以上 かつ アイドル時のみ。下記）。
 
-この5ステップのシーケンスとは別に、FTS の初回作成・未索引行の増分投入は、`runStartupTasks` /
-`runAndroidStartupTasks` に到達するより前に、プロセスにつき一度だけ実行される:
+この5ステップのシーケンスとは別に、FTS テーブルの作成と、索引に欠けている行の投入を、プロセスにつき一度だけ行う。
+`runStartupTasks` / `runAndroidStartupTasks` とは互いに待たない。ただしデスクトップは、それを始める前にテーブルを作り終えている:
 
 - **デスクトップ。** `main.kt` が `application {}` の前にテーブルを作り（`FtsManager.createTable()`）、
-  欠けている行の投入（`backfillSearchIndex()`）はアプリスコープで best effort で起動する。行が多くても
+  欠けている行の投入（`backfillSearchIndex()`）はアプリスコープで `runStartupTasks` と並行して best effort で起動する。行が多くても
   最初のウィンドウの表示を遅らせないためである。
 - **Android。** `KeryxApplication.onCreate` はこれを共有のアプリスコープ `CoroutineScope` 上で
   fire-and-forget で起動する — `Application.onCreate` をブロックすると Android の全コールド

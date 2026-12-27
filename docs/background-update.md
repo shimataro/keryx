@@ -601,12 +601,13 @@ its own KDoc for why):
 4. Update check on the automatic/background schedule (`checkForUpdateAndNotify`).
 5. FTS full rebuild (`maybeRebuildFtsIndex`, only if 24+ hours since last run **and** idle; see below).
 
-Separately from that five-step sequence, FTS initial creation + unindexed row incremental insertion
-runs once per process, before `runStartupTasks`/`runAndroidStartupTasks` is even reached:
+Separately from that five-step sequence, the FTS table is created and the rows missing from the index are inserted
+once per process. Neither waits for `runStartupTasks`/`runAndroidStartupTasks`, nor the other way round, except that desktop
+has created the table before it starts them:
 
 - **Desktop.** `main.kt` creates the table (`FtsManager.createTable()`) before `application {}`, and
-  launches the insertion of the missing rows (`backfillSearchIndex()`) on the app scope, best effort, so many
-  of them do not hold up the first window.
+  launches the insertion of the missing rows (`backfillSearchIndex()`) on the app scope, beside
+  `runStartupTasks` and best effort, so many of them do not hold up the first window.
 - **Android.** `KeryxApplication.onCreate` instead launches `FtsManager.ensureIndexedIfTableAbsent()`
   fire-and-forget on the shared app-scope `CoroutineScope` — blocking `Application.onCreate` would
   delay every Android cold start instead of just the first window, and a search performed in the
