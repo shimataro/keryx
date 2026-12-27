@@ -245,7 +245,7 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         repeat(80) { a.exec(article("n$it", "f", content = body.substring(it, it + 4_000))) }
         a.exec("UPDATE articles SET body_updated_at = body_updated_at + 1 WHERE id = 'x'")
         still = true
-        assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(a.repo.sync().errorOrNull)
         assertTrue(!still)
         later()
         a.syncOk()
