@@ -620,7 +620,9 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 5. FTS 全再構築（`maybeRebuildFtsIndex`、前回から 24 時間以上 かつ アイドル時のみ。下記）。
 
 この5ステップのシーケンスとは別に、FTS テーブルの作成と、索引に欠けている行の投入を、プロセスにつき一度だけ行う。
-`runStartupTasks` / `runAndroidStartupTasks` とは互いに待たない。ただしデスクトップは、それを始める前にテーブルを作り終えている:
+`runStartupTasks` / `runAndroidStartupTasks` と並行して始まり、互いの開始を待たない。ただしデスクトップは、それを始める前にテーブルを
+作り終えている。両者は索引の書き込みロック（`FtsManager.indexWriteMutex`）を共有する。欠けている行を投入している間は、索引を更新する
+段階（何かを受信した同期、フィード更新、再構築）がその終わりを待ち、その後の段階も遅れる。ウィンドウの表示は、このどれも待たない:
 
 - **デスクトップ。** `main.kt` が `application {}` の前にテーブルを作り（`FtsManager.createTable()`）、
   欠けている行の投入（`backfillSearchIndex()`）はアプリスコープで `runStartupTasks` と並行して best effort で起動する。行が多くても

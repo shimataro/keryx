@@ -601,8 +601,10 @@ its own KDoc for why):
 5. FTS full rebuild (`maybeRebuildFtsIndex`, only if 24+ hours since last run **and** idle; see below).
 
 Separately from that five-step sequence, the FTS table is created and the rows missing from the index are inserted
-once per process. Neither waits for `runStartupTasks`/`runAndroidStartupTasks`, nor the other way round, except that desktop
-has created the table before it starts them:
+once per process. It starts beside `runStartupTasks`/`runAndroidStartupTasks`, and neither waits for the other to start, except that
+desktop has created the table before it starts them. They do share the index's write lock (`FtsManager.indexWriteMutex`): while
+the missing rows are being inserted, a step that indexes — of a sync that received something, of the refresh, the rebuild —
+waits for that to end, and the steps after it with it. The window waits for none of this:
 
 - **Desktop.** `main.kt` creates the table (`FtsManager.createTable()`) before `application {}`, and
   launches the insertion of the missing rows (`backfillSearchIndex()`) on the app scope, beside
