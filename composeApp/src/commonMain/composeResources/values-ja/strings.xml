@@ -245,7 +245,7 @@
     <string name="settings_cloud_switch_confirm_body">%1$s との連携は解除されます。</string>
     <string name="settings_cloud_switch_confirm_action">切り替える</string>
     <plurals name="settings_cloud_missing_texts">
-        <item quantity="other">%1$d 件の記事（削除済みの記事を含む）の本文が、この端末にありません。本文は現在のクラウドストレージに残りますが、ほかのクラウドストレージにはコピーされないため、もう一度連携するまで表示できません。</item>
+        <item quantity="other">%1$d 件の記事（削除済みの記事を含む）の本文が、この端末にありません。現在のクラウドストレージにしかない本文は、ほかのクラウドストレージにはコピーされないため、もう一度連携するまで表示できません。</item>
     </plurals>
     <string name="settings_cloud_missing_texts_download">先にダウンロード</string>
     <string name="settings_cloud_missing_texts_download_first">この端末に残すには「先にダウンロード」を選んでください。ダウンロードが終わったら、もう一度この操作をしてください。</string>

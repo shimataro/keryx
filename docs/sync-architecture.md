@@ -1690,8 +1690,8 @@ again" in [known-issues.md](known-issues.md).
   waiting for the network with its warning, then reports the failure, while a connect stops there and saves nothing. Choosing
   another provider while one is selected asks for confirmation first, also while the selected one is not shown as
   connected because its credentials read as missing for a moment (`CloudSyncController.connectionReplacedBy`). A body this device
-  does not hold stays in the old storage: rows naming it go to a new one without it, and their articles get it only by connecting to the old one
-  again, or once a device that holds it syncs with the new one. So the question whether to leave (`CloudSyncController.askToLeave`) tells how many
+  does not hold is not carried over: rows naming it go to a new storage without it, and their articles get it only by connecting again to one that
+  has it, or once a device that holds it syncs with the new one. That can be a storage connected before the old one, so the number says only that the bodies are not on this device. So the question whether to leave (`CloudSyncController.askToLeave`) tells how many
   articles that concerns and offers to download the bodies first ("Bodies"). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
   teardown tries to delete the stored credentials and to revoke the grant, both best-effort: a store or file that

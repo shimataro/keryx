@@ -253,8 +253,8 @@
     <string name="settings_cloud_switch_confirm_body">This will disconnect %1$s.</string>
     <string name="settings_cloud_switch_confirm_action">Switch</string>
     <plurals name="settings_cloud_missing_texts">
-        <item quantity="one">The text of %1$d article (deleted articles count too) is not on this device. It stays in your current cloud storage and is not copied to another one, so it can’t be shown until you connect there again.</item>
-        <item quantity="other">The text of %1$d articles (deleted articles included) is not on this device. It stays in your current cloud storage and is not copied to another one, so it can’t be shown until you connect there again.</item>
+        <item quantity="one">The text of %1$d article (deleted articles count too) is not on this device. Text that is only in your current cloud storage is not copied to another one, so it can’t be shown until you connect there again.</item>
+        <item quantity="other">The text of %1$d articles (deleted articles included) is not on this device. Text that is only in your current cloud storage is not copied to another one, so it can’t be shown until you connect there again.</item>
     </plurals>
     <string name="settings_cloud_missing_texts_download">Download first</string>
     <string name="settings_cloud_missing_texts_download_first">To keep it on this device, choose “Download first”. Once the download has finished, come back here and choose this again.</string>

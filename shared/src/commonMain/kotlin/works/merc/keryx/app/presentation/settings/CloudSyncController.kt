@@ -687,7 +687,8 @@ class CloudSyncController(
 
 /**
  * What a user about to leave the connected provider [from] is asked, to disconnect ([to] null) or to switch to [to]:
- * [missingTexts] articles, deleted ones included, have their text only in its cloud storage.
+ * the text of [missingTexts] articles, deleted ones included, is not on this device. Whether that storage has it is not known:
+ * it may be only in one connected before.
  *
  * @property canDownload Whether [CloudSyncController.downloadMissingTexts] can start now.
  * @property downloadLeftSome Whether that ran before and could not get them all.
