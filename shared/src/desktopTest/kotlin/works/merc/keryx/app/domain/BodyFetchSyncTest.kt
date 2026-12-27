@@ -191,6 +191,32 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("hidden", d.content("hidden"))
     }
 
+    /** Replacing the generation the pointer names ends an ordinary sync, before it fetches any text. */
+    @Test
+    fun aSyncForAllTextsFetchesThemThoughItReplacesTheGenerationFirst() = runTest {
+        for (earlierFormat in listOf(false, true)) {
+            val cloud = newCloud()
+            val hidden = storedBody("hidden")
+            // New enough that no cleanup may take it, so leaving the generation does not fetch it.
+            val file = cloud.plantBodies(now, hidden to null)
+            cloud.base(article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9), placeRow(hidden, file))
+            val c = plainDevice("c", cloud)
+            c.syncOk()
+            val generation = generationOf(cloud)
+            if (earlierFormat) {
+                cloud.put(SYNC_POINTER_PATH, """{"format":3,"generation":"$generation"}""".encodeToByteArray())
+            } else {
+                cloud.plantMarker(generation)
+            }
+            now += 60_000
+
+            assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true))
+            assertTrue(generation != generationOf(cloud), "replaced, earlierFormat=$earlierFormat")
+            assertEquals(0L, c.repo.countMissingTexts(), "earlierFormat=$earlierFormat")
+            assertEquals("hidden", c.content("hidden"))
+        }
+    }
+
     @Test
     fun aBodyInPiecesOverSeveralFilesIsPutTogether() = runTest {
         val cloud = newCloud()

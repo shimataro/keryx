@@ -350,6 +350,9 @@ internal class DeltaSync(
      */
     private var missedElsewhere = false
 
+    /** Whether this sync ended by replacing the pointer's generation ([repairRetiredGeneration]), before it fetched any body. */
+    private var endedByReplacing = false
+
 
     /** Asked before each file a fold uploads. */
     private val foldGate = SendGate(DeferralStage.FULL_SEND) { compactionAllowed() }
@@ -616,7 +619,9 @@ internal class DeltaSync(
      * generation or a clone's identity would go to the wrong place. A file already being transferred
      * finishes; a send of many files stops between two of them ([SendGate]). Folding is governed by [compactionAllowed] instead.
      *
-     * With [hiddenBodiesToo], the bodies of hidden articles are fetched like those of visible ones ([fetchBodies]).
+     * With [hiddenBodiesToo], the bodies of hidden articles are fetched like those of visible ones ([fetchBodies]). They are
+     * what the caller asked for, so a sync that ended by replacing the pointer's generation, which fetches none, is
+     * followed by another in the new one, whose result is returned.
      */
     suspend fun sync(
         cloud: CloudStorage,
@@ -625,7 +630,20 @@ internal class DeltaSync(
     ): Result<SyncOutcome> {
         recoverGenerationAnEarlierBuildLeft()
         bodyHashes.fillMissing()
+        val result = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
+        if (!hiddenBodiesToo || !endedByReplacing) return result
+        Log.info(TAG, "Sync: the generation is replaced; syncing again for the bodies asked for")
+        return attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
+    }
+
+    /** Runs [syncAttempt] until one is not to start over, at most [SYNC_MAX_RETRY] times. */
+    private suspend fun attemptSync(
+        cloud: CloudStorage,
+        hiddenBodiesToo: Boolean,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<SyncOutcome> {
         missedElsewhere = false
+        endedByReplacing = false
         repeat(SYNC_MAX_RETRY) {
             val handoff = LegacyCloudFile.Handoff()
             try {
@@ -2241,6 +2259,7 @@ internal class DeltaSync(
         }
         return when (replaced) {
             Replaced.Won -> {
+                endedByReplacing = true
                 // Nothing was received from the generations left earlier: the next sync tells whether anything is missed.
                 if (!missedElsewhere && (trailingRecord().keys - generation).isEmpty()) onReceived()
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
