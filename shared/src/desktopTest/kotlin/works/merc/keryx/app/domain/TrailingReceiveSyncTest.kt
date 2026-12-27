@@ -1366,6 +1366,30 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
+     * A sync for all texts repairs g1, whose listing omits a delta of b but shows a later one, and syncs again in the new
+     * generation, where nothing tells of the delta: the sync as a whole has still missed it, so it must not count as a
+     * completed receive, after which a cleanup may judge articles.
+     */
+    @Test
+    fun aSyncForAllTextsWhoseRepairMissedADeltaIsNoCompletedReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val omitted = cloud.plantDelta(g1, device, seq + 1, feedRow("fbOmitted")).fileName
+        cloud.files[omitted] = cloud.files.getValue(omitted).run { FakeCloudStorage.StoredFile(bytes, rev, Long.MAX_VALUE, modifiedAt, id) }
+        cloud.plantDelta(g1, device, seq + 2, feedRow("fbLater"))
+        cloud.plantMarker(g1)
+        now += 60_000
+        val receives = a.repo.completedReceives.value.count
+        assertIs<Result.Ok<Unit>>(a.repo.sync(hiddenBodiesToo = true))
+        assertTrue(generationOf(cloud) != g1, "replaced")
+        assertTrue(a.db.hasFeed("fbLater"))
+        assertFalse(a.db.hasFeed("fbOmitted"))
+        assertEquals(receives, a.repo.completedReceives.value.count)
+    }
+
+    /**
      * The review's case: the self-repair of the rejoined g1 does not meet its file awaiting an update — one recorded with
      * a revision, the only one, which every listing omits — yet its own completed sync asks for the update — returned
      * through [SyncRepository.sync] as the sync failing with it — rather than clearing the request, and points at a new
