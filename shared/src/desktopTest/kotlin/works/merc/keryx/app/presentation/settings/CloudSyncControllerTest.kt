@@ -1219,6 +1219,24 @@ class CloudSyncControllerTest {
         assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "the last download got them all")
     }
 
+    /** The user leaves while the download's outcome is still being counted: it says nothing about the next connection. */
+    @Test
+    fun aDownloadThatEndsAfterItsConnectionTellsNothingAboutTheNextOne() = runTest {
+        val dispatcher = HoldingDispatcher()
+        val controller = connectedController(dispatcher = dispatcher)
+        try {
+            insertAwaiting("a")
+            controller.downloadMissingTexts()
+            // The connection is replaced by code that does not wait for the held dispatcher.
+            createdSyncRepository.clearSyncFailureState()
+        } finally {
+            dispatcher.release()
+        }
+        testScheduler.advanceUntilIdle()
+        controller.askToLeave()
+        assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice)
+    }
+
     /** The user was asked about one connection, perhaps of another account: the question does not outlive it. */
     @Test
     fun theQuestionGoesAwayWhenTheConnectionChanges() = runTest {

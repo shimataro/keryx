@@ -215,8 +215,11 @@ class CloudSyncController(
      */
     val syncDeferredForNetwork: StateFlow<Boolean> = syncRepository.syncDeferredForNetwork
 
-    /** Whether [downloadMissingTexts] ran over this connection and some texts were still missing afterwards. */
-    private val downloadLeftSome = MutableStateFlow(false)
+    /**
+     * The connection ([connectionNumber]) over which [downloadMissingTexts] last ran and left some texts missing, or null. It
+     * tells nothing about any other one, however late that download ends.
+     */
+    private val downloadLeftSomeOver = MutableStateFlow<Int?>(null)
 
     /** The number of the current connection, a new one after every disconnect and connect, to the same provider too. */
     private fun connectionNumber(): Int = syncRepository.completedReceives.value.connection
@@ -502,7 +505,6 @@ class CloudSyncController(
     /** The one writer of [_connectedType] after construction: every write moves [connectionRevision]. */
     private fun setConnectedType(type: CloudStorageType?) {
         connectionRevision++
-        if (type != _connectedType.value) downloadLeftSome.value = false
         _connectedType.value = type
     }
 
@@ -572,8 +574,8 @@ class CloudSyncController(
                 closeLeaveConfirmation()
             }
             val missing = syncRepository.missingTextsChanges().conflate().map { countMissingTexts() }
-            combine(missing, canSyncNow, downloadLeftSome) { count, canDownload, leftSome ->
-                LeaveConfirmation(from, to, count, canDownload, leftSome, connection)
+            combine(missing, canSyncNow, downloadLeftSomeOver) { count, canDownload, leftSomeOver ->
+                LeaveConfirmation(from, to, count, canDownload, leftSomeOver == connection, connection)
             }.collect { _leaveConfirmation.value = it }
         }
     }
@@ -633,7 +635,11 @@ class CloudSyncController(
      * question open, while a sync cannot be started ([LeaveConfirmation.canDownload]).
      */
     fun downloadMissingTexts() {
-        if (runManualSync(hiddenBodiesToo = true) { downloadLeftSome.value = countMissingTexts() > 0 }) closeLeaveConfirmation()
+        val connection = connectionNumber()
+        val started = runManualSync(hiddenBodiesToo = true) {
+            downloadLeftSomeOver.value = connection.takeIf { countMissingTexts() > 0 }
+        }
+        if (started) closeLeaveConfirmation()
     }
 
     /** Best-effort (docs/error-design.md): the question must still be asked when the number cannot be read. */
