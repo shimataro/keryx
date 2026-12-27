@@ -71,20 +71,24 @@ class HomeViewModelTestSupportTest {
     @Test
     fun aStoppedFixtureLeavesNoSyncDirectoriesBehind() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val (driver, db) = inMemoryDb()
-        val dir = createTempDirectory("home-vm-support-test").toFile()
         try {
-            val fixture = newHomeViewModel(driver, db, settingsDir = dir.path)
-            val made = listOf("sync-temp", "sync-data").map { File(dir, it) }
+            val dir = createTempDirectory("home-vm-support-test").toFile()
             try {
-                assertTrue(made.all { it.isDirectory })
+                val (driver, db) = inMemoryDb()
+                driver.use {
+                    val fixture = newHomeViewModel(driver, db, settingsDir = dir.path)
+                    val made = listOf("sync-temp", "sync-data").map { File(dir, it) }
+                    try {
+                        assertTrue(made.all { it.isDirectory })
+                    } finally {
+                        fixture.stop()
+                    }
+                    assertTrue(made.none { it.exists() })
+                }
             } finally {
-                fixture.stop()
+                dir.deleteRecursively()
             }
-            assertTrue(made.none { it.exists() })
         } finally {
-            driver.close()
-            dir.deleteRecursively()
             Dispatchers.resetMain()
         }
     }
