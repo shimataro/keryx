@@ -1002,7 +1002,7 @@ class FeedRepositoryTest {
             setAwaiting(visible = true)
             repeat(2) {
                 refresh()
-                assertEquals("Old" to "etag-1", title() to db.fetchStateOf(feed.id)?.etag)
+                assertEquals("Old" to null, title() to db.fetchStateOf(feed.id)?.etag)
             }
             driver.execute(null, "UPDATE articles SET content = 'full', held_body_hash = body_hash", 0)
             refresh()
@@ -1020,17 +1020,20 @@ class FeedRepositoryTest {
     }
 
     /**
-     * A refresh leaves the validators as they were while an article cannot take its new title. What it stored for the others is
-     * still newer than what a subscription fetched before it.
+     * A refresh keeps no validators while an article cannot take its new title, and there may have been none before. What it stored
+     * for the others is still newer than what a subscription fetched before it.
      */
     @Test
-    fun writePrefetchedSubscriptionKeepsWhatARefreshThatLeftTheValidatorsStored(): Unit = runBlocking {
+    fun writePrefetchedSubscriptionKeepsWhatARefreshThatWithheldTheValidatorsStored(): Unit = runBlocking {
         for (batch in listOf(null, SubscribeBatch())) {
             val (driver, db) = inMemoryDb()
             try {
                 val url = "https://ex.com/feed"
-                var answer = heldAndOtherXml("Old", "old text") to "etag-1"
-                val repo = newRepo(db, driver, fetcherWith { respond(answer.first, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, answer.second)) })
+                var answer = heldAndOtherXml("Old", "old text") to null as String?
+                val repo = newRepo(
+                    db, driver,
+                    fetcherWith { respond(answer.first, HttpStatusCode.OK, answer.second?.let { headersOf(HttpHeaders.ETag, it) } ?: headersOf()) },
+                )
                 repo.subscribeFeed(url)
                 val id = db.feedsQueries.getByUrl(url).executeAsOne().id
                 driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = 'named' WHERE guid = 'held'", 0)
@@ -1038,10 +1041,9 @@ class FeedRepositoryTest {
                 val prefetched = repo.prefetchSubscription(url, batch)
                 // The batch's own write of the same feed in between: the refresh is newer than that as well.
                 if (batch != null) repo.writePrefetchedSubscription(repo.prefetchSubscription(url, batch), batch = batch)
-                val etag = db.fetchStateOf(id)?.etag
                 answer = heldAndOtherXml("New", "new text") to "etag-2"
                 assertIs<Result.Ok<Int>>(repo.refreshFeedById(id))
-                assertEquals(etag, db.fetchStateOf(id)?.etag)
+                assertNull(db.fetchStateOf(id)?.etag)
                 repo.writePrefetchedSubscription(prefetched, batch = batch)
 
                 assertEquals("new text", db.articlesQueries.getByFeedAndGuid(id, "other").executeAsOne().summary, "batch=${batch != null}")
@@ -1051,7 +1053,7 @@ class FeedRepositoryTest {
         }
     }
 
-    /** As [writePrefetchedSubscriptionKeepsWhatARefreshThatLeftTheValidatorsStored], with another subscription as the newer one. */
+    /** As [writePrefetchedSubscriptionKeepsWhatARefreshThatWithheldTheValidatorsStored], with another subscription as the newer one. */
     @Test
     fun writePrefetchedSubscriptionKeepsWhatAnotherSubscriptionThatWithheldTheValidatorsStored(): Unit = runBlocking {
         for (batch in listOf(null, SubscribeBatch())) {
@@ -1109,14 +1111,15 @@ class FeedRepositoryTest {
      */
     @Test
     fun aRefreshThatStoresAnOlderResponseLeavesNoValidatorsOfANewerOne(): Unit = runBlocking {
-        for (heldBack in listOf(true, false)) {
+        // The same newer response may have been stored before the refresh asked as well: its validators then look like the request's.
+        for ((heldBack, servedBefore) in listOf(true to false, true to true, false to false)) {
             val (driver, db) = inMemoryDb()
             try {
                 val url = "https://ex.com/feed"
                 // Without validators in the older response, nothing about it says that the stored ones are not its own.
-                val (first, older, newer) = listOf("First" to "etag-1", "Older" to if (heldBack) "etag-2" else null, "Newer" to "etag-3")
+                val (original, older, newer) = listOf("First" to "etag-1", "Older" to if (heldBack) "etag-2" else null, "Newer" to "etag-3")
                     .map { (text, etag) -> heldAndOtherXml(if (heldBack) text else "Title", text) to etag.takeIf { heldBack || text != "First" } }
-                var answer = first
+                var answer = if (servedBefore) newer else original
                 var meanwhile: (suspend () -> Unit)? = null
                 val repo = newRepo(
                     db, driver,
@@ -1139,9 +1142,9 @@ class FeedRepositoryTest {
                 }
                 repo.refreshFeedById(id)
                 fun text() = db.articlesQueries.getByFeedAndGuid(id, "other").executeAsOne().summary
-                assertEquals("Older", text(), "held back: $heldBack")
+                assertEquals("Older", text(), "held back: $heldBack, served before: $servedBefore")
                 repo.refreshFeedById(id)
-                assertEquals("Newer", text(), "held back: $heldBack")
+                assertEquals("Newer", text(), "held back: $heldBack, served before: $servedBefore")
             } finally {
                 driver.close()
             }

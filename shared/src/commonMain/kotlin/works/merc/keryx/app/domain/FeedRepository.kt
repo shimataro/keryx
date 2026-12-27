@@ -908,20 +908,14 @@ class FeedRepository(
             // validators, so writing them back would erase the ones that produced it. They belong to the url
             // the feed holds now when it moved onto the redirect's target, and otherwise to the url it was
             // fetched from; the write itself checks that the row still holds that url (upsertValidators), so
-            // a merge that moved the feed onto another url since the snapshot leaves them unwritten. While
-            // an article could not take its new title, for which the server would answer 304 once it can, the ones the request
-            // was made with stay; but not any stored since (by a subscription, during the fetch), which are of a response this
-            // one has just written over. So what is stored now is compared, not the snapshot.
+            // a merge that moved the feed onto another url since the snapshot leaves them unwritten. None are kept while
+            // an article could not take its new title: whatever response they are of, the server could answer 304 to them, and
+            // that article, or the others this response has been written to, would stay as they are. They are compared with
+            // what is stored now, since a subscription can have written them during the fetch.
             if (!fetched.notModified) {
                 val validatorsUrl = redirectTarget?.takeIf { redirect?.urlMoved == true } ?: feed.url
-                val stored = storedValidators(redirect?.merge?.canonicalId ?: feed.id)
-                val requested = Validators(state?.etag, state?.last_modified)
-                val due = when {
-                    !articleRepository.heldBackAnyOf(rows) -> Validators(fetched.etag, fetched.lastModified)
-                    stored == requested -> stored
-                    else -> Validators(null, null)
-                }
-                if (due != stored) {
+                val due = if (articleRepository.heldBackAnyOf(rows)) Validators(null, null) else Validators(fetched.etag, fetched.lastModified)
+                if (due != storedValidators(redirect?.merge?.canonicalId ?: feed.id)) {
                     fetchStates.upsertValidators(etag = due.etag, last_modified = due.lastModified, feed_id = feed.id, url = validatorsUrl)
                 }
             }
