@@ -2,11 +2,12 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
 import works.merc.keryx.app.core.MILLIS_PER_HOUR
 import works.merc.keryx.app.core.MILLIS_PER_MINUTE
-import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
@@ -115,7 +116,7 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
             if (!first) a.syncOk()
             a.exec(article("x", "f", content = body))
             still = true
-            assertIs<Result.Err>(a.repo.sync(), "first=$first $point")
+            assertIs<CloudStorageException>(a.repo.sync().errorOrNull, "first=$first $point")
             assertTrue(!still)
             later()
             a.syncOk()
@@ -142,7 +143,7 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         repeat(80) { i -> a.exec(article("s$i", "f", content = String(CharArray(4_500) { 'a' + r.nextInt(26) }))) }
         a.exec(article("x", "f", content = body))
         stops += listOf(SyncHookPoint.AFTER_SEND_COMMIT, SyncHookPoint.BEFORE_SEND_UPLOAD)
-        assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(a.repo.sync().errorOrNull)
         assertTrue(stops.isEmpty())
         assertTrue(cloud.names().none { it == late.removePrefix("/") }, "a delta went up too long after the listing")
         later()
@@ -169,7 +170,7 @@ internal class BodyPlaceDeliverySyncTest : StaleCloudFilesSyncTestBase() {
         a.exec(article("x", "f", content = body))
         stops += SyncHookPoint.AFTER_SEND_COMMIT to KS_BODY_FILE_NAMED_WITHIN_MS - MILLIS_PER_HOUR
         stops += SyncHookPoint.BEFORE_SEND_UPLOAD to 2 * MILLIS_PER_HOUR
-        assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(a.repo.sync().errorOrNull)
         assertTrue(stops.isEmpty())
         a.syncOk()
         assertTrue(cloud.names().none { it == late.removePrefix("/") }, "a delta refused for the age of its listing went up later")
