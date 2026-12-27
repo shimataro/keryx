@@ -771,7 +771,8 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    feed identity step moves onto a canonical feed) — the merge wrote through its own
    connection, so SQLDelight's flows must be re-triggered for the UI to reflect it, whatever happens next. Then
    `ftsManager.indexMissing()`, which first recomputes `search_text` for `ks_search_pending` ("FTS5 Handling"),
-   `articles`' listeners once more (a search showing then finds the merged rows indexed), and `sync_index_pending` is
+   `articles`' listeners once more (a search showing then finds the merged rows indexed; told also when the indexing
+   failed or was cancelled, for what its earlier transactions indexed), and, once it succeeded, `sync_index_pending` is
    deleted — unless it was set again since the indexing began (every marking counts its value up; an opened article's
    text is stored beside a sync) or a row is still in `ks_search_pending`, in one conditional statement. If indexing fails, the sync fails with a transient error and the key stays: the next sync — even one with
    nothing to merge — runs `indexMissing()` again, notifies, and deletes the key.

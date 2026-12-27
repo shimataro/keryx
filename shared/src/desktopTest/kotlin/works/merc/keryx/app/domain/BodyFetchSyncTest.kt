@@ -935,6 +935,28 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(3, (1..3).sumOf { c.searchIds("text$it").size })
     }
 
+    /** What was indexed before the end is there to be found, and nothing else tells an open search of it. */
+    @Test
+    fun anOpenSearchIsToldOfWhatAnIndexingIndexedBeforeItFailedOrWasCancelled() = runTest {
+        for (end in listOf(IllegalStateException("no index"), CancellationException("stopped"))) {
+            val cloud = newCloud()
+            val count = 501 // One more than a transaction takes.
+            val pack = cloud.plantBodies(1, storedBody("needle") to null)
+            cloud.base(*(1..count).map { article("a$it", "fx", namesContent = "needle") }.toTypedArray(), placeRow(storedBody("needle"), pack))
+            val c = plainDevice("c", cloud)
+            c.betweenIndexBatches = { throw end }
+            var found = 0
+            val listener = Query.Listener { found = c.searchIds("needle").size }
+            c.driver.addListener("articles", listener = listener)
+            runCatching { c.repo.sync() }
+            c.driver.removeListener("articles", listener = listener)
+            val indexed = c.searchIds("needle").size
+            assertTrue(indexed in 1..<count, "$end: $indexed indexed")
+            assertEquals(indexed, found, "$end")
+            assertNotNull(c.state(SYNC_STATE_INDEX_PENDING))
+        }
+    }
+
     @Test
     fun aFetchStoppedBetweenFilesGoesOnFromThere() = runTest {
         val cloud = newCloud()

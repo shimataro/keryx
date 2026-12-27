@@ -1871,10 +1871,7 @@ internal class DeltaSync(
      * Makes what [fetchOpenedBody] stored searchable. [SYNC_STATE_INDEX_PENDING] stays, so the next sync does it if this
      * fails or is cut short.
      */
-    suspend fun indexOpenedBody() {
-        ftsManager.indexMissing()
-        driver.notifyListeners("articles")
-    }
+    suspend fun indexOpenedBody() = indexMissing()
 
     /** What one sync's search for the places of bodies ([rereadBodyLocations]) met, over all its calls. */
     private class PlaceSearch {
@@ -4595,18 +4592,28 @@ internal class DeltaSync(
         setPhase(SyncPhase.INDEXING)
         val mark = state(SYNC_STATE_INDEX_PENDING)
         try {
-            ftsManager.indexMissing()
+            indexMissing()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             Log.error(TAG, "Indexing merged articles failed; the next sync retries it", e)
             return Result.Err(CloudStorageException("Indexing merged articles failed: ${e.message}"))
         }
-        // A search showing re-runs on an `articles` change: now it finds the merged rows indexed.
-        driver.notifyListeners("articles")
         testHook?.invoke(SyncHookPoint.BEFORE_INDEX_MARK_CLEARED, "")
         if (mark != null) db.sync_stateQueries.deleteOnceNothingToIndex(SYNC_STATE_INDEX_PENDING, mark)
         return Result.Ok(Unit)
+    }
+
+    /**
+     * [FtsManager.indexMissing], after which a search showing re-runs, as it does on an `articles` change, and finds the rows
+     * indexed. So it does when the indexing failed or was cancelled: the transactions before that are committed.
+     */
+    private suspend fun indexMissing() {
+        try {
+            ftsManager.indexMissing()
+        } finally {
+            driver.notifyListeners("articles")
+        }
     }
 
     /**

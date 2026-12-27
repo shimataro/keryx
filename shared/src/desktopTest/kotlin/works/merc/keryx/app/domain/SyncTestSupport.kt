@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.HtmlText
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
@@ -443,6 +444,9 @@ internal class SyncDevice(
             repo.sendLimits = value ?: SendLimits()
         }
 
+    /** Runs between two transactions of this device's search indexing. */
+    var betweenIndexBatches: suspend () -> Unit = {}
+
     /** When this device folds: at any uncovered delta unless set; kept over [restart]. */
     var foldLimits: FoldLimits = FoldLimits(due = 1)
         set(value) {
@@ -462,7 +466,7 @@ internal class SyncDevice(
             )
             db = KeryxDatabase(driver)
         }
-        fts = FtsManager(driver)
+        fts = FtsManager(driver, beforePendingWrite = {}, toPlainText = HtmlText::toPlainText, betweenIndexBatches = { betweenIndexBatches() })
         runBlocking { fts.ensureIndexed() }
         repo = newRepo()
     }
