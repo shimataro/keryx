@@ -1146,6 +1146,30 @@ class CloudSyncControllerTest {
         assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "follows the end of the sync")
     }
 
+    /** A refresh stores texts without a sync step or a fetched text to tell of it. */
+    @Test
+    fun theNumberIsReadAgainWhenARefreshEnds() = runTest {
+        val activity = ActivityCenter()
+        val controller = connectedController(activityCenter = activity)
+        insertAwaiting("a")
+        controller.askToLeave()
+        assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
+
+        val running = CompletableDeferred<Unit>()
+        val refresh = launch {
+            activity.trackFeedRefresh {
+                running.await()
+                driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
+        running.complete(Unit)
+        refresh.join()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0L to null, controller.leaveConfirmation.value?.run { missingTexts to advice })
+    }
+
     /** The download itself never leaves the provider; asked again, the question tells that some could not be had. */
     @Test
     fun aDownloadClosesTheQuestionAndTheNextOneTellsWhatIsLeft() = runTest {

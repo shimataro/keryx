@@ -545,15 +545,16 @@ class CloudSyncController(
     /**
      * Asks the user to confirm leaving the connected provider: disconnecting it ([to] null), or replacing it by [to]
      * ([connectionReplacedBy]). Does nothing when there is none to leave. The question is shown in [leaveConfirmation] once it
-     * is known how many texts this device would be without, and follows that number while a sync goes on. The UI takes
+     * is known how many texts this device would be without, and follows that number while a sync or refresh goes on. The UI takes
      * it away with [closeLeaveConfirmation], whatever the answer, and then calls [disconnect] or [switchTo].
      */
     fun askToLeave(to: CloudStorageType? = null) {
         val from = (if (to == null) actionTarget() else connectionReplacedBy(to)) ?: return
         closeLeaveConfirmation()
         leaveConfirmationJob = viewModelScope.launch {
-            // What can change the number: a sync's steps, and texts stored for an opened article.
-            val missing = combine(syncRepository.syncPhase, syncRepository.storedBodies) { _, _ -> }.conflate().map { countMissingTexts() }
+            // What can change the number: a sync's steps, texts stored for an opened article, and a refresh, over once the activity changes.
+            val missing = combine(syncRepository.syncPhase, syncRepository.storedBodies, activityCenter.activity) { _, _, _ -> }
+                .conflate().map { countMissingTexts() }
             combine(missing, canSyncNow, downloadLeftSome) { count, canDownload, leftSome ->
                 LeaveConfirmation(from, to, count, canDownload, leftSome)
             }.collect { _leaveConfirmation.value = it }
