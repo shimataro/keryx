@@ -82,6 +82,7 @@ import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.onOk
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -621,8 +622,9 @@ internal class DeltaSync(
      *
      * With [hiddenBodiesToo], the bodies of hidden articles are fetched like those of visible ones ([fetchBodies]). They are
      * what the caller asked for, so a sync that ended by replacing the pointer's generation, which fetches none, is
-     * followed by another in the new one, whose result is returned. Both are one sync: what the first missed, the sync has
-     * missed ([missedElsewhere]).
+     * followed by another in the new one, whose result is returned — unless the replaced generation asked to update the app
+     * and the second one failed with nothing more to tell than to try again. Both are one sync: what the first missed, the
+     * sync has missed ([missedElsewhere]).
      */
     suspend fun sync(
         cloud: CloudStorage,
@@ -635,7 +637,11 @@ internal class DeltaSync(
         val result = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
         if (!hiddenBodiesToo || !endedByReplacing) return result
         Log.info(TAG, "Sync: the generation is replaced; syncing again for the bodies asked for")
-        return attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
+        val second = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
+        val failure = second.errorOrNull ?: return second
+        if (result.valueOrNull !is SyncOutcome.CompletedNeedingUpdate || failure::class != CloudStorageException::class) return second
+        Log.warn(TAG, "Sync: syncing again failed; still asking for an update: ${failure.message}")
+        return result
     }
 
     /** Runs [syncAttempt] until one is not to start over, at most [SYNC_MAX_RETRY] times. */

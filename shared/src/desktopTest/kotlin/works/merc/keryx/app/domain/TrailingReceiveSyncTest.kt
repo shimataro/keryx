@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
+import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
@@ -1363,6 +1364,30 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setup.pending, record.pending[setup.g1], "$record")
         assertTrue(record.known[setup.g1].orEmpty().keys.none { it in setup.pending }, "$record")
         assertNull(c.state(SYNC_STATE_KS_DEPARTURE_COPIES))
+    }
+
+    /**
+     * A sync for all texts repairs the rejoined g1 and syncs again in the new generation, where the pointer cannot be
+     * checked: a failure that tells only to try again must not hide the update the repair asked for, while one the user
+     * has something else to do about is told.
+     */
+    @Test
+    fun aSyncForAllTextsStillAsksForTheUpdateItsRepairFoundWhenItsSecondPartFails() = runTest {
+        for (failure in listOf(CloudStorageException("HTTP 503"), CloudAuthException("HTTP 401"))) {
+            val cloud = FakeCloudStorage()
+            val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
+            var failed = 0
+            cloud.metadataHook = { name ->
+                if (name == SYNC_POINTER_PATH && generationOf(cloud) !in setOf(setup.g1, setup.g2)) {
+                    failed++
+                    cloud.queueMetadata(Result.Err(failure))
+                }
+            }
+            val result = setup.c.repo.sync(hiddenBodiesToo = true)
+            assertEquals(1, failed, "the second part failed: $failure")
+            assertIs<Result.Err>(result, "$result")
+            if (failure is CloudAuthException) assertIs<CloudAuthException>(result.exception) else assertIs<SchemaVersionException>(result.exception)
+        }
     }
 
     /**
