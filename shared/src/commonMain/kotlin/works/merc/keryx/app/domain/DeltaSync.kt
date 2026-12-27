@@ -354,6 +354,13 @@ internal class DeltaSync(
     /** Whether this sync ended by replacing the pointer's generation ([repairRetiredGeneration]), before it fetched any body. */
     private var endedByReplacing = false
 
+    /**
+     * Whether a repair that replaces the pointer's generation ends this sync, and so tells itself that everything is received
+     * ([onReceived]). Not when the sync goes on in the new generation ([sync]): what is told cannot be taken back, and the
+     * second part may still miss something.
+     */
+    private var replacingEndsSync = true
+
 
     /** Asked before each file a fold uploads. */
     private val foldGate = SendGate(DeferralStage.FULL_SEND) { compactionAllowed() }
@@ -624,7 +631,7 @@ internal class DeltaSync(
      * what the caller asked for, so a sync that ended by replacing the pointer's generation, which fetches none, is
      * followed by another in the new one, whose result is returned — unless the replaced generation asked to update the app
      * and the second one failed with nothing more to tell than to try again. Both are one sync: what the first missed, the
-     * sync has missed ([missedElsewhere]).
+     * sync has missed ([missedElsewhere]), and only the second tells that everything is received ([replacingEndsSync]).
      */
     suspend fun sync(
         cloud: CloudStorage,
@@ -634,9 +641,11 @@ internal class DeltaSync(
         recoverGenerationAnEarlierBuildLeft()
         bodyHashes.fillMissing()
         missedElsewhere = false
+        replacingEndsSync = !hiddenBodiesToo
         val result = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
         if (!hiddenBodiesToo || !endedByReplacing) return result
         Log.info(TAG, "Sync: the generation is replaced; syncing again for the bodies asked for")
+        replacingEndsSync = true
         val second = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
         val failure = second.errorOrNull ?: return second
         if (result.valueOrNull !is SyncOutcome.CompletedNeedingUpdate || failure::class != CloudStorageException::class) return second
@@ -2268,7 +2277,7 @@ internal class DeltaSync(
             Replaced.Won -> {
                 endedByReplacing = true
                 // Nothing was received from the generations left earlier: the next sync tells whether anything is missed.
-                if (!missedElsewhere && (trailingRecord().keys - generation).isEmpty()) onReceived()
+                if (replacingEndsSync && !missedElsewhere && (trailingRecord().keys - generation).isEmpty()) onReceived()
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
