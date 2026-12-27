@@ -1128,6 +1128,13 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.files.remove(first.fileName)
 
         assertTrue(b.repo.resetCloudData().isOk)
+        // Also a device that has nothing but the new generation's base.
+        val c = folder("c", cloud)
+        c.syncOk()
+        c.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        c.syncOk()
+        assertEquals(text(11, 300), c.content("a111"))
         b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
         later()
         b.syncOk()
