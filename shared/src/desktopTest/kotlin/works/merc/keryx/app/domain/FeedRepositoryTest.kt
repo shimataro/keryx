@@ -1103,6 +1103,51 @@ class FeedRepositoryTest {
         }
     }
 
+    /**
+     * A refresh that fetched before a subscription and stores its older response after it leaves no validators of the newer one:
+     * the server would answer 304 to them, and the older articles would stay.
+     */
+    @Test
+    fun aRefreshThatStoresAnOlderResponseLeavesNoValidatorsOfANewerOne(): Unit = runBlocking {
+        for (heldBack in listOf(true, false)) {
+            val (driver, db) = inMemoryDb()
+            try {
+                val url = "https://ex.com/feed"
+                // Without validators in the older response, nothing about it says that the stored ones are not its own.
+                val (first, older, newer) = listOf("First" to "etag-1", "Older" to if (heldBack) "etag-2" else null, "Newer" to "etag-3")
+                    .map { (text, etag) -> heldAndOtherXml(if (heldBack) text else "Title", text) to etag.takeIf { heldBack || text != "First" } }
+                var answer = first
+                var meanwhile: (suspend () -> Unit)? = null
+                val repo = newRepo(
+                    db, driver,
+                    fetcherWith {
+                        val (xml, etag) = answer
+                        meanwhile?.also { meanwhile = null }?.invoke()
+                        if (etag != null && it.headers[HttpHeaders.IfNoneMatch] == etag) respond("", HttpStatusCode.NotModified)
+                        else respond(xml, HttpStatusCode.OK, etag?.let { headersOf(HttpHeaders.ETag, etag) } ?: headersOf())
+                    },
+                )
+                repo.subscribeFeed(url)
+                val id = db.feedsQueries.getByUrl(url).executeAsOne().id
+                fun awaiting(on: Boolean) = driver.execute(null, "UPDATE articles SET body_kind = ${if (on) 2 else 1}, body_hash = 'named' WHERE guid = 'held'", 0)
+                answer = older
+                meanwhile = {
+                    answer = newer
+                    repo.subscribeFeed(url)
+                    assertEquals("etag-3", db.fetchStateOf(id)?.etag)
+                    if (heldBack) awaiting(true)
+                }
+                repo.refreshFeedById(id)
+                fun text() = db.articlesQueries.getByFeedAndGuid(id, "other").executeAsOne().summary
+                assertEquals("Older", text(), "held back: $heldBack")
+                repo.refreshFeedById(id)
+                assertEquals("Newer", text(), "held back: $heldBack")
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
     /** As [aTitleHeldBackWhileTheTextIsAwaitedIsFetchedAgainOnceTheTextIsHere], when subscribing again is what met the new title. */
     @Test
     fun aTitleHeldBackBySubscribingAgainIsFetchedOnceTheTextIsHere(): Unit = runBlocking {
