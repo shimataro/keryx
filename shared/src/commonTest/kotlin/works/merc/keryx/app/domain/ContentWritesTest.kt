@@ -4,10 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-class RefreshWritesTest {
+class ContentWritesTest {
     @Test
-    fun aSnapshotTakenWhileARefreshWritesTellsNothingAboutItsFeed() {
-        val writes = RefreshWrites()
+    fun aSnapshotTakenWhileAContentWritesTellsNothingAboutItsFeed() {
+        val writes = ContentWrites()
         assertEquals(0, writes.snapshot().of("f"))
 
         writes.begin("f")
@@ -22,8 +22,8 @@ class RefreshWritesTest {
     }
 
     @Test
-    fun aFeedIsBeingWrittenUntilTheLastOfItsRefreshesIsOver() {
-        val writes = RefreshWrites()
+    fun aFeedIsBeingWrittenUntilTheLastOfItsWritesIsOver() {
+        val writes = ContentWrites()
         repeat(2) { writes.begin("f") }
         writes.end("f")
         assertNull(writes.snapshot().of("f"))

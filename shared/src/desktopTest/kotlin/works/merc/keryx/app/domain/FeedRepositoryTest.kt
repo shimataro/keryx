@@ -1051,6 +1051,58 @@ class FeedRepositoryTest {
         }
     }
 
+    /** As [writePrefetchedSubscriptionKeepsWhatARefreshThatLeftTheValidatorsStored], with another subscription as the newer one. */
+    @Test
+    fun writePrefetchedSubscriptionKeepsWhatAnotherSubscriptionThatWithheldTheValidatorsStored(): Unit = runBlocking {
+        for (batch in listOf(null, SubscribeBatch())) {
+            val (driver, db) = inMemoryDb()
+            try {
+                val url = "https://ex.com/feed"
+                var answer = heldAndOtherXml("Old", "old text") to null as String?
+                val repo = newRepo(
+                    db, driver,
+                    fetcherWith { respond(answer.first, HttpStatusCode.OK, answer.second?.let { headersOf(HttpHeaders.ETag, it) } ?: headersOf()) },
+                )
+                repo.subscribeFeed(url)
+                val id = db.feedsQueries.getByUrl(url).executeAsOne().id
+                driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = 'named' WHERE guid = 'held'", 0)
+
+                val prefetched = repo.prefetchSubscription(url, batch)
+                // The batch's own write of the same feed in between: the other subscription is newer than that as well.
+                if (batch != null) repo.writePrefetchedSubscription(repo.prefetchSubscription(url, batch), batch = batch)
+                answer = heldAndOtherXml("New", "new text") to "etag-2"
+                assertIs<Result.Ok<*>>(repo.subscribeFeed(url))
+                assertNull(db.fetchStateOf(id)?.etag)
+                repo.writePrefetchedSubscription(prefetched, batch = batch)
+
+                assertEquals("new text", db.articlesQueries.getByFeedAndGuid(id, "other").executeAsOne().summary, "batch=${batch != null}")
+            } finally {
+                driver.close()
+            }
+        }
+    }
+
+    /** One entry of a batch still replaces what an earlier one stored of the same feed. */
+    @Test
+    fun aLaterEntryOfABatchReplacesWhatAnEarlierOneStored(): Unit = runBlocking {
+        val (driver, db) = inMemoryDb()
+        try {
+            val url = "https://ex.com/feed"
+            var text = "old text"
+            val repo = newRepo(db, driver, fetcherWith { respond(heldAndOtherXml("Title", text), HttpStatusCode.OK) })
+            repo.subscribeFeed(url)
+            val batch = SubscribeBatch()
+            val earlier = repo.prefetchSubscription(url, batch)
+            text = "new text"
+            val later = repo.prefetchSubscription(url, batch)
+            for (entry in listOf(earlier, later)) repo.writePrefetchedSubscription(entry, batch = batch)
+            val id = db.feedsQueries.getByUrl(url).executeAsOne().id
+            assertEquals("new text", db.articlesQueries.getByFeedAndGuid(id, "other").executeAsOne().summary)
+        } finally {
+            driver.close()
+        }
+    }
+
     /** As [aTitleHeldBackWhileTheTextIsAwaitedIsFetchedAgainOnceTheTextIsHere], when subscribing again is what met the new title. */
     @Test
     fun aTitleHeldBackBySubscribingAgainIsFetchedOnceTheTextIsHere(): Unit = runBlocking {
