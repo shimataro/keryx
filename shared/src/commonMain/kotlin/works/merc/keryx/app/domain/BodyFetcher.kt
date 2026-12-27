@@ -85,11 +85,11 @@ internal class BodyFetcher(
         /** By body: the places whose pieces, all there, did not make it up together. Which one is wrong is not known. */
         val mismatched = mutableMapOf<String, MutableSet<List<Place>>>()
 
-        /** Set once a file could not be had for a reason that would fail the next one too: no further one is tried. */
+        /** Set once so many files were [refused] that the next one would be as well: no further one is tried. */
         var blocked = false
             private set
 
-        /** How many files could not be downloaded, and are not known to be gone. */
+        /** How many files could not be had for now: not downloaded, though not known to be gone, or not saved or checked here. */
         var refused = 0
             private set
 
@@ -127,15 +127,14 @@ internal class BodyFetcher(
                 if (downloaded is Result.Err) {
                     if (downloaded.exception is CloudDownloadNotSavedException) {
                         Log.warn(TAG, "Sync: body file $name could not be saved; the next sync tries again: ${downloaded.exception.message}")
-                        return blockedBy(BodyProblem.LOCAL_FAULT)
+                        return refusedFor(BodyProblem.LOCAL_FAULT)
                     }
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
                     // all, but not that of several in one call.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
                     if (lookup !is Result.Ok || lookup.value != null) {
                         val failure = (lookup as? Result.Err)?.exception ?: downloaded.exception
-                        problem = if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE
-                        if (++refused >= KS_BODY_FETCH_MAX_REFUSED) blocked = true
+                        refusedFor(if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE)
                     }
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
@@ -147,16 +146,15 @@ internal class BodyFetcher(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // A local fault (a full disk, say), which the next file would meet as well.
+                    // A local fault (a disk with no room for this file, say).
                     Log.warn(TAG, "Sync: body file $name could not be unpacked; the next sync tries again", e)
-                    return blockedBy(BodyProblem.LOCAL_FAULT)
+                    return refusedFor(BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict == TransportValidation.Valid) return true
                 if (verdict is TransportValidation.Undetermined) {
-                    // Not shown to be the file's fault; if it is this one's alone, the next file can be had.
+                    // Not shown to be the file's fault.
                     Log.warn(TAG, "Sync: body file $name could not be checked; the next sync tries again: ${verdict.reason}")
-                    problem = BodyProblem.LOCAL_FAULT
-                    return false
+                    return refusedFor(BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict is TransportValidation.TooNew) {
                     problem = BodyProblem.NEWER_VERSION
@@ -171,9 +169,10 @@ internal class BodyFetcher(
             return false
         }
 
-        private fun blockedBy(why: BodyProblem): Boolean {
-            blocked = true
+        /** A failure that may be this file's alone — another can be smaller, say — but not that of several in one call. */
+        private fun refusedFor(why: BodyProblem): Boolean {
             problem = why
+            if (++refused >= KS_BODY_FETCH_MAX_REFUSED) blocked = true
             return false
         }
 

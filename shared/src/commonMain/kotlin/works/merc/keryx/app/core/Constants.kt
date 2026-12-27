@@ -557,7 +557,8 @@ const val SYNC_STATE_KS_RESET_SINCE = "ks_reset_since"
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /**
- * How many body files a sync may be refused before it takes the storage not to serve any and downloads no more of them.
+ * How many body files a sync may fail to download, save or check before it takes the next ones to fail as well and downloads
+ * no more of them.
  * Looking for places, it may be refused as many bases and segments, counted on their own: body files refused at every sync
  * must not keep the places of other bodies from being found.
  */

@@ -454,12 +454,12 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /** Makes every download of a body file [failing] accepts fail, though the file is there; returns the names requested. */
-    private fun FakeCloudStorage.failBodies(failing: (String) -> Boolean): MutableList<String> {
+    private fun FakeCloudStorage.failBodies(failure: CloudStorageException = CloudStorageException("HTTP 503"), failing: (String) -> Boolean): MutableList<String> {
         val requested = mutableListOf<String>()
         downloadHook = { name ->
             if (BodyFileName.parse(name) != null) {
                 requested += name
-                if (failing(name)) queueDownload(Result.Err(CloudStorageException("HTTP 503")))
+                if (failing(name)) queueDownload(Result.Err(failure))
             }
         }
         return requested
@@ -546,23 +546,28 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("newest" to "other", c.content("a1") to c.content("a2"))
     }
 
-    /** Several failures in a row stop a sync's fetch, but the same files must not do so in every sync. */
+    /**
+     * Several failures in a row stop a sync's fetch, but the same files must not do so in every sync: neither those the
+     * storage does not serve nor those this device cannot save, being too large for the room left, say.
+     */
     @Test
-    fun filesThatNeverCanBeDownloadedDoNotKeepTheOthersAwayForever() = runTest {
-        val cloud = newCloud()
-        val packs = cloud.plantOnePerArticle(8)
-        val broken = packs.take(4).map { it.fileName }
-        val requested = cloud.failBodies { it in broken }
-        val c = plainDevice("c", cloud)
-        c.syncOk()
-        assertTrue(requested.count { it in broken } <= 3, "a storage that serves no file is not asked for each")
-        // Each sync reaches a given file with a chance of at least 1 in 4.
-        repeat(200) {
-            if (c.wanting().size == 4) return@repeat
-            now += 60_000
+    fun filesThatNeverCanBeHadDoNotKeepTheOthersAwayForever() = runTest {
+        for (failure in listOf(CloudStorageException("HTTP 500"), CloudDownloadNotSavedException("No space left on device"))) {
+            val cloud = newCloud()
+            val packs = cloud.plantOnePerArticle(8)
+            val broken = packs.take(4).map { it.fileName }
+            val requested = cloud.failBodies(failure) { it in broken }
+            val c = plainDevice("c-${failure::class.simpleName}", cloud)
             c.syncOk()
+            assertTrue(requested.count { it in broken } <= 3, "not each is asked for: $failure")
+            // Each sync reaches a given file with a chance of at least 1 in 4.
+            repeat(200) {
+                if (c.wanting().size == 4) return@repeat
+                now += 60_000
+                c.syncOk()
+            }
+            assertEquals(listOf("a1", "a2", "a3", "a4"), c.wanting(), "$failure")
         }
-        assertEquals(listOf("a1", "a2", "a3", "a4"), c.wanting())
     }
 
     @Test
