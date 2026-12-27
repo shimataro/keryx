@@ -93,6 +93,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -1216,6 +1217,103 @@ class CloudSyncControllerTest {
         insertAwaiting("b")
         controller.askToLeave()
         assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "the last download got them all")
+    }
+
+    /** The user was asked about one connection, perhaps of another account: the question does not outlive it. */
+    @Test
+    fun theQuestionGoesAwayWhenTheConnectionChanges() = runTest {
+        val controller = connectedController()
+        controller.askToLeave()
+        assertNotNull(controller.leaveConfirmation.value)
+        createdSyncRepository.clearSyncFailureState()
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    /** Asked for, but reconnected before the number was known: the question must not appear for the new account. */
+    @Test
+    fun aQuestionStillBeingPreparedDoesNotAppearForTheNextConnection() = runTest {
+        val dispatcher = HoldingDispatcher()
+        val controller = connectedController(dispatcher = dispatcher)
+        try {
+            controller.askToLeave()
+            createdSyncRepository.clearSyncFailureState()
+        } finally {
+            dispatcher.release()
+        }
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    /** Agreed in the dialog still on screen, over a connection that has since been replaced: that one is not left. */
+    @Test
+    fun agreeingToLeaveAConnectionThatChangedAsksAgain() = runTest {
+        for (to in listOf(null, CloudStorageType.ONEDRIVE, CloudStorageType.NEXTCLOUD)) {
+            val controller = connectedController()
+            controller.askToLeave(to)
+            val asked = checkNotNull(controller.leaveConfirmation.value)
+            createdSyncRepository.clearSyncFailureState()
+            testScheduler.advanceUntilIdle()
+
+            assertFalse(controller.confirmLeaving(asked), "no server is asked for: $to")
+            testScheduler.advanceUntilIdle()
+            assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "$to")
+            assertNull(controller.connectingType.value, "$to")
+            val again = checkNotNull(controller.leaveConfirmation.value) { "asked again: $to" }
+            assertEquals(CloudStorageType.DROPBOX to to, again.from to again.to)
+            assertTrue(again != asked, "about the connection there is now: $to")
+        }
+    }
+
+    @Test
+    fun agreeingToLeaveDisconnects() = runTest {
+        val controller = connectedController()
+        controller.askToLeave()
+        assertFalse(controller.confirmLeaving(checkNotNull(controller.leaveConfirmation.value)))
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+        awaitConditionBlocking { controller.connectedType.value == null }
+    }
+
+    /** The server dialog follows the agreement: only the connection agreed to is replaced, and only by one agreement. */
+    @Test
+    fun aSwitchThatAsksForAServerKeepsToTheConnectionAgreedTo() = runTest {
+        val request = CloudConnectRequest("https://cloud.example.com")
+        val controller = connectedController()
+        controller.switchAsAgreed(CloudStorageType.NEXTCLOUD, request)
+        assertNull(controller.connectingType.value)
+        val asked = checkNotNull(controller.leaveConfirmation.value) { "never agreed to in this process" }
+
+        assertTrue(controller.confirmLeaving(asked), "the server is asked for")
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "not left before the server is known")
+        createdSyncRepository.clearSyncFailureState()
+        controller.switchAsAgreed(CloudStorageType.NEXTCLOUD, request)
+        testScheduler.advanceUntilIdle()
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+
+        assertTrue(controller.confirmLeaving(checkNotNull(controller.leaveConfirmation.value) { "asked again" }))
+        controller.switchAsAgreed(CloudStorageType.NEXTCLOUD, request)
+        testScheduler.advanceUntilIdle()
+        // No Nextcloud in this session: the connect fails, after the old provider is left.
+        awaitConditionBlocking { controller.connectFailedType.value == CloudStorageType.NEXTCLOUD }
+        assertNull(controller.connectedType.value)
+    }
+
+    /** A reconnect started while the question is open may end with another account connected. */
+    @Test
+    fun aReconnectClosesTheQuestionAtOnce() = runTest {
+        val flow = HeldConnectFlow(OAuthTokens("AT2"))
+        val controller = newController(tokenStorage = FakeTokenStorage().apply { save(OAuthTokens("AT")) }, connectFlow = flow)
+        controller.askToLeave()
+        val asked = checkNotNull(controller.leaveConfirmation.value)
+        controller.reconnect()
+        assertNull(controller.leaveConfirmation.value)
+        assertFalse(controller.confirmLeaving(asked))
+        assertNull(controller.leaveConfirmation.value, "nothing to ask about while a connection is being made")
+        flow.gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        awaitConditionBlocking { controller.connectingType.value == null }
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "the new connection stays")
     }
 
     /** Closed while the number is still being read, it must not appear afterwards. */

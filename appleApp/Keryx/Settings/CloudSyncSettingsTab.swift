@@ -99,10 +99,10 @@ struct CloudSyncSettingsTab: View {
                     Button(L("settings_cloud_missing_texts_download")) { cloudSync.controller.downloadMissingTexts() }
                         .disabled(!leaving.canDownload)
                 }
-                if let type = leaving.to {
-                    Button(L("settings_cloud_switch_confirm_action")) { switchTo(type) }
+                if leaving.to != nil {
+                    Button(L("settings_cloud_switch_confirm_action")) { leave(leaving) }
                 } else {
-                    Button(L(disconnectKey(leaving.from)), role: .destructive) { cloudSync.controller.disconnect() }
+                    Button(L(disconnectKey(leaving.from)), role: .destructive) { leave(leaving) }
                 }
             }
             Button(L("common_cancel"), role: .cancel) {}
@@ -142,14 +142,14 @@ struct CloudSyncSettingsTab: View {
     }
 
     /// The server is asked for only once the switch is confirmed; cancelling the sheet leaves the current
-    /// connection alone.
-    private func switchTo(_ type: CloudStorageType) {
-        if type.requiresServerUrl {
+    /// connection alone. Run after the alert's own dismissal, which closes the question: the controller asks
+    /// anew when the connection has changed since, and that question must stay open.
+    private func leave(_ leaving: LeaveConfirmation) {
+        Task { @MainActor in
+            guard cloudSync.controller.confirmLeaving(leaving: leaving), let type = leaving.to else { return }
             serverPrompt = NextcloudServerPrompt(initialUrl: "") { request in
-                cloudSync.controller.switchTo(newType: type, request: request)
+                cloudSync.controller.switchAsAgreed(to: type, request: request)
             }
-        } else {
-            cloudSync.controller.switchTo(newType: type, request: CloudConnectRequest.companion.NONE)
         }
     }
 

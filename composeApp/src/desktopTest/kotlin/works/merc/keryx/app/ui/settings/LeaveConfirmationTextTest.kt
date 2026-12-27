@@ -20,7 +20,7 @@ class LeaveConfirmationTextTest {
     private val download = "先にダウンロード"
 
     private fun leaving(to: CloudStorageType? = null, missing: Long = 0, canDownload: Boolean = true, someLeft: Boolean = false) =
-        LeaveConfirmation(CloudStorageType.DROPBOX, to, missing, canDownload, someLeft)
+        LeaveConfirmation(CloudStorageType.DROPBOX, to, missing, canDownload, someLeft, connection = 0)
 
     @Test
     fun withEveryTextHereOnlyTheEffectIsTold() = runDesktopComposeUiTest {

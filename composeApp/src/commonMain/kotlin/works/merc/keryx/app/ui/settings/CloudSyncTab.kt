@@ -322,7 +322,7 @@ private fun CloudSyncDialogs(
                 when (request.kind) {
                     ServerDialogKind.CONNECT -> vm.connect(request.type, connectRequest)
                     ServerDialogKind.RECONNECT -> vm.reconnect(connectRequest)
-                    ServerDialogKind.SWITCH -> vm.switchTo(request.type, connectRequest)
+                    ServerDialogKind.SWITCH -> vm.switchAsAgreed(request.type, connectRequest)
                 }
             },
         )
@@ -341,14 +341,10 @@ private fun CloudSyncDialogs(
             ),
             dismissText = stringResource(Res.string.common_cancel),
             onConfirm = {
-                vm.closeLeaveConfirmation()
-                when {
-                    to == null -> vm.disconnect()
-                    // The server is asked for only once the switch is confirmed; cancelling that dialog
-                    // leaves the current connection alone.
-                    to.requiresServerUrl -> setAskingServer(ServerDialogRequest(to, ServerDialogKind.SWITCH, ""))
-                    else -> vm.switchTo(to)
-                }
+                // The server is asked for only once the switch is confirmed; cancelling that dialog
+                // leaves the current connection alone.
+                val asksServer = vm.confirmLeaving(leaving)
+                if (asksServer && to != null) setAskingServer(ServerDialogRequest(to, ServerDialogKind.SWITCH, ""))
             },
             onDismissRequest = { vm.closeLeaveConfirmation() },
         )
