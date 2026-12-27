@@ -97,6 +97,13 @@ internal class BodyFetcher(
 
         /** Why a file could not be had, as far as that says more than that it is not there; the latest one. */
         var problem: BodyProblem? = null
+            private set(value) {
+                field = value
+                if (value != BodyProblem.NEWER_VERSION) passing = value
+            }
+
+        /** The latest [problem] that may be gone at the next try, which no file only a newer build reads hides. */
+        var passing: BodyProblem? = null
             private set
         private var next = 0
 
@@ -259,10 +266,10 @@ internal class BodyFetcher(
         val files = Files(cloud, listed)
         try {
             val stored = Pass(files, places(), mutableSetOf()).run(leaving, mayTransfer)
-            val failure = when (files.problem) {
+            val failure = when (files.passing) {
+                null -> null
                 BodyProblem.SIGN_IN_NEEDED -> CloudAuthException("A body file about to go could not be read")
-                BodyProblem.UNREACHABLE, BodyProblem.LOCAL_FAULT -> CloudStorageException("A body file about to go could not be read")
-                else -> null
+                else -> CloudStorageException("A body file about to go could not be read")
             }
             // A file refused does not matter once another one had the body.
             return FetchedLeaving(stored, failure.takeIf { lacking(staying).isNotEmpty() })

@@ -47,6 +47,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -927,6 +928,23 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         }.filterValues { plan -> plan.any { it.startsWith("SCAN articles") && "idx_articles_body_wanted" !in it || "idx_articles_published" in it } }
         assertEquals(emptyMap(), scans)
         assertTrue(reads.statements.any { "ORDER BY published_at" in it })
+    }
+
+    /** Whichever file is tried last: one that only a newer build reads must not hide that another may be had later. */
+    @Test
+    fun aTextThatMayBeHadLaterKeepsADeviceWhereItIsWhateverElseCannotBeHad() = runTest {
+        for (unreachableFirst in listOf(true, false)) {
+            val cloud = newCloud()
+            val c = plainDevice("c$unreachableFirst", cloud)
+            c.syncOk()
+            val (unreachable, newer) = listOf(storedBody("one"), storedBody("two")).sortedBy { it.hash }.let { if (unreachableFirst) it else it.reversed() }
+            val refused = cloud.plantBodies(1, unreachable to null)
+            c.wantBodies(listOf(unreachable), refused)
+            c.wantBodies(listOf(newer), cloud.plantBodies(2, newer to null, version = TransportSchema.VERSION + 1))
+            cloud.downloadHook = { if (it == refused.fileName) cloud.queueDownload(Result.Err(CloudStorageException("offline"))) }
+            val left = BodyFetcher(c.driver, c.tempDir.absolutePath, clock = { now }).fetchLeaving(cloud, emptyMap(), emptySet()) { true }
+            assertIs<CloudStorageException>(left.failure, "unreachable first: $unreachableFirst")
+        }
     }
 
     @Test
