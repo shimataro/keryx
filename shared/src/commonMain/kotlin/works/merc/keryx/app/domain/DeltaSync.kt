@@ -24,6 +24,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
@@ -82,6 +83,7 @@ import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.onOk
+import works.merc.keryx.app.core.errorKind
 import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.core.valueOrNull
@@ -648,7 +650,7 @@ internal class DeltaSync(
         replacingEndsSync = true
         val second = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
         val failure = second.errorOrNull ?: return second
-        if (result.valueOrNull !is SyncOutcome.CompletedNeedingUpdate || failure::class != CloudStorageException::class) return second
+        if (result.valueOrNull !is SyncOutcome.CompletedNeedingUpdate || failure.errorKind != ErrorKind.CLOUD_STORAGE) return second
         Log.warn(TAG, "Sync: syncing again failed; still asking for an update: ${failure.message}")
         return result
     }

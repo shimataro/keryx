@@ -7,7 +7,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
 import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -1373,7 +1376,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      */
     @Test
     fun aSyncForAllTextsStillAsksForTheUpdateItsRepairFoundWhenItsSecondPartFails() = runTest {
-        for (failure in listOf(CloudStorageException("HTTP 503"), CloudAuthException("HTTP 401"))) {
+        val retryOnly = listOf(
+            CloudStorageException("HTTP 503"),
+            CloudDownloadNotSavedException("No space left on device"),
+            CloudDownloadTooLargeException("too large"),
+        )
+        val withNextStep = listOf(CloudAuthException("HTTP 401"), CloudStorageFullException("full"))
+        for (failure in retryOnly + withNextStep) {
             val cloud = FakeCloudStorage()
             val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
             var failed = 0
@@ -1386,7 +1395,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             val result = setup.c.repo.sync(hiddenBodiesToo = true)
             assertEquals(1, failed, "the second part failed: $failure")
             assertIs<Result.Err>(result, "$result")
-            if (failure is CloudAuthException) assertIs<CloudAuthException>(result.exception) else assertIs<SchemaVersionException>(result.exception)
+            assertEquals(if (failure in withNextStep) failure::class else SchemaVersionException::class, result.exception::class)
         }
     }
 
