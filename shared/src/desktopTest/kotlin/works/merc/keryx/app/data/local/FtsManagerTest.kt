@@ -1,7 +1,9 @@
 package works.merc.keryx.app.data.local
 
 import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlCursor
 import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlPreparedStatement
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.HtmlText
 import works.merc.keryx.app.data.local.db.KeryxDatabase
@@ -952,6 +954,39 @@ class FtsManagerTest {
             runBlocking { manager.indexMissing() }
             assertEquals(listOf(1L, 2L), indexed)
             assertEquals(2, FtsSearch(driver).search("grown", ArticleFilter.All).size)
+            driver.assertIndexMatchesArticles()
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** Measuring reads each text whole, under the write lock, so a batch must not measure all the rows left for later ones. */
+    @Test
+    fun onlyTheRowsAroundTheEndOfABatchAreMeasuredForIt() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            val rows = 60
+            for (i in 1..rows) db.insertArticle("a$i", "f1", "Title $i", "some text $i ".repeat(20))
+            var measured = 0
+            val counting = object : SqlDriver by driver {
+                override fun <R> executeQuery(
+                    identifier: Int?,
+                    sql: String,
+                    mapper: (SqlCursor) -> QueryResult<R>,
+                    parameters: Int,
+                    binders: (SqlPreparedStatement.() -> Unit)?,
+                ): QueryResult<R> {
+                    if ("LENGTH(CAST(title AS BLOB))" in sql) measured += sql.substringAfter(" IN (").substringBefore(")").split(",").size
+                    return driver.executeQuery(identifier, sql, mapper, parameters, binders)
+                }
+            }
+            var batches = 1
+            val manager = batchManager(counting) { batches++ }
+            manager.createTable()
+            runBlocking { manager.indexMissing() }
+            assertEquals(rows, batches)
+            assertTrue(measured in rows..3 * rows, "$measured rows measured to index $rows")
             driver.assertIndexMatchesArticles()
         } finally {
             driver.close()

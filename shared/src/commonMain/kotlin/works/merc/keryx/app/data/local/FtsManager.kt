@@ -127,8 +127,8 @@ class FtsManager internal constructor(
      * Once it has a body its marker is dropped and it is indexed like any new row. One that never
      * gets a body (the feed item has none) is indexed by the next [rebuildIndex].
      *
-     * The rows are indexed in transactions of at most [INDEX_BATCH_ROWS] rows and [INDEX_BATCH_MAX_BYTES] of text, with a
-     * pause between two ([INDEX_BATCH_PAUSE_MS]): after a first sync there can be tens of thousands, and one transaction
+     * The rows are indexed in transactions of at most [INDEX_BATCH_ROWS] rows and [INDEX_BATCH_MAX_BYTES] of text (one row of
+     * more goes alone), with a pause between two ([INDEX_BATCH_PAUSE_MS]): after a first sync there can be tens of thousands, and one transaction
      * would lock out every other writer, and searches, for longer than they wait (`busy_timeout`). An interruption leaves
      * whole batches indexed, and the next call goes on with the rest.
      *
@@ -168,17 +168,28 @@ class FtsManager internal constructor(
         """.trimIndent(),
     ) { it.getLong(0)!! }
 
-    /** The first of [rowids] with at most [indexBatchMaxBytes] of text together, or the first alone when it is larger. */
+    /**
+     * The first of [rowids] with at most [indexBatchMaxBytes] of text together, or the first alone when it is larger.
+     *
+     * Measuring a row reads its whole text, so they are measured a few at a time, twice as many each time, and no further than
+     * the group the limit is reached in: about twice the rows that fit at most, however many are left. (Stopping within one
+     * query would not do: Android's driver runs a query to its end before the first row is read.)
+     */
     private fun fitting(rowids: List<Long>): List<Long> {
-        val sizes = rows("SELECT rowid, LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(search_text AS BLOB)) FROM articles WHERE rowid IN (${rowids.joinToString(",")});") {
-            it.getLong(0)!! to it.getLong(1)!!
-        }.toMap()
         var bytes = 0L
-        val end = rowids.indexOfFirst { rowid ->
-            bytes += sizes[rowid] ?: 0L
-            bytes > indexBatchMaxBytes
+        var end = 0
+        while (end < rowids.size) {
+            val group = rowids.subList(end, minOf(rowids.size, 2 * end + 1))
+            val sizes = rows("SELECT rowid, LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(search_text AS BLOB)) FROM articles WHERE rowid IN (${group.joinToString(",")});") {
+                it.getLong(0)!! to it.getLong(1)!!
+            }.toMap()
+            for (rowid in group) {
+                bytes += sizes[rowid] ?: 0L
+                if (bytes > indexBatchMaxBytes) return rowids.take(maxOf(1, end))
+                end++
+            }
         }
-        return if (end < 0) rowids else rowids.take(maxOf(1, end))
+        return rowids
     }
 
     /**
