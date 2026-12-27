@@ -97,14 +97,10 @@ internal class BodyFetcher(
 
         /** Why a file could not be had, as far as that says more than that it is not there; the latest one. */
         var problem: BodyProblem? = null
-            private set(value) {
-                field = value
-                if (value != BodyProblem.NEWER_VERSION) passing = value
-            }
-
-        /** The latest [problem] that may be gone at the next try, which no file only a newer build reads hides. */
-        var passing: BodyProblem? = null
             private set
+
+        /** By file: why it could not be had, where that may be gone at the next try. */
+        val passing = mutableMapOf<BodyFileName, BodyProblem>()
         private var next = 0
 
         /** The unpacked file, downloading it first; `null` when it cannot be had. */
@@ -136,14 +132,14 @@ internal class BodyFetcher(
                 if (downloaded is Result.Err) {
                     if (downloaded.exception is CloudDownloadNotSavedException) {
                         Log.warn(TAG, "Sync: body file $name could not be saved; the next sync tries again: ${downloaded.exception.message}")
-                        return refusedFor(BodyProblem.LOCAL_FAULT)
+                        return refusedFor(name, BodyProblem.LOCAL_FAULT)
                     }
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
                     // all, but not that of several in one call.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
                     if (lookup !is Result.Ok || lookup.value != null) {
                         val failure = (lookup as? Result.Err)?.exception ?: downloaded.exception
-                        refusedFor(if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE)
+                        refusedFor(name, if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE)
                     }
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
@@ -157,13 +153,13 @@ internal class BodyFetcher(
                 } catch (e: Exception) {
                     // A local fault (a disk with no room for this file, say).
                     Log.warn(TAG, "Sync: body file $name could not be unpacked; the next sync tries again", e)
-                    return refusedFor(BodyProblem.LOCAL_FAULT)
+                    return refusedFor(name, BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict == TransportValidation.Valid) return true
                 if (verdict is TransportValidation.Undetermined) {
                     // Not shown to be the file's fault.
                     Log.warn(TAG, "Sync: body file $name could not be checked; the next sync tries again: ${verdict.reason}")
-                    return refusedFor(BodyProblem.LOCAL_FAULT)
+                    return refusedFor(name, BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict is TransportValidation.TooNew) {
                     problem = BodyProblem.NEWER_VERSION
@@ -179,8 +175,9 @@ internal class BodyFetcher(
         }
 
         /** A failure that may be this file's alone — another can be smaller, say — but not that of several in one call. */
-        private fun refusedFor(why: BodyProblem): Boolean {
+        private fun refusedFor(name: BodyFileName, why: BodyProblem): Boolean {
             problem = why
+            passing[name] = why
             if (++refused >= KS_BODY_FETCH_MAX_REFUSED) blocked = true
             return false
         }
@@ -265,14 +262,21 @@ internal class BodyFetcher(
         if (leaving.isEmpty()) return FetchedLeaving(stored = false, failure = null)
         val files = Files(cloud, listed)
         try {
-            val stored = Pass(files, places(), mutableSetOf()).run(leaving, mayTransfer)
-            val failure = when (files.passing) {
+            val places = places()
+            val stored = Pass(files, places, mutableSetOf()).run(leaving, mayTransfer)
+            val left = lacking(staying)
+            // A file refused does not matter once another one had its bodies. After too many, the rest was not tried.
+            val problem = when {
+                left.isEmpty() -> null
+                files.blocked -> files.passing.values.last()
+                else -> left.firstNotNullOfOrNull { hash -> places[hash].orEmpty().firstNotNullOfOrNull { files.passing[it.pack] } }
+            }
+            val failure = when (problem) {
                 null -> null
                 BodyProblem.SIGN_IN_NEEDED -> CloudAuthException("A body file about to go could not be read")
                 else -> CloudStorageException("A body file about to go could not be read")
             }
-            // A file refused does not matter once another one had the body.
-            return FetchedLeaving(stored, failure.takeIf { lacking(staying).isNotEmpty() })
+            return FetchedLeaving(stored, failure)
         } finally {
             files.discard(files.unpacked.keys.toList())
         }

@@ -947,6 +947,25 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** A file refused does not matter once another one had its body, whatever else is gone for good. */
+    @Test
+    fun aRefusalMadeGoodByAnotherFileKeepsNoDeviceWhereItIs() = runTest {
+        val cloud = newCloud()
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        val had = storedBody("had")
+        val (refused, other) = listOf(cloud.plantBodies(1, had to null), cloud.plantBodies(2, had to null, storedBody("more") to null)).sortedBy { it.fileName }
+        c.wantBodies(listOf(had), refused)
+        c.driver.execute(null, "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('${had.hash}', 0, 1, '${other.fileName}')", 0)
+        c.wantBodies(listOf(storedBody("gone")), BodyFileName(1, 300, "0".repeat(TRANSPORT_HASH_HEX_DIGITS)))
+        var refusals = 0
+        cloud.downloadHook = { if (it == refused.fileName) { refusals++; cloud.queueDownload(Result.Err(CloudStorageException("offline"))) } }
+        val left = BodyFetcher(c.driver, c.tempDir.absolutePath, clock = { now }).fetchLeaving(cloud, emptyMap(), emptySet()) { true }
+        assertEquals(1, refusals)
+        assertTrue(left.stored)
+        assertNull(left.failure)
+    }
+
     @Test
     fun aBodyReplacedWhileItsFileIsReadIsLeftAlone() = runTest {
         val cloud = newCloud()
