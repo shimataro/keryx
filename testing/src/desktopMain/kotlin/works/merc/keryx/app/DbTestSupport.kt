@@ -407,5 +407,9 @@ private fun SqlDriver.rekeyForTest(
     notifyListeners(table, "feed_tags", "feeds", "articles")
 }
 
-/** A folder of its own for whatever would otherwise use the app's real one, removed when the tests end. */
-fun emptyTempDir(): String = createTempDirectory("keryx-test").toFile().apply { deleteOnExit() }.path
+/** A folder of its own for whatever would otherwise use the app's real one, removed with all it holds when the tests end. */
+fun emptyTempDir(): String {
+    val dir = createTempDirectory("keryx-test").toFile()
+    Runtime.getRuntime().addShutdownHook(Thread { dir.deleteRecursively() })
+    return dir.path
+}
