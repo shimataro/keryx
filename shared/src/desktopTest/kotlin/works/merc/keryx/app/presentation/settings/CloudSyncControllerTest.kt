@@ -1201,10 +1201,14 @@ class CloudSyncControllerTest {
     fun aQuestionClosedBeforeItAppearedStaysClosed() = runTest {
         val dispatcher = HoldingDispatcher()
         val controller = connectedController(dispatcher = dispatcher)
-        controller.askToLeave()
-        assertNull(controller.leaveConfirmation.value, "the number is not known yet")
-        controller.closeLeaveConfirmation()
-        dispatcher.release()
+        try {
+            controller.askToLeave()
+            assertNull(controller.leaveConfirmation.value, "the number is not known yet")
+            controller.closeLeaveConfirmation()
+        } finally {
+            // Released even when an assertion above fails: tearDown()'s cancelAndJoin would wait on a held block forever.
+            dispatcher.release()
+        }
         testScheduler.advanceUntilIdle()
         assertNull(controller.leaveConfirmation.value)
     }
