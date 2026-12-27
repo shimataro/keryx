@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -377,6 +378,12 @@ class SyncRepository(
 
     /** How many articles, deleted ones included, name a text that is not on this device but only in the cloud storage. */
     fun countMissingTexts(): Long = db.articlesQueries.countAwaitingText().executeAsOne()
+
+    /**
+     * Emits at once, and again whenever [countMissingTexts] may tell another number: after any change of the articles, and
+     * when fetched texts are stored ([storedBodies]), of which the articles' own queries hear only later.
+     */
+    fun missingTextsChanges(): Flow<Unit> = combine(db.articlesQueries.countAwaitingText().asFlow(), storedBodies) { _, _ -> }
 
     /**
      * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device

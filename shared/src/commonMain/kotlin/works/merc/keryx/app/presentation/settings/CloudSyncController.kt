@@ -552,9 +552,7 @@ class CloudSyncController(
         val from = (if (to == null) actionTarget() else connectionReplacedBy(to)) ?: return
         closeLeaveConfirmation()
         leaveConfirmationJob = viewModelScope.launch {
-            // What can change the number: a sync's steps, texts stored for an opened article, and a refresh, over once the activity changes.
-            val missing = combine(syncRepository.syncPhase, syncRepository.storedBodies, activityCenter.activity) { _, _, _ -> }
-                .conflate().map { countMissingTexts() }
+            val missing = syncRepository.missingTextsChanges().conflate().map { countMissingTexts() }
             combine(missing, canSyncNow, downloadLeftSome) { count, canDownload, leftSome ->
                 LeaveConfirmation(from, to, count, canDownload, leftSome)
             }.collect { _leaveConfirmation.value = it }

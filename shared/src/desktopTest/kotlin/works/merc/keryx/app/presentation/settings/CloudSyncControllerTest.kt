@@ -1086,6 +1086,12 @@ class CloudSyncControllerTest {
         )
     }
 
+    /** Every article has its text, stored as a refresh stores it: the queries of the articles are told. */
+    private fun holdAllTexts() {
+        driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+        driver.notifyListeners("articles")
+    }
+
     private fun connectedController(
         activityCenter: ActivityCenter = ActivityCenter(),
         dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
@@ -1140,6 +1146,7 @@ class CloudSyncControllerTest {
         driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
         insertAwaiting("b")
         insertAwaiting("c")
+        driver.notifyListeners("articles")
         running.complete(Unit)
         sync.join()
         testScheduler.advanceUntilIdle()
@@ -1159,13 +1166,28 @@ class CloudSyncControllerTest {
         val refresh = launch {
             activity.trackFeedRefresh {
                 running.await()
-                driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+                holdAllTexts()
             }
         }
         testScheduler.runCurrent()
         assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
         running.complete(Unit)
         refresh.join()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0L to null, controller.leaveConfirmation.value?.run { missingTexts to advice })
+    }
+
+    /**
+     * The number follows the articles themselves, not the refresh or sync that changes them, whose start and end could both
+     * pass before they are looked at.
+     */
+    @Test
+    fun theNumberFollowsAChangeOfTheArticlesThatNoActivityTellsOf() = runTest {
+        val controller = connectedController()
+        insertAwaiting("a")
+        controller.askToLeave()
+        assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
+        holdAllTexts()
         testScheduler.advanceUntilIdle()
         assertEquals(0L to null, controller.leaveConfirmation.value?.run { missingTexts to advice })
     }
