@@ -96,6 +96,8 @@ class HomeViewModelFixture(
     // The CloudSyncController [newHomeViewModel] built as the ViewModel's ManualSync, when it built
     // one (null when the caller supplied its own ManualSync).
     private val ownedManualSync: CloudSyncController? = null,
+    // The directories [newHomeViewModel] made for the sync repository; the settings beside them are the caller's to keep.
+    private val syncDirs: List<File> = emptyList(),
 ) {
     /**
      * Cancels every scope this fixture owns and *joins* it before [driver] is closed.
@@ -118,7 +120,7 @@ class HomeViewModelFixture(
 
     /**
      * Everything [close] does except closing [driver]: cancels and joins every scope this fixture
-     * owns and closes its HTTP clients. For several fixtures over one shared driver — stop every one
+     * owns, closes its HTTP clients and deletes its sync directories. For several fixtures over one shared driver — stop every one
      * of them first, then close the driver once, so no fixture's queued DB continuation can resume
      * against a driver another fixture's teardown already closed.
      */
@@ -127,6 +129,7 @@ class HomeViewModelFixture(
         ownedManualSync?.viewModelScope?.coroutineContext?.job?.cancelAndJoin()
         syncScope.coroutineContext.job.cancelAndJoin()
         httpClients.forEach { it.close() }
+        syncDirs.forEach { it.deleteRecursively() }
     }
 }
 
@@ -224,6 +227,9 @@ fun newHomeViewModel(
         )
         cleanupOnFailure += { syncScope.cancel() }
         injectFailureAfterActivityCenter()
+        // Directories of its own: by default these are the app's real ones, and a disconnect deletes saved sends.
+        val syncDirs = listOf("sync-temp", "sync-data").map { File(dir, it).apply { mkdirs() } }
+        cleanupOnFailure += { syncDirs.forEach { it.deleteRecursively() } }
         val syncRepository = SyncRepository(
             driver = driver,
             db = db,
@@ -234,9 +240,8 @@ fun newHomeViewModel(
             activityCenter = activityCenter,
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
-            // Directories of its own: by default these are the app's real ones, and a disconnect deletes saved sends.
-            tempDir = File(dir, "sync-temp").apply { mkdirs() }.path,
-            dataDir = File(dir, "sync-data").apply { mkdirs() }.path,
+            tempDir = syncDirs[0].path,
+            dataDir = syncDirs[1].path,
         )
         val authClient = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
             .also { client -> cleanupOnFailure += { client.close() } }
@@ -273,7 +278,7 @@ fun newHomeViewModel(
             ),
         )
         return HomeViewModelFixture(
-            vm, driver, syncScope, listOf(fetcherClient, faviconClient, authClient), ownedManualSync,
+            vm, driver, syncScope, listOf(fetcherClient, faviconClient, authClient), ownedManualSync, syncDirs,
         )
     } catch (e: Throwable) {
         cleanupOnFailure.asReversed().forEach { it() }

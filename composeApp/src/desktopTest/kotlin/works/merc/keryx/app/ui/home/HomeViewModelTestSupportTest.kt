@@ -3,15 +3,19 @@ package works.merc.keryx.app.ui.home
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.lifecycle.viewModelScope
+import java.io.File
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import works.merc.keryx.app.domain.SyncRepository
 import works.merc.keryx.app.inMemoryDb
-import kotlin.test.Test
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import works.merc.keryx.app.presentation.home.newHomeViewModel
 
 /**
@@ -55,6 +59,22 @@ class HomeViewModelTestSupportTest {
             // newHomeViewModel never returns a HomeViewModelFixture here, so nothing else closes
             // the caller-owned driver (matching HomeViewModelFixture.close()'s ownership model).
             driver.close()
+        }
+    }
+
+    @Test
+    fun aStoppedFixtureLeavesNoSyncDirectoriesBehind() {
+        val (driver, db) = inMemoryDb()
+        val dir = createTempDirectory("home-vm-support-test").toFile()
+        try {
+            val fixture = newHomeViewModel(driver, db, settingsDir = dir.path)
+            val made = listOf("sync-temp", "sync-data").map { File(dir, it) }
+            assertTrue(made.all { it.isDirectory })
+            runBlocking { fixture.stop() }
+            assertTrue(made.none { it.exists() })
+        } finally {
+            driver.close()
+            dir.deleteRecursively()
         }
     }
 }
