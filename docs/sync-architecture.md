@@ -1043,7 +1043,7 @@ copy of those rows or texts.
   listed copy of it being, at least `KS_DELTA_GRACE_MS` old by the server's clock (`domain/UnreferencedFiles`).
 - **A body file** goes once nothing can name it: the same as for a segment but with `KS_BODY_FILE_GRACE_MS` (30 days) — twice as
   long as anything new may name it —, no listed delta names it, no file of another generation is listed and this device receives from none
-  (a reset's previous data stays recoverable), and the pointer is still the one this sync read. Before a device leaves
+  (so a reset's previous data stays recoverable for as long as a listing shows it; one that misses it can start the count, and so the deletion, early), and the pointer is still the one this sync read. Before a device leaves
   its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay.
 
 At most `KS_STALE_DELETE_MAX_PER_SYNC` of each kind go in one sync. The bodies of current versions are never deleted, so the data grows with the library;
