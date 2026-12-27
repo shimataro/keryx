@@ -21,7 +21,9 @@ import kotlinx.coroutines.yield
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
@@ -30,6 +32,7 @@ import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNUSABLE_BODY_FILES
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.UNUSABLE_BODY_FILE_RETRY_MS
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -242,6 +245,34 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.put(pack.fileName, sound)
         c.syncLater()
         assertEquals("text", c.content("a1"), "another copy is another chance")
+    }
+
+    /**
+     * A listing need not tell that a file is larger than any download may be; every try is then cut off at the same place, so
+     * waiting for it would keep a reset, which is to leave such data behind, from ever ending. A file that cannot be reached
+     * is waited for.
+     */
+    @Test
+    fun aBodyFileTooLargeToDownloadIsLeftAloneAndHoldsNoResetUp() = runTest {
+        val cloud = newCloud()
+        val (c, pack, downloads) = withUnusableFile(cloud)
+        val counted = cloud.downloadHook
+        var failure: CloudStorageException = CloudDownloadTooLargeException("too large")
+        cloud.downloadHook = {
+            counted?.invoke(it)
+            if (it == pack.fileName) cloud.queueDownload(Result.Err(failure))
+        }
+        c.syncOk()
+        assertEquals(1, downloads())
+        c.syncLater()
+        assertEquals(1, downloads(), "the listed copy stays too large")
+        // No base names the file, and it is no longer new, so it may go any time: a reset is to have its text first.
+        now += KS_BODY_FILE_GRACE_MS
+        failure = CloudStorageException("offline")
+        assertIs<CloudStorageException>(c.repo.resetCloudData().errorOrNull)
+        failure = CloudDownloadTooLargeException("too large")
+        assertNull(c.repo.resetCloudData().errorOrNull)
+        assertEquals(listOf("a1"), c.wanting())
     }
 
     @Test

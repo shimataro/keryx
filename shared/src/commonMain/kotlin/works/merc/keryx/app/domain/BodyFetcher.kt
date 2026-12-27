@@ -15,6 +15,7 @@ import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
@@ -133,6 +134,12 @@ internal class BodyFetcher(
                     if (downloaded.exception is CloudDownloadNotSavedException) {
                         Log.warn(TAG, "Sync: body file $name could not be saved; the next sync tries again: ${downloaded.exception.message}")
                         return refusedFor(name, BodyProblem.LOCAL_FAULT)
+                    }
+                    if (downloaded.exception is CloudDownloadTooLargeException) {
+                        // Larger than the listing told, if it told: every try is cut off at the same place.
+                        Log.warn(TAG, "Sync: body file $name is larger than any has: ${downloaded.exception.message}")
+                        if (entry != null && !another) onUnusable(name, entry)
+                        return false
                     }
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
                     // all, but not that of several in one call.
