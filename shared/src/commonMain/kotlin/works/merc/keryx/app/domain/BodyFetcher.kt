@@ -114,6 +114,8 @@ internal class BodyFetcher(
         }
 
         private suspend fun download(name: BodyFileName, path: String): Boolean {
+            // Whether another copy of the name was reached than the listed one, about which its contents say nothing.
+            var another = false
             // A file failing its check is downloaded once more, as every sync file is.
             repeat(2) {
                 val entry = listed[name]
@@ -121,7 +123,7 @@ internal class BodyFetcher(
                     Log.warn(TAG, "Sync: body file $name is of ${entry.size} bytes, more than any has; it is not downloaded")
                     return false
                 }
-                val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz") else cloud.download(cloudPathOf(name.fileName), "$path.gz")
+                val downloaded = if (entry != null) cloud.downloadListed(entry, "$path.gz", onFound = { another = true }) else cloud.download(cloudPathOf(name.fileName), "$path.gz")
                 if (downloaded is Result.Err) {
                     if (downloaded.exception is CloudDownloadNotSavedException) {
                         Log.warn(TAG, "Sync: body file $name could not be saved; the next sync tries again: ${downloaded.exception.message}")
@@ -159,13 +161,13 @@ internal class BodyFetcher(
                 if (verdict is TransportValidation.TooNew) {
                     problem = BodyProblem.NEWER_VERSION
                     Log.warn(TAG, "Sync: body file $name is of version ${verdict.version}, which only a newer build reads")
-                    entry?.let { onUnusable(name, it) }
+                    if (entry != null && !another) onUnusable(name, entry)
                     return false
                 }
                 val problem = verdict.toString()
                 Log.warn(TAG, "Sync: body file $name failed its check: $problem")
             }
-            listed[name]?.let { onUnusable(name, it) }
+            listed[name]?.takeIf { !another }?.let { onUnusable(name, it) }
             return false
         }
 
@@ -197,7 +199,7 @@ internal class BodyFetcher(
         val unusable = unusableFiles(listed).toMutableMap()
         val files = Files(cloud, listed, skipped = unusable.keys.toSet()) { name, entry ->
             unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, TransportSchema.VERSION, clock.nowMillis())
-            syncState.upsert(SYNC_STATE_KS_UNUSABLE_BODY_FILES, UnusableBodyFiles.encode(unusable))
+            saveUnusableFiles(unusable)
         }
         // The bodies settled in this call: found as their hash names them, and stored where still wanted.
         val settled = mutableSetOf<String>()
@@ -216,15 +218,26 @@ internal class BodyFetcher(
         }
     }
 
-    /** The recorded [UnusableBodyFiles] that still apply to what is [listed]; the others are dropped from the record. */
+    /**
+     * The recorded [UnusableBodyFiles] that still apply to what is [listed]; the others are dropped from the record. Best effort,
+     * as [saveUnusableFiles]: a record that cannot be read is taken as empty.
+     */
     private fun unusableFiles(listed: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, UnusableBodyFiles.Copy> {
-        val stored = syncState.get(SYNC_STATE_KS_UNUSABLE_BODY_FILES).executeAsOneOrNull() ?: return emptyMap()
+        val stored = runCatchingUnlessCancelled { syncState.get(SYNC_STATE_KS_UNUSABLE_BODY_FILES).executeAsOneOrNull() }
+            .onFailure { Log.warn(TAG, "The record of unusable body files could not be read; they are downloaded once more", it) }
+            .getOrNull() ?: return emptyMap()
         val now = clock.nowMillis()
         val kept = UnusableBodyFiles.decode(stored).filter { (name, copy) -> copy.stillApplies(listed[name], now) }
-        val encoded = UnusableBodyFiles.encode(kept)
-        if (kept.isEmpty()) syncState.delete(SYNC_STATE_KS_UNUSABLE_BODY_FILES)
-        else if (encoded != stored) syncState.upsert(SYNC_STATE_KS_UNUSABLE_BODY_FILES, encoded)
+        if (kept.isEmpty() || UnusableBodyFiles.encode(kept) != stored) saveUnusableFiles(kept)
         return kept
+    }
+
+    /** Records [files] as the unusable ones. It only spares downloads, so a failure is logged and costs no more than them. */
+    private fun saveUnusableFiles(files: Map<BodyFileName, UnusableBodyFiles.Copy>) {
+        runCatchingUnlessCancelled {
+            if (files.isEmpty()) syncState.delete(SYNC_STATE_KS_UNUSABLE_BODY_FILES)
+            else syncState.upsert(SYNC_STATE_KS_UNUSABLE_BODY_FILES, UnusableBodyFiles.encode(files))
+        }.onFailure { Log.warn(TAG, "The unusable body files could not be recorded; the next sync downloads them once more", it) }
     }
 
     /**

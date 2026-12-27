@@ -122,7 +122,9 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   its number or removed by the next sync's sweep of saved files.
 - Fetching article bodies after a send (`BodyFetcher.fetchWanted`) — not a DB access, but the same choice: a body file that cannot be
   downloaded or used is logged, and its articles go on wanting their bodies, which the next sync fetches. Failing the sync for it would report a sync whose rows
-  all arrived as failed. Storing a body is an ordinary DB access and does fail the sync.
+  all arrived as failed. Storing a body is an ordinary DB access and does fail the sync. Its record of the
+  unusable ones (`ks_unusable_body_files`) is not: it only spares downloads, so one that cannot be read or written costs a file downloaded once more by the next sync,
+  while propagating it would keep the other bodies from being fetched and fail the sync.
 - Reading the row of a selected article whose text is awaited (`HomeViewModel.obtainMissingBody`), after a change to it. A failure shows
   `BodyProblem.LOCAL_FAULT` and the row is read again, waiting 1 s at first and doubling up to 30 s, for as long as the article stays selected;
   propagating it would end the app, and giving up would leave a text a later sync brings unseen.

@@ -899,7 +899,7 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   taken at random, so that the same files refused at every sync never keep the others from being reached for good.
 - **An unusable body file.** One that failed its check, or is of a format only a newer version reads, would be the same if downloaded again. A sync leaves it
   alone (`domain/UnusableBodyFiles`) until the listing shows another revision or size, the app reads another format, or a day
-  has passed. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
+  has passed. A copy the storage gave in place of the listed one (Google Drive can, when that is gone) says nothing about it and is not remembered. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
   only spares downloads: it never counts as a lost body.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a

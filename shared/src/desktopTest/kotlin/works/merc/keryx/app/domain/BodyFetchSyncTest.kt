@@ -29,6 +29,9 @@ import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNUSABLE_BODY_FILES
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.UNUSABLE_BODY_FILE_RETRY_MS
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudFileMeta
+import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.domain.TransportFixtures.feed
 import works.merc.keryx.app.insert
@@ -254,6 +257,63 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         c.db.sync_stateQueries.upsert(key, other)
         c.syncLater()
         assertEquals(2, downloads())
+    }
+
+    /** Google Drive can answer for a file that is gone with another one of the same name; what that one holds says nothing about the listed one. */
+    @Test
+    fun anUnusableCopyFoundInPlaceOfTheListedOneIsNotHeldAgainstIt() = runTest {
+        for (version in listOf(TransportSchema.VERSION, TransportSchema.VERSION + 1)) {
+            val cloud = newCloud()
+            val pack = cloud.plantBodies(1, storedBody("text") to null, version = version)
+            cloud.base(article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
+            if (version == TransportSchema.VERSION) cloud.put(pack.fileName, byteArrayOf(1, 2, 3))
+            val downloads = cloud.countDownloads(pack)
+            val drive = object : CloudStorage by cloud {
+                override suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: suspend (rev: String) -> Unit): Result<CloudFileMeta> {
+                    if (entry.name == pack.fileName) onFound("another")
+                    return cloud.downloadListed(entry, destPath, onFound)
+                }
+            }
+            val c = plainDevice("c", cloud).apply { cloudOverride = { drive } }
+            c.syncOk()
+            val first = downloads()
+            assertTrue(first > 0)
+            c.syncLater()
+            assertEquals(first * 2, downloads(), "of version $version")
+        }
+    }
+
+    /** The record only spares downloads: without it the next sync downloads the file once more, and nothing else is lost. */
+    @Test
+    fun aFailureToRememberAnUnusableBodyFileCostsNothingButADownload() = runTest {
+        for (event in listOf("INSERT", "DELETE")) {
+            val cloud = newCloud()
+            val pack = cloud.plantBodies(1, storedBody("text") to null)
+            val sound = cloud.plantBodies(2, storedBody("other") to null)
+            cloud.base(
+                article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack),
+                article("a2", "fx", namesContent = "other"), placeRow(storedBody("other"), sound),
+            )
+            val whole = checkNotNull(cloud.bytesOf(pack.fileName))
+            cloud.put(pack.fileName, byteArrayOf(1, 2, 3))
+            val c = plainDevice("c", cloud)
+            if (event == "DELETE") {
+                c.syncOk()
+                cloud.put(pack.fileName, whole)
+            }
+            val row = if (event == "DELETE") "OLD" else "NEW"
+            c.driver.execute(
+                null,
+                "CREATE TRIGGER fail_record BEFORE $event ON sync_state WHEN $row.key = '$SYNC_STATE_KS_UNUSABLE_BODY_FILES' " +
+                    "BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                0,
+            )
+            c.syncLater()
+            assertEquals("other", c.content("a2"))
+            cloud.put(pack.fileName, whole)
+            c.syncLater()
+            assertEquals("text", c.content("a1"), event)
+        }
     }
 
     /** What failed for the connection's sake, or for this device's, says nothing about the file. */
