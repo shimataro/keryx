@@ -239,10 +239,9 @@ contacted.
   previous data stays in your cloud storage for about 30 days, so you can still recover it by hand, and is
   then deleted automatically when a device running Keryx syncs with that storage — not necessarily in the first such
   sync, since the deletion can be held over to later syncs (on a mobile data connection, for example). Article text
-  that is kept there in files of its own goes later than the rest: a file goes once a device running Keryx has seen for about
-  30 days that no full copy of the sync data there uses it any more, and none of the changes sent there since does either when it is
-  due to go — so about two months after a reset at the earliest, and not while
-  the new sync data uses other text in the same file. (Data from before a migration holds its article text itself, and goes as
+  that is kept there in files of its own goes later than the rest, as a rule: a file goes once a device running Keryx has seen for about
+  30 days that no full copy of the sync data there uses it any more, and none of the changes still there does either when it is
+  due to go — so not while the new sync data uses other text in the same file. (Data from before a migration holds its article text itself, and goes as
   a whole.) The previous data can also stay, and is
   then yours to remove by hand, in some cases, such as when no device syncs there any more (for example after you
   disconnect every device), when a reset could not tell which data it replaced (the sync file it repaired was

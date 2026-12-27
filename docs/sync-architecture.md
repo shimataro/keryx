@@ -876,9 +876,10 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   changes no row (`MergeSql.transportPassedOn`).
 - **What a place is worth.** A body file is named as the place of a body only while the listing shows it and every copy is at
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
-  the text is uploaded again. A file naming body files goes up within `KS_BODY_FILE_NAMED_WITHIN_MS` (7 days) of the listing
-  that showed them and of its own creation, which is asked right before each upload, a resumed one's too: a sync that stood still for longer (a
-  device asleep) fails instead, and the next one looks again.
+  the text is uploaded again. A base or delta naming body files goes up within `KS_BODY_FILE_NAMED_WITHIN_MS` (7 days) of the
+  listing that showed them and of its own creation, which is asked right before its upload: a sync that stood still for longer (a
+  device asleep) fails instead, and the next one looks again. A send to be resumed too late for it is dropped, and the same sync
+  sends its changes anew. A base's segments go up before it without being asked about, since nothing reads them but through it.
 - **Receiving.** The name decides which body wins ("Merge"), so a row without its text decides like one with it, whichever arrives first.
   `articles.held_body_hash` is the name of the text actually stored. While it differs from `body_hash` the article **wants** its
   body: the older text stays readable, and is never sent.
