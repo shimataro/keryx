@@ -289,6 +289,7 @@ again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.
 `ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost body files whose bodies this
 device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)), `ks_body_places_read` (the listed bases and segments whose body
 places were read again, comma-separated), `ks_unusable_body_files` (JSON: the body files a sync does not download again for now; for both see "Bodies" there),
+`ks_body_places_in` (the generations left for new ones no pointer is known to name yet, comma-separated; see "Bases and Garbage Collection" there),
 `ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
 time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per

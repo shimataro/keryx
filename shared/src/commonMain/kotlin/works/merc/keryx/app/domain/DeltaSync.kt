@@ -53,6 +53,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_BODY_PLACES_IN
 import works.merc.keryx.app.core.SYNC_STATE_KS_BODY_PLACES_READ
 import works.merc.keryx.app.core.SYNC_STATE_KS_CATCH_UP_QUEUED
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
@@ -1988,31 +1989,37 @@ internal class DeltaSync(
      * names the places it knows, and a body whose file nothing there names is deleted with the generation left. A file that is
      * listed can be about to go: another device deletes one no base has named for a while ([collectBodyFiles]), and may have
      * looked at the pointer already. One a listed base names, or a new one ([isReusable]), stays for longer than leaving
-     * takes; a body found in neither is fetched ([BodyFetcher.fetchLeaving]), so that this device sends it itself. So this device
+     * takes; a body found in neither is fetched ([BodyFetcher.fetchLeaving]), so that this device sends it itself. While no pointer
+     * is known to name this device's generation, as after a reset that stopped halfway, the others move bodies in the one it left
+     * for it: that is looked through as well ([SYNC_STATE_KS_BODY_PLACES_IN]). So this device
      * stays where it is while the network forbids reading them ([BulkSendStopped]) or reading them fails; only a base that is
      * unusable or not all there is passed over, since waiting for it could take forever.
      */
     private suspend fun refreshBodyLocations(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean): Result<Unit> {
         val own = ownGeneration() ?: return Result.Ok(Unit)
         if (!bodyFetcher.lacksPlace(emptySet())) return Result.Ok(Unit)
-        val listing = list(cloud, own).valueOrElse { return it }
+        val elsewhere = if (knownPointerRev() == null) generationsLeftUnnamed() - own else emptyList()
+        val listings = (listOf(own) + elsewhere).map { generation -> list(cloud, generation).valueOrElse { return it } }
+        val bodyFiles = listings.map { it.bodyFiles }.reduce { files, more -> files + more }
         val downloads = Downloads(tempDir, "ks-places")
         val search = PlaceSearch()
         val bases = loadBases()
-        val named = listing.bases.keys.mapNotNull { bases[it.fileName] }.flatMapTo(mutableSetOf()) { it.bodyFiles.keys }
-        fun staying() = listing.bodyFiles.filter { (file, entry) -> isReusable(entry) || file.fileName in named || file.fileName in search.named }.keys
+        val named = listings.first().bases.keys.mapNotNull { bases[it.fileName] }.flatMapTo(mutableSetOf()) { it.bodyFiles.keys }
+        fun staying() = bodyFiles.filter { (file, entry) -> isReusable(entry) || file.fileName in named || file.fileName in search.named }.keys
         var forbidden = false
         val mayTransfer = suspend { bulkTransferAllowed().also { if (!it) forbidden = true } }
         try {
-            while (bodyFetcher.lacksPlace(staying())) {
-                currentCoroutineContext().ensureActive()
-                if (rereadBodyLocations(cloud, listing, downloads, search, mayTransfer)) continue
-                if (forbidden) return Result.Err(BulkSendStopped(DeferralStage.RECEIVE))
-                search.failure?.let { return Result.Err(it) }
-                break
+            for (listing in listings) {
+                while (bodyFetcher.lacksPlace(staying())) {
+                    currentCoroutineContext().ensureActive()
+                    if (rereadBodyLocations(cloud, listing, downloads, search, mayTransfer)) continue
+                    if (forbidden) return Result.Err(BulkSendStopped(DeferralStage.RECEIVE))
+                    search.failure?.let { return Result.Err(it) }
+                    break
+                }
             }
             // What is left may be in no other file, so it is had from there, and sent anew, before that one goes.
-            val fetched = bodyFetcher.fetchLeaving(cloud, listing.bodyFiles, staying(), mayTransfer)
+            val fetched = bodyFetcher.fetchLeaving(cloud, bodyFiles, staying(), mayTransfer)
             // Should this fail, the next sync does it: nothing here depends on it.
             if (fetched.stored) finishIndexing()
             if (forbidden) return Result.Err(BulkSendStopped(DeferralStage.RECEIVE))
@@ -3254,6 +3261,8 @@ internal class DeltaSync(
     ) {
         val device = newId()
         db.transaction {
+            val placesIn = bodyPlacesIn(joining = generation, named = pointerRev != null)
+            if (placesIn.isEmpty()) deleteState(SYNC_STATE_KS_BODY_PLACES_IN) else setState(SYNC_STATE_KS_BODY_PLACES_IN, placesIn.joinToString(","))
             val record = trailingRecordFull()
             val seen = record.seen.toMutableMap()
             val known = record.known.toMutableMap()
@@ -3320,6 +3329,25 @@ internal class DeltaSync(
         sweepPendingFiles()
         Log.info(TAG, "Joined generation $generation as device $device")
     }
+
+    /**
+     * What [SYNC_STATE_KS_BODY_PLACES_IN] holds once this device has joined the generation [joining], which the pointer names if
+     * [named]. The other devices are in the one it named last. One whose first base this device never finished sending is left
+     * out, since nobody else can be in it: tries failing one after another then add nothing.
+     */
+    private fun bodyPlacesIn(joining: String, named: Boolean): List<String> {
+        val own = ownGeneration()
+        val before = generationsLeftUnnamed()
+        return when {
+            named || own == null -> emptyList()
+            own == joining -> before
+            knownPointerRev() != null || before.isEmpty() -> listOf(own)
+            state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(own) -> before + own
+            else -> before
+        }
+    }
+
+    private fun generationsLeftUnnamed(): List<String> = state(SYNC_STATE_KS_BODY_PLACES_IN).orEmpty().split(',').filter { it.isNotEmpty() }
 
     /**
      * A new sync identity within the current generation, keeping the outbox (so the changes an

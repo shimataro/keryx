@@ -572,6 +572,13 @@ const val KS_BODY_FETCH_MAX_REFUSED = 3
  */
 const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
 
+/**
+ * The generations (comma-separated) this device has left for new ones of its own that no pointer is known to name yet
+ * (`domain/DeltaSync.join`): a try to replace the cloud's data that stopped halfway leaves it in one nobody else is in, and the
+ * others go on moving bodies between files in those left (`domain/DeltaSync.refreshBodyLocations`).
+ */
+const val SYNC_STATE_KS_BODY_PLACES_IN = "ks_body_places_in"
+
 /** How many names no listing shows any more [SYNC_STATE_KS_BODY_PLACES_READ] keeps; one dropped is only read once more. */
 const val KS_BODY_PLACES_READ_UNLISTED_MAX = 100
 

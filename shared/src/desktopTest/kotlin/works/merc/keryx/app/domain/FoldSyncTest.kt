@@ -1089,6 +1089,51 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(text(11, 300), b.content("a111"))
     }
 
+    /**
+     * A reset that stopped after it had joined its new generation looks the places up in the one the others are still in: a text
+     * moved there meanwhile is in no file this device knows of.
+     */
+    @Test
+    fun aResetTriedAgainFindsATextMovedSinceTheFirstTry() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val first = cloud.packs().single()
+        val b = device("b", cloud, compactionAllowed = { false }) { _, _ -> }.also { it.sendLimits = LIMITS }
+        b.syncOk()
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        later()
+        val left = b.generation()
+        cloud.listHook = { if (b.generation() == left) now += KS_BODY_FILE_NAMED_WITHIN_MS + 1 }
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        cloud.listHook = null
+        // The second try has sent its base, but cannot replace the pointer.
+        cloud.queueUpload(Result.Err(CloudStorageException("offline")))
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        assertEquals(2, cloud.of(TransportFileKind.BASE).size)
+        assertTrue(b.generation() != left)
+
+        repeat(10) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+        later()
+        a.syncOk()
+        a.fold()
+        a.replaceRows(2)
+        assertEquals(left, a.generation())
+        val folded = cloud.of(TransportFileKind.BASE).filter { it.generation == left }.maxBy { it.createdAt }
+        assertTrue(first.fileName !in cloud.query(folded.fileName, "SELECT name FROM ks_body_file"))
+        cloud.files.remove(first.fileName)
+
+        assertTrue(b.repo.resetCloudData().isOk)
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+    }
+
     /** Nothing names the files a fold's bodies went into before its base does: one that stood still for weeks may name none. */
     @Test
     fun aFoldThatStoodStillMakesNoBase() = slowTest {
