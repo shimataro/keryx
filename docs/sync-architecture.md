@@ -422,8 +422,9 @@ but never folded into a base of version 4 or later: its vector says nothing of w
 The 4→5 transport migration adds `articles.deleted_cached_at`, NULL: an earlier version's deletion does not say what it was
 judged by ("Merge"). The coverage tables are the same, so a version-4 base, whose `ks_meta.format` stays 4, is held to the
 current version's coverage and folded like one (`TransportSchema.FIRST_CHAINED_VERSION`), and both versions share a
-generation: the pointer's format stays 4. A build that reads up to version 4 stops at the first version-5 file ("update the
-app").
+generation: the pointer's format stays 4. A build that reads up to version 4 takes a version-5
+file as any newer one ("Schema Version"): in its current generation the sync stops, asking for an update; in one it has left, the
+file is left unseen and the sync completes, asking for the update all the same.
 
 `TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
 `KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
