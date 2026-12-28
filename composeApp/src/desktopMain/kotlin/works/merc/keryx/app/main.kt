@@ -148,13 +148,9 @@ fun main(args: Array<String>) {
 
     configureImageLoader(koin.get<HttpClient>(), AppDirs.cacheDir())
 
-    // Startup recovery: recreate articles_fts if a previous sync dropped it, and backfill any
-    // articles missing from the index (e.g. fetched before the FTS index existed). Blocking here is
-    // deliberate: the window must not open on an absent index. The index-writer mutex it takes is
-    // effectively free — only an .opml import dispatched just above could hold it, for one INSERT —
-    // and it is coroutine-based on the app scope's Dispatchers.Default, so waiting on the main
-    // thread cannot deadlock it.
-    runBlocking { koin.get<FtsManager>().ensureIndexed() }
+    // The window must not open on an absent index table. The articles missing from it are indexed in the background
+    // (backfillSearchIndex below): after an interrupted first sync there can be tens of thousands.
+    koin.get<FtsManager>().createTable()
 
     val settingsRepository = koin.get<SettingsRepository>()
     // Holds the most recently observed window placement/size/position, updated from inside the
@@ -188,6 +184,7 @@ fun main(args: Array<String>) {
     // half-built. A failure ends the launch, like one of openDatabaseOrExit's.
     runBlocking { koin.get<AppStartup>().prepareHomeAndAwait() }
 
+    appScope.launch { backfillSearchIndex(koin) }
     appScope.launch { runStartupTasks(koin) }
 
     // Bridges background "new articles" counts to the OS (KeryxTray picks the per-platform

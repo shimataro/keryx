@@ -165,10 +165,11 @@ const val KS_SEND_MAX_BYTES = 16L * 1024 * 1024
 const val KS_BODY_FILE_REUSE_MS = 15 * MILLIS_PER_DAY
 
 /**
- * How long after the listing that showed a body file a file naming it may still go up: a process can stand still in between
- * (a device asleep), and together with [KS_BODY_FILE_REUSE_MS] this stays well under the age a body file is deleted at.
+ * How long each of the two steps of naming a body file may take, since a process can stand still in between (a device asleep):
+ * from the listing that showed it to the creation of the file naming it, and from there to the end of that one's upload. Both
+ * together with [KS_BODY_FILE_REUSE_MS] (25 days) stay well under [KS_BODY_FILE_GRACE_MS], the age a body file is deleted at.
  */
-const val KS_BODY_FILE_NAMED_WITHIN_MS = 7 * MILLIS_PER_DAY
+const val KS_BODY_FILE_NAMED_WITHIN_MS = 5 * MILLIS_PER_DAY
 
 /** How long a body file must have been seen named by nothing, and how old it must be, before it is deleted. */
 const val KS_BODY_FILE_GRACE_MS = 30 * MILLIS_PER_DAY
@@ -570,6 +571,13 @@ const val KS_BODY_FETCH_MAX_REFUSED = 3
  * [KS_BODY_PLACES_READ_UNLISTED_MAX] the listing did not show.
  */
 const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
+
+/**
+ * The generations (comma-separated) this device has left for new ones of its own that no pointer is known to name yet
+ * (`domain/DeltaSync.join`): a try to replace the cloud's data that stopped halfway leaves it in one nobody else is in, and the
+ * others go on moving bodies between files in those left (`domain/DeltaSync.refreshBodyLocations`).
+ */
+const val SYNC_STATE_KS_BODY_PLACES_IN = "ks_body_places_in"
 
 /** How many names no listing shows any more [SYNC_STATE_KS_BODY_PLACES_READ] keeps; one dropped is only read once more. */
 const val KS_BODY_PLACES_READ_UNLISTED_MAX = 100

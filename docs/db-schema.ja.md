@@ -316,8 +316,9 @@
 この端末が自分の世代のベースについて知っていること）, `ks_unreferenced`（JSON: 一覧に見え、消えたと分かっていないベースと、どのベースも挙げない区分・本文ファイルと、それぞれ初めてそう見えたサーバー時刻）,
 `ks_rewritten_rows`（この端末が最後に区分を書き直した後の、区分の行数の合計）, `ks_lost_body_files`（なくなった本文ファイルのうち、この端末が中の本文を
 ほかのファイルへ入れたもの。この 3 つは [sync-architecture.ja.md](sync-architecture.ja.md) の「ベースとガベージコレクション」参照）,
-`ks_body_places_read`（本文のありかを読み直した、一覧上のベースと区分の名前）, `ks_unusable_body_files`（JSON: 同期が当面ダウンロードし直さない本文ファイル。
+`ks_body_places_read`（本文のありかを読み直した、一覧上のベースと区分の名前。カンマ区切り）, `ks_unusable_body_files`（JSON: 同期が当面ダウンロードし直さない本文ファイル。
 この 2 つは同じ文書の「本文」参照）,
+`ks_body_places_in`（まだどのポインタも名指すと分かっていない新しい世代へ移るために離れた世代。カンマ区切り。同じ文書の「ベースとガベージコレクション」参照）,
 `ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
 差分の名前ごとに、一覧で見えた最新のサーバー最終更新時刻。時刻なしで見えたことがあれば `null`。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「受信」の手順 6 参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な
@@ -405,7 +406,8 @@ INSERT INTO articles_fts(articles_fts) VALUES('rebuild');
   `busy_timeout` 以内に書き込みロックを手放す場合に限る。それより長く待った検索は `SQLITE_BUSY` で失敗し、
   `ArticleRepository.search` は結果なしを返す（[sync-architecture.ja.md](sync-architecture.ja.md) の「FTS5 の扱い」を参照）。
 
-**起動時に `FtsManager.ensureIndexed()` が、テーブルが無ければ作成し、未登録の記事を補完する。**
+**起動時に、テーブルが無ければ作成し、未登録の記事を補完する。** デスクトップはウィンドウを開く前にテーブルを作り
+（`FtsManager.createTable()`）、補完はバックグラウンドで行う（`backfillSearchIndex()`）。
 Android はこれより軽い `ensureIndexedIfTableAbsent()` をプロセス起動のたびに呼び（`WorkManager` のウェイクアップ含め
 1日最大約96回）。テーブルが既にあれば、毎回 `indexMissing()` の `O(記事数)` スキャンを再実行せず、即座に no-op で返る。Apple の SDK は `KeryxSdk.start` でテーブルを作る（`createTable()`、
 best effort）ので、シーンが active になる前に行った購読にも索引を入れる先のテーブルがあり、active になってから

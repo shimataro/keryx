@@ -90,6 +90,7 @@ private fun notFoundHttpClient(): HttpClient = HttpClient(MockEngine { respond("
  */
 class HomeViewModelFixture(
     val vm: HomeViewModel,
+    val syncRepository: SyncRepository,
     private val driver: SqlDriver,
     private val syncScope: CoroutineScope,
     private val httpClients: List<HttpClient>,
@@ -194,6 +195,7 @@ fun newHomeViewModel(
     settingsDir: String? = null,
     // The connected cloud storage as the sync repository sees it; none by default.
     cloudProvider: () -> CloudStorage? = { null },
+    localDbPath: String = "unused",
     // What the feed/article/tag/folder repositories run on — overridable so a test can tell their
     // list queries (off the constructing thread in production) from a read the constructor makes itself.
     repositoryDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
@@ -239,7 +241,7 @@ fun newHomeViewModel(
             scope = syncScope,
             activityCenter = activityCenter,
             notificationCenter = NotificationCenter(),
-            localDbPath = "unused",
+            localDbPath = localDbPath,
             tempDir = syncDirs[0].path,
             dataDir = syncDirs[1].path,
         )
@@ -278,7 +280,7 @@ fun newHomeViewModel(
             ),
         )
         return HomeViewModelFixture(
-            vm, driver, syncScope, listOf(fetcherClient, faviconClient, authClient), ownedManualSync, syncDirs,
+            vm, syncRepository, driver, syncScope, listOf(fetcherClient, faviconClient, authClient), ownedManualSync, syncDirs,
         )
     } catch (e: Throwable) {
         cleanupOnFailure.asReversed().forEach { it() }

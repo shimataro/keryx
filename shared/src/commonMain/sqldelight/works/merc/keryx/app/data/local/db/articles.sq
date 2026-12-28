@@ -206,6 +206,19 @@ SELECT * FROM articles WHERE feed_id = ? AND guid = ?;
 getGuidsByFeed:
 SELECT guid FROM articles WHERE feed_id = ?;
 
+-- Whether any article awaits its text, a hidden one included.
+anyAwaitsText:
+SELECT EXISTS(SELECT 1 FROM articles INDEXED BY idx_articles_body_wanted
+    WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash);
+
+-- Whether the visible article with this key awaits its text and holds other values than these in the columns `insert`
+-- leaves alone meanwhile. Not a hidden one, whose text is never fetched.
+holdsBackHeader:
+SELECT EXISTS(SELECT 1 FROM articles WHERE feed_id = :feed_id AND guid = :guid
+    AND body_hash IS NOT NULL AND held_body_hash IS NOT body_hash AND (deleted_at IS NULL OR is_starred = 1)
+    AND (url IS NOT :url OR title IS NOT :title OR author IS NOT :author OR published_at IS NOT :published_at
+        OR thumbnail_url IS NOT :thumbnail_url));
+
 watchUnreadCount:
 SELECT COUNT(*) FROM articles a
 INNER JOIN feeds f ON f.id = a.feed_id
@@ -248,7 +261,7 @@ GROUP BY f.folder_id;
 -- (held_body_hash) is stored when it is the one fetched, without moving the stamp, and otherwise ranked by its name alike.
 -- While such a row waits for its text, the title and the other columns that share the body's stamp stay too, unless this
 -- fetch brings a body the row takes: the later stamp would make the row win over a newer body, and what it names can by then
--- be gone from the cloud.
+-- be gone from the cloud. The refresh then fetches the feed in full again until the text is here (holdsBackHeader).
 -- search_text stays with the text that is kept. :body_hash must be the hash of the body given. A stored text
 -- that has no hash yet and is the one fetched is left without: naming it is ArticleBodyHashes' work, which records
 -- nothing in the outbox, while here it would send every article again after the update to version 4.

@@ -108,6 +108,8 @@ class FeedRepository(
     // own connection outside it; its sort_order changes resolve by last-write-wins. (Injected — see
     // the constructor's feedPlacementMutex parameter.)
 
+    private val contentWrites = ContentWrites()
+
     // Per-feed reference count of in-flight refreshes. A count rather than a set membership because a
     // single-feed refresh can overlap a refresh of every feed, and the feed must stay marked until both end.
     private val _refreshingFeedCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -273,7 +275,13 @@ class FeedRepository(
      * The feed values a subscribe writes over an existing row (everything `feeds.upsert` takes from
      * the fetch), with the id of the row they were read from.
      */
-    internal data class StoredFeedValues(val feedId: String, val values: FeedValues)
+    internal data class StoredFeedValues(val feedId: String, val values: FeedValues, val writes: Int?)
+
+    /**
+     * The content (favicon blanked) a subscription may replace, and how many refreshes and subscriptions had written the feed
+     * then ([ContentWrites]; `null`: one was just writing it).
+     */
+    internal data class ContentBaseline(val values: FeedValues, val writes: Int?)
 
     /** The feed-level values a subscribe or a refresh writes from a fetch. */
     internal data class FeedValues(
@@ -285,6 +293,13 @@ class FeedRepository(
         val lastModified: String?,
     )
 
+    private data class Validators(val etag: String?, val lastModified: String?)
+
+    /** The validators stored for the feed [feedId] is now. */
+    private fun storedValidators(feedId: String): Validators =
+        fetchStates.getByFeedId(feeds.resolveId(feedId).executeAsOne()).executeAsOneOrNull()
+            .let { Validators(it?.etag, it?.last_modified) }
+
     /** These values with the favicon blanked out: the content and the validators that describe it. */
     private fun FeedValues.withoutFavicon(): FeedValues = copy(faviconUrl = null)
 
@@ -292,10 +307,14 @@ class FeedRepository(
      * The feed values stored for the feed at [url] — its content columns and the validators in its
      * fetch state — read in one statement, or `null` when no row has that url.
      */
-    private fun storedFeedValues(url: String): StoredFeedValues? =
-        fetchStates.storedValuesByUrl(url).executeAsOneOrNull()?.let {
-            StoredFeedValues(it.id, FeedValues(it.site_url, it.title, it.description, it.favicon_url, it.etag, it.last_modified))
+    private fun storedFeedValues(url: String): StoredFeedValues? {
+        // Before the row, so a write that commits between the two reads shows as a later one.
+        val writes = contentWrites.snapshot()
+        return fetchStates.storedValuesByUrl(url).executeAsOneOrNull()?.let {
+            val values = FeedValues(it.site_url, it.title, it.description, it.favicon_url, it.etag, it.last_modified)
+            StoredFeedValues(it.id, values, writes.of(it.id))
         }
+    }
 
     /**
      * Fetches [url] and resolves its favicon, writing nothing to the DB. A fetch error is returned as
@@ -370,7 +389,7 @@ class FeedRepository(
             // record — and only the groups this write replaced, not values it kept from another writer.
             batch?.record(
                 written.feedId,
-                content = written.values.withoutFavicon(),
+                content = ContentBaseline(written.values.withoutFavicon(), written.writes),
                 replacedContent = written.replacedContent,
                 favicon = written.values.faviconUrl,
                 replacedFavicon = written.replacedFavicon,
@@ -539,7 +558,7 @@ class FeedRepository(
         // Taken under the lock, not before waiting for it: a write committed while this call waited
         // (a refresh, a move) must not end up newer than the time stamped here.
         val now = clock.nowMillis()
-        return db.transactionWithResult {
+        return contentWrites.writing { wroteContent -> db.transactionWithResult {
             // Read under the lock, and decide the id from this read only: a concurrent subscribe of
             // the same url, or a sync merge bringing it in under another device's id, may have
             // created the row while this call waited, and upserting a different id for the same url
@@ -587,13 +606,20 @@ class FeedRepository(
             // are written.
             // Read in this transaction, after `current`, so both describe the same committed state.
             val stored = current?.takeIf { it.deleted_at == null }?.let { storedFeedValues(effectiveUrl)?.values }
-            val prefetchRead = storedBeforeFetch?.takeIf { current != null && it.feedId == current.id }?.values
-            val contentBaseline = current?.let { batch?.contentWrittenAfter(it.id, observedBatchWrites) } ?: prefetchRead?.withoutFavicon()
+            val storedBefore = storedBeforeFetch?.takeIf { current != null && it.feedId == current.id }
+            val prefetchRead = storedBefore?.values
+            val contentBaseline = current?.let { batch?.contentWrittenAfter(it.id, observedBatchWrites) }
+                ?: storedBefore?.let { ContentBaseline(it.values.withoutFavicon(), it.writes) }
             // The favicon can legitimately be null, so "a baseline exists" is tracked apart from its value.
             val ownFavicon = current?.let { batch?.faviconWrittenAfter(it.id, observedBatchWrites) }
             val hasFaviconBaseline = ownFavicon != null || prefetchRead != null
             val faviconBaseline = if (ownFavicon != null) ownFavicon.value else prefetchRead?.faviconUrl
-            val keptContent = stored?.takeIf { contentBaseline != null && it.withoutFavicon() != contentBaseline }
+            // A refresh or another subscription in between is newer even when these values do not show it (the validators are
+            // withheld while an article awaits its text, and a feed may have none).
+            val writes = contentWrites.count(feedId)
+            val keptContent = stored?.takeIf {
+                contentBaseline != null && (it.withoutFavicon() != contentBaseline.values || contentBaseline.writes != writes)
+            }
             val keptFavicon = stored?.takeIf { hasFaviconBaseline && it.faviconUrl != faviconBaseline }
             val values = (keptContent ?: fetchedValues)
                 .copy(faviconUrl = if (keptFavicon != null) keptFavicon.faviconUrl else fetchedValues.faviconUrl)
@@ -611,10 +637,6 @@ class FeedRepository(
                 created_at = current?.created_at ?: now,
                 sort_order = sortOrder,
             )
-            // The validators describing the content just written (kept or fetched, together), in the
-            // feed's device-local fetch state. A new row starts with no errors; an existing row's
-            // error state is left alone, as the feed row's upsert used to leave it.
-            fetchStates.upsertValidators(etag = values.etag, last_modified = values.lastModified, feed_id = feedId, url = effectiveUrl)
             // Files a brand-new feed into the folder selected in the feed list at add time. A
             // re-subscribed feed (current != null) keeps its prior folder instead — upsert never
             // touches folder_id, so there's nothing to do for that case.
@@ -641,10 +663,21 @@ class FeedRepository(
             // Rows prepared for another id (an existing row whose id predates deterministic ids) are
             // prepared again here: rare, and the only case doing that CPU work inside the transaction.
             val rows = if (feedId == articleRowsFeedId) articleRows else articleRepository.prepareRows(feedId, fetched.articles)
-            articleRepository.insertPrepared(articleRepository.countPrepared(feedId, rows), overwriteExisting = keptContent == null)
+            val prepared = articleRepository.countPrepared(feedId, rows)
+            articleRepository.insertPrepared(prepared, overwriteExisting = keptContent == null)
 
-            SubscribeWrite(feedId, wasNewlyCreated = current == null, values, replacedContent = keptContent == null, replacedFavicon = keptFavicon == null)
-        }
+            // The validators describing the content just written (kept or fetched, together), in the
+            // feed's device-local fetch state. A new row starts with no errors; an existing row's
+            // error state is left alone, as the feed row's upsert used to leave it. None at all while an
+            // article could not take its new title: the server would answer 304 once it can (as after a refresh).
+            val heldBack = keptContent == null && articleRepository.heldBackAnyOf(prepared)
+            val written = if (heldBack) values.copy(etag = null, lastModified = null) else values
+            fetchStates.upsertValidators(etag = written.etag, last_modified = written.lastModified, feed_id = feedId, url = effectiveUrl)
+
+            if (keptContent == null) wroteContent(feedId)
+            // Counted with this write, so that a later entry of the same batch does not take it for another writer's.
+            SubscribeWrite(feedId, wasNewlyCreated = current == null, written, contentWrites.count(feedId), replacedContent = keptContent == null, replacedFavicon = keptFavicon == null)
+        } }
     }
 
     /**
@@ -655,6 +688,8 @@ class FeedRepository(
         val feedId: String,
         val wasNewlyCreated: Boolean,
         val values: FeedValues,
+        /** How many writes the feed had had by then, this one included ([ContentWrites]). */
+        val writes: Int,
         val replacedContent: Boolean,
         val replacedFavicon: Boolean,
     )
@@ -827,7 +862,7 @@ class FeedRepository(
         // A redirect's handling opens the transaction with a write (see [redirectFirstWrite]), and the
         // rest of the apply phase keeps its order after it.
         val sameHostRedirect = redirectTarget != null && isSameHost(feed.url, redirectTarget)
-        val applied = db.transactionWithResult {
+        val applied = contentWrites.writing { written -> db.transactionWithResult {
             if (redirectTarget != null) redirectFirstWrite(feed.id, redirectTarget, sameHostRedirect, now)
 
             // Counted in the same write transaction that inserts the articles, so a sync merge storing
@@ -866,32 +901,36 @@ class FeedRepository(
             // Read only after the redirect's first write, never in a transaction without one.
             val redirect = redirectTarget?.let { completeRedirect(feed.id, it, sameHostRedirect, now, prepared) }
 
+            val rows = redirect?.merge?.recounted ?: prepared
+            val inserted = articleRepository.insertPrepared(rows)
             // After the redirect's handling, so a merge that moved this feed's fetch state onto the canonical
             // feed has already run and the validators go to the row that is left. A 304 carries no
             // validators, so writing them back would erase the ones that produced it. They belong to the url
             // the feed holds now when it moved onto the redirect's target, and otherwise to the url it was
             // fetched from; the write itself checks that the row still holds that url (upsertValidators), so
-            // a merge that moved the feed onto another url since the snapshot leaves them unwritten.
-            if (!fetched.notModified &&
-                (fetched.etag != state?.etag || fetched.lastModified != state?.last_modified)
-            ) {
+            // a merge that moved the feed onto another url since the snapshot leaves them unwritten. None are kept while
+            // an article could not take its new title: whatever response they are of, the server could answer 304 to them, and
+            // that article, or the others this response has been written to, would stay as they are. They are compared with
+            // what is stored now, since a subscription can have written them during the fetch.
+            if (!fetched.notModified) {
                 val validatorsUrl = redirectTarget?.takeIf { redirect?.urlMoved == true } ?: feed.url
-                fetchStates.upsertValidators(
-                    etag = fetched.etag, last_modified = fetched.lastModified, feed_id = feed.id, url = validatorsUrl,
-                )
+                val due = if (articleRepository.heldBackAnyOf(rows)) Validators(null, null) else Validators(fetched.etag, fetched.lastModified)
+                if (due != storedValidators(redirect?.merge?.canonicalId ?: feed.id)) {
+                    fetchStates.upsertValidators(etag = due.etag, last_modified = due.lastModified, feed_id = feed.id, url = validatorsUrl)
+                }
             }
-            val inserted = articleRepository.insertPrepared(redirect?.merge?.recounted ?: prepared)
             // A feed unsubscribed since the snapshot (by the user or a sync merge, during the fetch)
             // announces no new articles: the user no longer follows it. Its articles are still stored,
             // hidden with it. Read under the same write lock as the insert, so an unsubscribe commits
             // wholly before this check or after the commit; a feed a redirect merge revived counts.
             val landedIn = feeds.getByIdResolved(redirect?.merge?.canonicalId ?: feed.id).executeAsOneOrNull()
+            if (!fetched.notModified && landedIn != null) written(landedIn.id)
             AppliedFetch(
                 newCount = if (landedIn != null && landedIn.deleted_at == null) inserted else 0,
                 mergedInto = redirect?.merge?.canonicalId,
                 urlMoved = redirect?.urlMoved == true,
             )
-        }
+        } }
         if (applied.mergedInto != null) {
             // The merge's raw statements bypass SQLDelight's listeners (feed_tags and the fetch state are
             // not written by any generated statement here), so the lists are told after the commit. The

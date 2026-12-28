@@ -8,6 +8,7 @@ import works.merc.keryx.app.data.local.ImmediateTransactionSqliteDriver
 import works.merc.keryx.app.data.local.sqliteConnectionProperties
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import java.io.File
+import kotlin.io.path.createTempDirectory
 
 /**
  * A transparent [SqlDriver] delegate that counts how often an article-list query
@@ -404,4 +405,11 @@ private fun SqlDriver.rekeyForTest(
     // before it notifies, so a test can play that order.
     beforeNotify()
     notifyListeners(table, "feed_tags", "feeds", "articles")
+}
+
+/** A folder of its own for whatever would otherwise use the app's real one, removed with all it holds when the tests end. */
+fun emptyTempDir(): String {
+    val dir = createTempDirectory("keryx-test").toFile()
+    Runtime.getRuntime().addShutdownHook(Thread { dir.deleteRecursively() })
+    return dir.path
 }

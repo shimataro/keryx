@@ -173,6 +173,9 @@ class ArticleRepository(
      */
     fun watchArticleChanges(): Flow<Long> = articles.countArticles().asFlow().mapToOne(dispatcher)
 
+    /** Emits when articles stored earlier have become searchable: indexing follows the write that [watchArticleChanges] tells of. */
+    fun watchSearchIndexChanges(): Flow<Unit> = ftsSearch.indexChanges
+
     fun watchUnreadCountsByFeed(): Flow<Map<String, Long>> =
         articles.watchUnreadCountsByFeed().asFlow().mapToList(dispatcher)
             .map { rows -> rows.associate { it.feed_id to it.cnt } }
@@ -486,6 +489,18 @@ class ArticleRepository(
         }
         return prepared.newCount
     }
+
+    /**
+     * Whether [insertPrepared] just left the title or another such column of some article of [prepared] as it was, since the
+     * article awaits its text (`articles.insert`): the feed must be fetched in full again once that is here.
+     */
+    internal fun heldBackAnyOf(prepared: PreparedArticles): Boolean =
+        articles.anyAwaitsText().executeAsOne() && prepared.rows.any { (_, p) ->
+            articles.holdsBackHeader(
+                feed_id = prepared.feedId, guid = p.guid, url = p.url ?: "", title = p.title ?: "", author = p.author,
+                published_at = p.publishedAtMillis, thumbnail_url = p.thumbnailUrl,
+            ).executeAsOne()
+        }
 
     /** The result of [prepareParsed]: rows ready to insert, plus the count of genuinely new ones. */
     internal data class PreparedArticles(

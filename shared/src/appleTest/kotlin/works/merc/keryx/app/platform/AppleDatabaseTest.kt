@@ -297,7 +297,7 @@ class AppleDatabaseTest {
             OutboxPruneFixture.TRANSPORT_STATEMENTS.forEach { c.exec(it) }
         }
 
-        DatabaseMerger.mergeTransport(path("main.db"), transport, MergeSql.transport + OutboxPruneSql.statements)
+        DatabaseMerger.mergeTransport(path("main.db"), transport, MergeSql.transport + OutboxPruneSql.statements())
 
         RawSqliteConnection.open(path("main.db")).use { db ->
             assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, db.queryFirstColumnStrict(OutboxPruneFixture.OUTBOX_QUERY))

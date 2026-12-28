@@ -75,6 +75,7 @@ import works.merc.keryx.app.domain.SyncPhase
 import works.merc.keryx.app.domain.SyncRepository
 import works.merc.keryx.app.domain.SyncScheduler
 import works.merc.keryx.app.domain.SyncTrigger
+import works.merc.keryx.app.emptyTempDir
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.multiProviderCloudSession
 import works.merc.keryx.app.platform.AppDirs
@@ -344,6 +345,7 @@ class CloudSyncControllerTest {
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
             tempDir = "unused",
+            dataDir = emptyTempDir(),
             automaticSyncScopeFlow = automaticSyncScopeFlow,
         )
         val session = cloudSession ?: run {

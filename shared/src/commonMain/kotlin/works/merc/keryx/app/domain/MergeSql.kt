@@ -465,11 +465,14 @@ object MergeSql {
     /**
      * Queues, as heavy, the articles naming a body the file knows a place of that this device does not: recording the place
      * changes no row, so no capture trigger queues them. For a merge that passes on what it receives ([transportPassedOn]).
+     * Every article is looked at, under the write lock, only when there is such a place: the join's first side is one row or none.
      */
     private val queueNewBodyLocations: String get() =
-        "INSERT INTO main.sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 FROM main.articles a WHERE a.body_hash IN " +
-            "(SELECT c.hash FROM cloud.body_locations c WHERE NOT EXISTS (SELECT 1 FROM main.ks_body_location l " +
-            "WHERE l.hash = c.hash AND l.seq = c.seq AND l.count = c.count AND l.pack = c.pack))"
+        "INSERT INTO main.sync_outbox (tbl, pk, heavy) SELECT 'articles', a.id, 1 " +
+            "FROM (SELECT c.hash $NEW_BODY_LOCATIONS LIMIT 1) CROSS JOIN main.articles a WHERE a.body_hash IN (SELECT c.hash $NEW_BODY_LOCATIONS)"
+
+    private const val NEW_BODY_LOCATIONS = "FROM cloud.body_locations c WHERE NOT EXISTS (SELECT 1 FROM main.ks_body_location l " +
+        "WHERE l.hash = c.hash AND l.seq = c.seq AND l.count = c.count AND l.pack = c.pack)"
 
     /**
      * The merge statements, in order. They reference only `cloud` tables and columns present both in a

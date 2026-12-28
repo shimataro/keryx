@@ -42,6 +42,7 @@ import works.merc.keryx.app.core.encode
 import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
+import works.merc.keryx.app.emptyTempDir
 import works.merc.keryx.app.insert
 import works.merc.keryx.app.presentation.settings.FakeManualSync
 import works.merc.keryx.app.presentation.ManualSync
@@ -354,6 +355,7 @@ class HomeViewModelTest {
             notificationCenter = NotificationCenter(),
             localDbPath = "unused",
             tempDir = "unused",
+            dataDir = emptyTempDir(),
         )
         val authClient = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }) { expectSuccess = false }
         val authManager = DropboxAuthManager(authClient, clock = clock)
@@ -5262,6 +5264,25 @@ class HomeViewModelTest {
         vm.setSearchQuery("a")
         testScheduler.advanceUntilIdle()
         assertFalse(vm.searching.value)
+    }
+
+    /** Home opens before the index has caught up, and nothing else changes the articles once it has. */
+    @Test
+    fun searchResultsAreRenewedOnceTheIndexHasCaughtUp() = runTest {
+        db.insertFeed("f1")
+        val index = ftsManagerIndexed(driver)
+        val vm = newViewModel()
+        subscribeAll(vm)
+        db.insertArticle("a1", "f1", title = "Kotlin One", content = "kotlin content", isRead = 0L)
+        vm.setSearchQuery("Kotlin")
+        advanceForSearchDebounce()
+        advanceForArticleChangeDebounce()
+        assertEquals(emptyList(), vm.searchResults.value)
+
+        index.indexMissing()
+        advanceForArticleChangeDebounce()
+
+        assertEquals(listOf("a1"), vm.searchResults.value.map { it.article.id })
     }
 
     @Test

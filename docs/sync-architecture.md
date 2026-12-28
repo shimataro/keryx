@@ -487,7 +487,8 @@ is never read and is removed when this one is written), `ks_catch_up_queued` (th
 every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
 `ks_reset_since` (when the first try of the reset under way was made, until one succeeds: a later try takes over the body files
 made since), `ks_body_places_read` (the names of the listed bases and segments whose places of bodies were read again, comma-separated, so that each is read for
-that once, see "Bodies"),
+that once, see "Bodies"), `ks_body_places_in` (the generations this device has left for new ones no pointer is known to name yet, comma-separated;
+see "Bases and Garbage Collection"),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
 wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection") and
@@ -752,7 +753,7 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    after the identity steps folded its aliases onto the canonical id (for `feed_tags`, any cloud link that maps onto
    the key): when every column is equal (`IS`), every entry of the key is deleted. An article's body is compared by its name.
    A `heavy` entry sends a text, though, so it goes only once the cloud has that text too: in the row itself, or at a known
-   place of all of its pieces; and an entry of an article whose text this device does not hold, which sends where the text
+   place of all of its pieces in body files the listing shows; and an entry of an article whose text this device does not hold, which sends where the text
    is, goes only once the file says every place this device knows, since the others may know none, or only a file that is gone. A
    `heavy` article entry left behind whose body group equals the cloud row's is turned light (`heavy = 0`). Only equality is tested, never a winner: a
    row equal to one in the cloud carries nothing the cloud's versions do not already add up to, and every receiver
@@ -880,10 +881,15 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   changes no row (`MergeSql.transportPassedOn`).
 - **What a place is worth.** A body file is named as the place of a body only while the listing shows it and every copy is at
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
-  the text is uploaded again. A base or delta naming body files goes up within `KS_BODY_FILE_NAMED_WITHIN_MS` (7 days) of the
-  listing that showed them and of its own creation, which is asked right before its upload: a sync that stood still for longer (a
-  device asleep) fails instead, and the next one looks again. A send to be resumed too late for it is dropped, and the same sync
-  sends its changes anew. A base's segments go up before it without being asked about, since nothing reads them but through it.
+  the text is uploaded again. A base or delta naming body files is begun within `KS_BODY_FILE_NAMED_WITHIN_MS` (5 days) of the listing
+  that showed them (a generation's first base, of the look at where the bodies its device does not hold are), and its
+  upload is over within as long of its own creation, so nothing names a body file older than 25 days,
+  5 days short of the earliest deletion. A send asks both, the latter right before the upload and again after it, before what it
+  carries counts as sent: a sync that stood still for longer (a device asleep) fails instead, and the next one looks again. A
+  send to be resumed too late for it is dropped, and the same sync sends its changes anew. A base's segments go up before it without
+  being asked about, since nothing reads them but through it. A
+  fold asks before it uploads its base; the texts it moved are still in the deltas, which stay as long as one of the base's body
+  files is missing.
 - **Receiving.** The name decides which body wins ("Merge"), so a row without its text decides like one with it, whichever arrives first.
   `articles.held_body_hash` is the name of the text actually stored. While it differs from `body_hash` the article **wants** its
   body: the older text stays readable, and is never sent.
@@ -899,14 +905,14 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   `KS_BODY_FETCH_MAX_REFUSED` (3) of them end the fetch for this sync, and as many the search for places. From the first one
   on, the rest is taken in random order, and a base ends its turn at a refusal, the last allowed one being left to a base
   taken at random, so that the same files failing at every sync never keep the others from being reached for good.
-- **An unusable body file.** One that failed its check, or is of a format only a newer version reads, would be the same if downloaded again. A sync leaves it
+- **An unusable body file.** One that failed its check, is too large to download, or is of a format only a newer version reads, would be the same if downloaded again. A sync leaves it
   alone (`domain/UnusableBodyFiles`) until the listing shows another revision or size, the app reads another format, or a day
   has passed. A copy the storage gave in place of the listed one (Google Drive can, when that is gone) says nothing about it and is not remembered. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
   only spares downloads: it never counts as a lost body.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
-  device tries to fetch it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. That is best effort: with
-  a file the storage refuses then, the body can go. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
+  device fetches it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. While that cannot be had for now, the
+  device stays where it is; one whose files are gone or unusable is passed over. Once the article is visible again — a device that did not know of the deletion stars it, say — it wants its body
   like any other, and the cloud has it, but for that case, even if no device that ever held it still syncs.
 - **Opening an article** whose body is not here fetches it at once (`SyncRepository.fetchBody`), beside a running sync and on a
   metered network too, since the user asked for it. That text is stored first, and shown, and the others wanted of the same file behind it. The neighbours a reader keeps ready are not fetched. If it cannot be had, the reader says why
@@ -1056,7 +1062,12 @@ copy of those rows or texts.
 - **A body file** goes once nothing can name it: the same as for a segment but with `KS_BODY_FILE_GRACE_MS` (30 days) — twice as
   long as anything new may name it —, no listed delta names it, no file of another generation is listed and this device receives from none
   (so a reset's previous data stays recoverable for as long as a listing shows it; one that misses it can start the count, and so the deletion, early), and the pointer is still the one this sync read. Before a device leaves
-  its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay.
+  its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay; a text
+  found only in a file that may go is fetched first, and sent anew. While
+  the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for). A
+  reset that cannot read them for now fails too, with nothing changed, and can be tried again. One that stops later on has already joined
+  its new generation, while the others are still in the one it left, and can move bodies there: until a pointer is known to name
+  its generation, a device looks through the ones it left as well (`ks_body_places_in`).
 
 At most `KS_STALE_DELETE_MAX_PER_SYNC` of each kind go in one sync. The bodies of current versions are never deleted, so the data grows with the library;
 only superseded versions and duplicates are reclaimed.
@@ -2456,10 +2467,9 @@ outlasts `busy_timeout`, a raw `SQLiteException` no caller catches. Searches are
 serialized: they still rely on the rebuild being one atomic transaction plus the `busy_timeout` wait, which holds
 only while the rebuild finishes within `busy_timeout` (see above).
 
-On desktop startup, `FtsManager.ensureIndexed()` (initial creation + unindexed row incremental insert) is called
-from a `runBlocking` in `main.kt` — the window must not open on an absent index. The writer mutex is
-coroutine-based and, that early, can only be held briefly by an `.opml` import dispatched moments before, so
-blocking the main thread on it cannot deadlock. Android instead calls the cheaper `ensureIndexedIfTableAbsent()`
+On desktop startup, `main.kt` creates the table (`FtsManager.createTable()`) before the window opens, which must not
+open on an absent index, and indexes the rows missing from it in the background (`backfillSearchIndex()`): with the pauses
+between its transactions, many of them can take a minute. Android instead calls the cheaper `ensureIndexedIfTableAbsent()`
 on every process start (see "On startup" in [db-schema.md](db-schema.md)'s `articles_fts` section for why). The
 Apple SDK creates the table in `KeryxSdk.start` (best effort) and backfills it from `prepareSearchIndex()`.
 

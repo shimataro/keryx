@@ -10,10 +10,12 @@ import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNREFERENCED
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.isOk
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
@@ -24,6 +26,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /** Folding: the deltas' articles into new segments, their texts into body files, everything else taken over by name. */
@@ -830,12 +833,63 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     @Test
     fun aResetNamesWhereABodyNotHeldIsNow() = slowTest {
         val cloud = FakeCloudStorage()
+        val b = reader("b", cloud)
+        bodyMovedUnseenBy(b, cloud)
+        assertTrue(b.repo.resetCloudData().isOk)
+        assertTheMovedBodyIsKept(b, cloud)
+    }
+
+    /**
+     * b replaces a retired generation, and the receive before that, whose failure does not hold it up, cannot read the bases. Nor
+     * can what is to find out where the body is: the network turns metered as that lists the files and back at the next
+     * listing, or the storage goes on failing. b stays in the generation until it knows.
+     */
+    @Test
+    fun aRepairWaitsUntilItKnowsWhereABodyNotHeldIsNow() = slowTest {
+        for (metered in listOf(true, false)) {
+            val cloud = FakeCloudStorage()
+            val network = Net()
+            val b = device("b", cloud, compactionAllowed = { false }, automaticSyncScopeFlow = network.flow).also { it.sendLimits = LIMITS }
+            bodyMovedUnseenBy(b, cloud)
+            val generation = generationOf(cloud)
+            cloud.plantMarker(generation)
+            val bases = cloud.of(TransportFileKind.BASE).map { it.fileName }
+            var listings = 0
+            cloud.listHook = { network.set(if (++listings == 3 && metered) METERED else NetworkCondition.UNRESTRICTED) }
+            cloud.downloadHook = { if (it in bases && (listings < 3 || !metered)) cloud.queueDownload(Result.Err(CloudStorageException("simulated"))) }
+            val result = b.repo.sync(SyncTrigger.AUTOMATIC)
+            if (metered) assertTrue(result.isOk, "$result") else assertIs<CloudStorageException>(result.errorOrNull)
+            assertTrue(listings >= 3)
+            assertEquals(generation, generationOf(cloud), "metered=$metered")
+            cloud.listHook = null
+            cloud.downloadHook = null
+            network.set(NetworkCondition.UNRESTRICTED)
+            later()
+            b.syncOk()
+            assertTrue(generation != generationOf(cloud))
+            assertTheMovedBodyIsKept(b, cloud)
+        }
+    }
+
+    private suspend fun TestScope.assertTheMovedBodyIsKept(b: SyncDevice, cloud: FakeCloudStorage) {
+        assertTrue(cloud.namedPacks().all { it in cloud.names() })
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+        val fresh = reader("fresh", cloud)
+        later()
+        fresh.syncOk()
+        assertEquals(text(11, 300), fresh.content("a111"))
+    }
+
+    /** Leaves [b] without the text of the hidden article a111, which a fold of another device has moved: b knows only the file it is gone from. */
+    private suspend fun TestScope.bodyMovedUnseenBy(b: SyncDevice, cloud: FakeCloudStorage) {
         val a = folder("a", cloud)
         a.library(12, bytes = 300)
         a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
         a.syncOk()
         val first = cloud.packs().single()
-        val b = reader("b", cloud)
         b.syncOk()
         // It came with the others, in the same file.
         b.exec("INSERT INTO sync_merging DEFAULT VALUES")
@@ -858,16 +912,6 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(first.fileName !in cloud.namedPacks())
         cloud.files.remove(first.fileName)
         later()
-        assertTrue(b.repo.resetCloudData().isOk)
-        assertTrue(cloud.namedPacks().all { it in cloud.names() })
-        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
-        later()
-        b.syncOk()
-        assertEquals(text(11, 300), b.content("a111"))
-        val fresh = reader("fresh", cloud)
-        later()
-        fresh.syncOk()
-        assertEquals(text(11, 300), fresh.content("a111"))
     }
 
     /**
@@ -908,7 +952,7 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * As above, but the file the body was in is still there when the reset begins, about to be deleted by a device that has
      * already looked at the pointer: the new generation names the file the body was moved to as well, also if a later listing
-     * misses that one, and a lookup by name with it.
+     * misses that one, and a lookup by name with it. A reset that cannot read for now where that is changes nothing.
      */
     @Test
     fun aResetNamesNoFileAloneThatMayBeDeletedMeanwhile() = slowTest {
@@ -942,6 +986,11 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             a.pass(24)
             assertTrue(first in cloud.packs())
             later()
+            val names = cloud.names().toSet()
+            b.cloudOverride = { Unreachable(cloud, listOf(cloud.newestBase())) }
+            assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+            assertEquals(names, cloud.names().toSet())
+            b.cloudOverride = null
             val hidden = mutableSetOf<String>()
             val (base, moved) = cloud.newestBase() to cloud.namedPacks()
             if (lagging) {
@@ -964,7 +1013,8 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * The one file with a text the resetting device names but does not hold is about to go, since the others have a newer
-     * version of it: the text is fetched first, and the new generation has it in a file of its own.
+     * version of it: the text is fetched first, and the new generation has it in a file of its own. A reset that cannot read
+     * it for now changes nothing.
      */
     @Test
     fun aResetFetchesATextWhoseOnlyFileMayBeDeletedMeanwhile() = slowTest {
@@ -995,6 +1045,11 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         a.pass(24)
         assertTrue(first in cloud.packs())
         later()
+        val names = cloud.names().toSet()
+        b.cloudOverride = { Unreachable(cloud, listOf(first.fileName)) }
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        assertEquals(names, cloud.names().toSet())
+        b.cloudOverride = null
         assertTrue(b.repo.resetCloudData().isOk)
         assertTrue(first !in cloud.packs())
         b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
@@ -1004,6 +1059,86 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         val c = folder("c", cloud)
         c.syncOk()
         assertEquals(text(11, 300), c.content("a111"))
+    }
+
+    /** Where a body not held here is was looked up weeks ago, once a reset goes on after standing still: it may be gone. */
+    @Test
+    fun aResetThatStoodStillSinceItLookedThePlacesUpIsNoReset() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val b = folder("b", cloud)
+        b.syncOk()
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        later()
+        val (left, pointer) = b.generation() to cloud.files.getValue("keryx-sync.json").rev
+        // Only until it has joined the new generation: the time from there on is asked about on its own.
+        cloud.listHook = { if (b.generation() == left) now += KS_BODY_FILE_NAMED_WITHIN_MS + 1 }
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        assertEquals(pointer, cloud.files.getValue("keryx-sync.json").rev)
+        assertEquals(1, cloud.of(TransportFileKind.BASE).size)
+        cloud.listHook = null
+        assertTrue(b.repo.resetCloudData().isOk)
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
+    }
+
+    /**
+     * A reset that stopped after it had joined its new generation looks the places up in the one the others are still in: a text
+     * moved there meanwhile is in no file this device knows of.
+     */
+    @Test
+    fun aResetTriedAgainFindsATextMovedSinceTheFirstTry() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(12, bytes = 300)
+        a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+        a.syncOk()
+        val first = cloud.packs().single()
+        val b = device("b", cloud, compactionAllowed = { false }) { _, _ -> }.also { it.sendLimits = LIMITS }
+        b.syncOk()
+        b.exec("INSERT INTO sync_merging DEFAULT VALUES")
+        b.exec("UPDATE articles SET content = NULL, held_body_hash = NULL WHERE id = 'a111'")
+        b.exec("DELETE FROM sync_merging")
+        later()
+        val left = b.generation()
+        cloud.listHook = { if (b.generation() == left) now += KS_BODY_FILE_NAMED_WITHIN_MS + 1 }
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        cloud.listHook = null
+        // The second try has sent its base, but cannot replace the pointer.
+        cloud.queueUpload(Result.Err(CloudStorageException("offline")))
+        assertIs<CloudStorageException>(b.repo.resetCloudData().errorOrNull)
+        assertEquals(2, cloud.of(TransportFileKind.BASE).size)
+        assertTrue(b.generation() != left)
+
+        repeat(10) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+        later()
+        a.syncOk()
+        a.fold()
+        a.replaceRows(2)
+        assertEquals(left, a.generation())
+        val folded = cloud.of(TransportFileKind.BASE).filter { it.generation == left }.maxBy { it.createdAt }
+        assertTrue(first.fileName !in cloud.query(folded.fileName, "SELECT name FROM ks_body_file"))
+        cloud.files.remove(first.fileName)
+
+        assertTrue(b.repo.resetCloudData().isOk)
+        // Also a device that has nothing but the new generation's base.
+        val c = folder("c", cloud)
+        c.syncOk()
+        c.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        c.syncOk()
+        assertEquals(text(11, 300), c.content("a111"))
+        b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+        later()
+        b.syncOk()
+        assertEquals(text(11, 300), b.content("a111"))
     }
 
     /** Nothing names the files a fold's bodies went into before its base does: one that stood still for weeks may name none. */

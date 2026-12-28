@@ -41,6 +41,7 @@ import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.LocalSettings
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.emptyTempDir
 import works.merc.keryx.app.inMemoryDb
 import works.merc.keryx.app.multiProviderCloudSession
 import works.merc.keryx.app.platform.AppDirs
@@ -121,6 +122,7 @@ class CloudConnectionServiceTest {
         notificationCenter = notifications,
         localDbPath = "unused",
         tempDir = "unused",
+        dataDir = emptyTempDir(),
     )
 
     private fun cloudSession(tokenStorage: FakeTokenStorage, settings: SettingsRepository): CloudSession {

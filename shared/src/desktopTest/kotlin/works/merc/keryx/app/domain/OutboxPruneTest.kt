@@ -490,15 +490,20 @@ class OutboxPruneTest {
             *OutboxPruneFixture.TRANSPORT_STATEMENTS.toTypedArray(),
         )
 
-        DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+        DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements())
 
         assertEquals(OutboxPruneFixture.EXPECTED_OUTBOX, TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY))
     }
 
     @Test
     fun aBodyIsStillSentUntilTheCloudHasItsTextAndNotJustItsName() {
-        fun outboxAfter(vararg localArticle: String, cloudHasText: Boolean, cloud: List<String> = emptyList()): List<String> {
-            val local = TransportFixtures.localDb(TransportFixtures.feed("f1"), *localArticle)
+        fun outboxAfter(
+            vararg localRows: String,
+            cloudHasText: Boolean,
+            cloud: List<String> = emptyList(),
+            gone: List<BodyFileName> = emptyList(),
+        ): List<String> {
+            val local = TransportFixtures.localDb(TransportFixtures.feed("f1"), *localRows)
             TransportFixtures.exec(local, "DELETE FROM sync_outbox", "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)")
             val transport = TransportFixtures.transportFile(
                 TransportFixtures.deltaName(TransportFixtures.DEV_A, 1),
@@ -506,7 +511,7 @@ class OutboxPruneTest {
                 if (cloudHasText) TransportFixtures.article("a1", "f1", content = "c") else TransportFixtures.article("a1", "f1", namesContent = "c"),
                 *cloud.toTypedArray(),
             )
-            DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
+            DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements(gone))
             return TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY)
         }
         val held = TransportFixtures.article("a1", "f1", content = "c")
@@ -516,9 +521,19 @@ class OutboxPruneTest {
         val pack = BodyFileName(1, 1, "ab".repeat(16))
         val piece = placeRow(storedBody("c"), pack, seq = 0, count = 2)
         assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false, cloud = listOf(piece)))
-        assertEquals(emptyList(), outboxAfter(held, cloudHasText = false, cloud = listOf(piece, placeRow(storedBody("c"), pack, seq = 1, count = 2))))
-        // A device without the named text has nothing the cloud lacks.
-        assertEquals(emptyList(), outboxAfter(TransportFixtures.article("a1", "f1", namesContent = "c"), cloudHasText = false))
+        val whole = listOf(piece, placeRow(storedBody("c"), pack, seq = 1, count = 2))
+        assertEquals(emptyList(), outboxAfter(held, cloudHasText = false, cloud = whole))
+        // Not if that file is gone: a send that stood still for weeks leaves such a row, which its device receives itself.
+        assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false, cloud = whole, gone = listOf(pack)))
+        // A device without the named text has nothing the cloud lacks, unless it knows of a place the cloud does not name:
+        // another one there may be of a file that is gone.
+        val named = TransportFixtures.article("a1", "f1", namesContent = "c")
+        assertEquals(emptyList(), outboxAfter(named, cloudHasText = false))
+        val other = BodyFileName(2, 1, "cd".repeat(16))
+        val known = "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('${storedBody("c").hash}', 0, 1, '${other.fileName}')"
+        val first = placeRow(storedBody("c"), pack, seq = 0, count = 1)
+        assertEquals(listOf("articles|a1||1"), outboxAfter(named, known, cloudHasText = false, cloud = listOf(first)))
+        assertEquals(emptyList(), outboxAfter(named, known, cloudHasText = false, cloud = listOf(first, placeRow(storedBody("c"), other, seq = 0, count = 1))))
     }
 
     private companion object {

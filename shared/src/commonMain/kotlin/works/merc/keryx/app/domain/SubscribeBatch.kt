@@ -40,7 +40,7 @@ internal class SubscribeBatch(private val lock: Mutex = Mutex()) {
     class Observed<T>(val writes: Int, val value: T)
 
     private var committed = 0
-    private val contents = HashMap<String, Recorded<FeedRepository.FeedValues>>()
+    private val contents = HashMap<String, Recorded<FeedRepository.ContentBaseline>>()
     private val favicons = HashMap<String, Recorded<String?>>()
 
     /**
@@ -60,7 +60,7 @@ internal class SubscribeBatch(private val lock: Mutex = Mutex()) {
      * The content (favicon blanked) the batch last wrote to [feedId], if it did so after a prefetch
      * that had seen [observedWrites] committed writes.
      */
-    fun contentWrittenAfter(feedId: String, observedWrites: Int): FeedRepository.FeedValues? =
+    fun contentWrittenAfter(feedId: String, observedWrites: Int): FeedRepository.ContentBaseline? =
         contents[feedId]?.takeIf { it.writeNumber > observedWrites }?.value
 
     /** As [contentWrittenAfter], for the favicon; `null` when there is no such write. */
@@ -73,7 +73,7 @@ internal class SubscribeBatch(private val lock: Mutex = Mutex()) {
      */
     fun record(
         feedId: String,
-        content: FeedRepository.FeedValues,
+        content: FeedRepository.ContentBaseline,
         replacedContent: Boolean,
         favicon: String?,
         replacedFavicon: Boolean,

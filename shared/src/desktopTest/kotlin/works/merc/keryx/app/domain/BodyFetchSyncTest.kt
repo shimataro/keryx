@@ -17,10 +17,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
@@ -29,6 +32,7 @@ import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNUSABLE_BODY_FILES
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.UNUSABLE_BODY_FILE_RETRY_MS
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
@@ -46,6 +50,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -240,6 +245,34 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.put(pack.fileName, sound)
         c.syncLater()
         assertEquals("text", c.content("a1"), "another copy is another chance")
+    }
+
+    /**
+     * A listing need not tell that a file is larger than any download may be; every try is then cut off at the same place, so
+     * waiting for it would keep a reset, which is to leave such data behind, from ever ending. A file that cannot be reached
+     * is waited for.
+     */
+    @Test
+    fun aBodyFileTooLargeToDownloadIsLeftAloneAndHoldsNoResetUp() = runTest {
+        val cloud = newCloud()
+        val (c, pack, downloads) = withUnusableFile(cloud)
+        val counted = cloud.downloadHook
+        var failure: CloudStorageException = CloudDownloadTooLargeException("too large")
+        cloud.downloadHook = {
+            counted?.invoke(it)
+            if (it == pack.fileName) cloud.queueDownload(Result.Err(failure))
+        }
+        c.syncOk()
+        assertEquals(1, downloads())
+        c.syncLater()
+        assertEquals(1, downloads(), "the listed copy stays too large")
+        // No base names the file, and it is no longer new, so it may go any time: a reset is to have its text first.
+        now += KS_BODY_FILE_GRACE_MS
+        failure = CloudStorageException("offline")
+        assertIs<CloudStorageException>(c.repo.resetCloudData().errorOrNull)
+        failure = CloudDownloadTooLargeException("too large")
+        assertNull(c.repo.resetCloudData().errorOrNull)
+        assertEquals(listOf("a1"), c.wanting())
     }
 
     @Test
@@ -847,6 +880,47 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
     }
 
+    /** The reader sees the text as soon as it is committed, by a read of its own, and may move on before the fetch gets to say so. */
+    @Test
+    fun theOthersOfAFileAreStoredThoughTheReaderMovedOnRightAfterTheCommitOfItsText() = runTest {
+        val cloud = newCloud()
+        lateinit var fetch: Deferred<BodyProblem?>
+        val c = plainDevice("c", cloud, hook = { point, _ -> if (point == SyncHookPoint.AFTER_BODY_STORE) fetch.cancel().also { yield() } })
+        c.syncOk()
+        val bodies = (1..4).map { storedBody("needle$it") }
+        c.wantBodies(bodies, cloud.plantBodies(1, *bodies.map { it to null }.toTypedArray()))
+        fetch = async(start = CoroutineStart.LAZY) { c.repo.fetchBody(bodies.first().hash) }
+        assertFailsWith<CancellationException> { fetch.await() }
+        testScheduler.runCurrent()
+        assertEquals(emptyList(), c.wanting())
+        assertEquals(4, (1..4).sumOf { c.searchIds("needle$it").size })
+    }
+
+    @Test
+    fun movingOnToAnotherArticleStopsTheDownload() = runTest {
+        val cloud = newCloud()
+        val (c, pack) = withoutText(cloud, Net())
+        val reached = CompletableDeferred<Unit>()
+        var stopped = false
+        cloud.downloadHook = { name ->
+            if (name == pack.fileName) {
+                reached.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    stopped = true
+                }
+            }
+        }
+        val fetch = async { c.repo.fetchBody(storedBody("needle").hash) }
+        reached.await()
+        fetch.cancel()
+        testScheduler.runCurrent()
+        assertTrue(stopped)
+        assertNull(c.content("a1"))
+        assertTrue(c.tempDir.list().orEmpty().none { it.startsWith("ks-opened-body") })
+    }
+
     /** Articles (each called by its body's hash) that name [bodies], kept in [pack], without holding them. */
     private fun SyncDevice.wantBodies(bodies: List<StoredBody>, pack: BodyFileName) = db.transaction {
         db.insertFeed("wanting")
@@ -873,7 +947,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         val reads = CountingSqlDriver(c.driver)
         val fetcher = BodyFetcher(reads, c.tempDir.absolutePath, clock = { now })
 
-        assertNull(fetcher.fetchOne(cloud, opened.hash) {})
+        assertNull(fetcher.fetchOne(cloud, opened.hash, {}, {}))
         assertTrue(reads.rows < 20, "${reads.rows} rows read")
         fetcher.fetchWanted(cloud, emptyMap(), mayTransfer = { false })
         fetcher.lacksPlace(emptySet())
@@ -885,6 +959,42 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         }.filterValues { plan -> plan.any { it.startsWith("SCAN articles") && "idx_articles_body_wanted" !in it || "idx_articles_published" in it } }
         assertEquals(emptyMap(), scans)
         assertTrue(reads.statements.any { "ORDER BY published_at" in it })
+    }
+
+    /** Whichever file is tried last: one that only a newer build reads must not hide that another may be had later. */
+    @Test
+    fun aTextThatMayBeHadLaterKeepsADeviceWhereItIsWhateverElseCannotBeHad() = runTest {
+        for (unreachableFirst in listOf(true, false)) {
+            val cloud = newCloud()
+            val c = plainDevice("c$unreachableFirst", cloud)
+            c.syncOk()
+            val (unreachable, newer) = listOf(storedBody("one"), storedBody("two")).sortedBy { it.hash }.let { if (unreachableFirst) it else it.reversed() }
+            val refused = cloud.plantBodies(1, unreachable to null)
+            c.wantBodies(listOf(unreachable), refused)
+            c.wantBodies(listOf(newer), cloud.plantBodies(2, newer to null, version = TransportSchema.VERSION + 1))
+            cloud.downloadHook = { if (it == refused.fileName) cloud.queueDownload(Result.Err(CloudStorageException("offline"))) }
+            val left = BodyFetcher(c.driver, c.tempDir.absolutePath, clock = { now }).fetchLeaving(cloud, emptyMap(), emptySet()) { true }
+            assertIs<CloudStorageException>(left.failure, "unreachable first: $unreachableFirst")
+        }
+    }
+
+    /** A file refused does not matter once another one had its body, whatever else is gone for good. */
+    @Test
+    fun aRefusalMadeGoodByAnotherFileKeepsNoDeviceWhereItIs() = runTest {
+        val cloud = newCloud()
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        val had = storedBody("had")
+        val (refused, other) = listOf(cloud.plantBodies(1, had to null), cloud.plantBodies(2, had to null, storedBody("more") to null)).sortedBy { it.fileName }
+        c.wantBodies(listOf(had), refused)
+        c.driver.execute(null, "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('${had.hash}', 0, 1, '${other.fileName}')", 0)
+        c.wantBodies(listOf(storedBody("gone")), BodyFileName(1, 300, "0".repeat(TRANSPORT_HASH_HEX_DIGITS)))
+        var refusals = 0
+        cloud.downloadHook = { if (it == refused.fileName) { refusals++; cloud.queueDownload(Result.Err(CloudStorageException("offline"))) } }
+        val left = BodyFetcher(c.driver, c.tempDir.absolutePath, clock = { now }).fetchLeaving(cloud, emptyMap(), emptySet()) { true }
+        assertEquals(1, refusals)
+        assertTrue(left.stored)
+        assertNull(left.failure)
     }
 
     @Test

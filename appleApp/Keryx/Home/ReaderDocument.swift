@@ -79,17 +79,18 @@ struct ReaderDocument: Sendable {
     /// indicator stays up after it has parsed (`ReaderLoadingIndicator`, `:shared`). False for every
     /// other document.
     var bodyPending = false
-    /// Whether this says why the article's text could not be fetched.
-    var showsProblem = false
+    /// Whether this is the article's header standing in for the article, with or without why its text could not be fetched.
+    var standsIn = false
 
     /// Held only until the first build lands (a few milliseconds after the reader appears);
     /// `ArticleWebView` loads nothing for it.
     static let empty = ReaderDocument(html: "")
 
     /// Whether a pager page has anything to build a document of, with `shown` on it now. The header of an article whose text is not
-    /// here is shown only with why it cannot be had, and over that notice while the text is tried again.
+    /// here is shown first with why it cannot be had; from then on the page follows it, while the text is tried again too. An
+    /// article once built stays when its held copy is dropped.
     static func pagerPageHasContent(hasArticle: Bool, hasHeader: Bool, hasProblem: Bool, shown: ReaderDocument) -> Bool {
-        hasArticle || (hasHeader && (hasProblem || shown.showsProblem))
+        hasArticle || (hasHeader && (hasProblem || shown.standsIn))
     }
 
     /// Renders the document off the main actor — wrapping a whole article body is expensive.
@@ -130,9 +131,9 @@ struct ReaderDocument: Sendable {
         case .placeholder:
             return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
         case let .header(header, _, problemMessage?):
-            return ReaderDocument(html: notice(header, message: problemMessage), articleId: header.articleId, showsProblem: true)
+            return ReaderDocument(html: notice(header, message: problemMessage), articleId: header.articleId, standsIn: true)
         case let .header(header, bodyPending, nil):
-            return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId, bodyPending: bodyPending)
+            return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId, bodyPending: bodyPending, standsIn: true)
         case let .article(header, row, noContentMessage):
             let body = row.readerBody()
             if let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

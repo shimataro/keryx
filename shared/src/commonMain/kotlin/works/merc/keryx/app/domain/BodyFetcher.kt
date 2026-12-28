@@ -15,8 +15,11 @@ import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
+import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
+import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.runCatchingUnlessCancelled
@@ -96,6 +99,9 @@ internal class BodyFetcher(
         /** Why a file could not be had, as far as that says more than that it is not there; the latest one. */
         var problem: BodyProblem? = null
             private set
+
+        /** By file: why it could not be had, where that may be gone at the next try. */
+        val passing = mutableMapOf<BodyFileName, BodyProblem>()
         private var next = 0
 
         /** The unpacked file, downloading it first; `null` when it cannot be had. */
@@ -127,14 +133,20 @@ internal class BodyFetcher(
                 if (downloaded is Result.Err) {
                     if (downloaded.exception is CloudDownloadNotSavedException) {
                         Log.warn(TAG, "Sync: body file $name could not be saved; the next sync tries again: ${downloaded.exception.message}")
-                        return refusedFor(BodyProblem.LOCAL_FAULT)
+                        return refusedFor(name, BodyProblem.LOCAL_FAULT)
+                    }
+                    if (downloaded.exception is CloudDownloadTooLargeException) {
+                        // Larger than the listing told, if it told: every try is cut off at the same place.
+                        Log.warn(TAG, "Sync: body file $name is larger than any has: ${downloaded.exception.message}")
+                        if (entry != null && !another) onUnusable(name, entry)
+                        return false
                     }
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
                     // all, but not that of several in one call.
                     val lookup = cloud.metadata(cloudPathOf(name.fileName))
                     if (lookup !is Result.Ok || lookup.value != null) {
                         val failure = (lookup as? Result.Err)?.exception ?: downloaded.exception
-                        refusedFor(if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE)
+                        refusedFor(name, if (failure is CloudAuthException) BodyProblem.SIGN_IN_NEEDED else BodyProblem.UNREACHABLE)
                     }
                     Log.warn(TAG, "Sync: body file $name could not be downloaded; the next sync tries again: ${downloaded.exception.message}")
                     return false
@@ -148,13 +160,13 @@ internal class BodyFetcher(
                 } catch (e: Exception) {
                     // A local fault (a disk with no room for this file, say).
                     Log.warn(TAG, "Sync: body file $name could not be unpacked; the next sync tries again", e)
-                    return refusedFor(BodyProblem.LOCAL_FAULT)
+                    return refusedFor(name, BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict == TransportValidation.Valid) return true
                 if (verdict is TransportValidation.Undetermined) {
                     // Not shown to be the file's fault.
                     Log.warn(TAG, "Sync: body file $name could not be checked; the next sync tries again: ${verdict.reason}")
-                    return refusedFor(BodyProblem.LOCAL_FAULT)
+                    return refusedFor(name, BodyProblem.LOCAL_FAULT)
                 }
                 if (verdict is TransportValidation.TooNew) {
                     problem = BodyProblem.NEWER_VERSION
@@ -170,8 +182,9 @@ internal class BodyFetcher(
         }
 
         /** A failure that may be this file's alone — another can be smaller, say — but not that of several in one call. */
-        private fun refusedFor(why: BodyProblem): Boolean {
+        private fun refusedFor(name: BodyFileName, why: BodyProblem): Boolean {
             problem = why
+            passing[name] = why
             if (++refused >= KS_BODY_FETCH_MAX_REFUSED) blocked = true
             return false
         }
@@ -239,21 +252,38 @@ internal class BodyFetcher(
         }.onFailure { Log.warn(TAG, "The unusable body files could not be recorded; the next sync downloads them once more", it) }
     }
 
+    /** What [fetchLeaving] did: whether it [stored] any body, and why one it left could not be had for now, if that is why. */
+    class FetchedLeaving(val stored: Boolean, val failure: KeryxException?)
+
     /**
      * Fetches every body some article wants, a hidden one's included, that is not wholly in files of [staying], from wherever
-     * it is known to be, and returns whether it stored any, as [fetchWanted].
+     * it is known to be. One whose files are gone, or unusable, is left without a failure: trying again would find the same.
      */
     suspend fun fetchLeaving(
         cloud: CloudStorage,
         listed: Map<BodyFileName, CloudFileEntry>,
         staying: Set<BodyFileName>,
         mayTransfer: suspend () -> Boolean,
-    ): Boolean {
+    ): FetchedLeaving {
         val leaving = lacking(staying)
-        if (leaving.isEmpty()) return false
+        if (leaving.isEmpty()) return FetchedLeaving(stored = false, failure = null)
         val files = Files(cloud, listed)
         try {
-            return Pass(files, places(), mutableSetOf()).run(leaving, mayTransfer)
+            val places = places()
+            val stored = Pass(files, places, mutableSetOf()).run(leaving, mayTransfer)
+            val left = lacking(staying)
+            // A file refused does not matter once another one had its bodies. After too many, the rest was not tried.
+            val problem = when {
+                left.isEmpty() -> null
+                files.blocked -> files.passing.values.last()
+                else -> left.firstNotNullOfOrNull { hash -> places[hash].orEmpty().firstNotNullOfOrNull { files.passing[it.pack] } }
+            }
+            val failure = when (problem) {
+                null -> null
+                BodyProblem.SIGN_IN_NEEDED -> CloudAuthException("A body file about to go could not be read")
+                else -> CloudStorageException("A body file about to go could not be read")
+            }
+            return FetchedLeaving(stored, failure)
         } finally {
             files.discard(files.unpacked.keys.toList())
         }
@@ -265,14 +295,15 @@ internal class BodyFetcher(
      * bodies wanted that its file holds are stored as well, behind it. Safe to run beside a sync: what is stored is found by
      * its hash, in one transaction, and both store the same.
      *
-     * [onStored] is called right after each commit that stored something, with the hashes, before anyone hears of it: whoever
-     * asked need not wait for the other bodies, and may be cancelled by the very change it sees.
+     * [onStore] is called with the hashes right before each commit that stores something, and [onStored] right after it, before
+     * anyone is told of it: whoever asked need not wait for the other bodies, and may be gone by the very change it sees —
+     * as early as between the commit and [onStored], when it reads the database for another reason.
      */
-    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? {
+    suspend fun fetchOne(cloud: CloudStorage, hash: String, onStore: (Set<String>) -> Unit, onStored: (Set<String>) -> Unit): BodyProblem? {
         val files = Files(cloud, emptyMap(), "ks-opened-body-${opened.updateAndGet { it + 1 }}")
         return try {
             runCatchingUnlessCancelled {
-                if (isWanted(hash)) Pass(files, places(hash), mutableSetOf(), onStored).run(listOf(hash)) { true }
+                if (isWanted(hash)) Pass(files, places(hash), mutableSetOf(), onStore, onStored).run(listOf(hash)) { true }
                 if (isWanted(hash)) files.problem ?: BodyProblem.NOT_FOUND else null
             }.getOrElse { e ->
                 Log.warn(TAG, "An opened article's text could not be fetched; the next sync tries again", e)
@@ -335,6 +366,7 @@ internal class BodyFetcher(
         private val files: Files,
         private val places: Map<String, List<Place>>,
         private val settled: MutableSet<String>,
+        private val onStore: (Set<String>) -> Unit = {},
         private val onStored: (Set<String>) -> Unit = {},
     ) {
         /** Set when no further file can be had now: the network does not allow it, or the storage is not reachable. */
@@ -430,8 +462,15 @@ internal class BodyFetcher(
             if (sound.isEmpty()) return
             currentCoroutineContext().ensureActive()
             testHook()?.invoke(SyncHookPoint.BEFORE_BODY_STORE, pack.fileName)
-            if (storeInRows(sound, onStored)) stored = true
-            sound.mapTo(settled) { it.hash }
+            val hashes = sound.mapTo(mutableSetOf()) { it.hash }
+            onStore(hashes)
+            if (storeInRows(sound)) {
+                testHook()?.invoke(SyncHookPoint.AFTER_BODY_STORE, pack.fileName)
+                onStored(hashes)
+                _storedBodies.update { it + 1 }
+                stored = true
+            }
+            settled += hashes
         }
     }
 
@@ -476,10 +515,10 @@ internal class BodyFetcher(
     /**
      * Stores each of [bodies] in the rows that name it and do not hold it, in one transaction, and registers them for the
      * search index. Wrapped in `sync_merging`, so nothing is recorded in the outbox: every device can fetch the same.
-     * Returns whether any row changed, having called [onStored] first if so.
+     * Returns whether any row changed.
      */
-    private fun storeInRows(bodies: List<StoredBody>, onStored: (Set<String>) -> Unit): Boolean {
-        val changed = transacter.transactionWithResult {
+    private fun storeInRows(bodies: List<StoredBody>): Boolean =
+        transacter.transactionWithResult {
             driver.execute(null, "INSERT INTO sync_merging (flag) VALUES (1);", 0)
             var rows = 0L
             for (body in bodies) {
@@ -502,12 +541,6 @@ internal class BodyFetcher(
             driver.execute(null, "DELETE FROM sync_merging;", 0)
             rows > 0
         }
-        if (changed) {
-            onStored(bodies.mapTo(mutableSetOf()) { it.hash })
-            _storedBodies.update { it + 1 }
-        }
-        return changed
-    }
 
     /**
      * The bodies visible articles want, the newest article's first. The index is named: for the order, SQLite would otherwise
