@@ -415,6 +415,34 @@ Classification" in [sync-architecture.md](sync-architecture.md) — including th
 in-transaction checks — and the FTS rule that the merge is followed by the `search_text` recomputation and
 `indexMissing()`.
 
+## The daily rebuild of the search index holds the database for its whole length
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed. Indexing new articles, which a sync can bring by the tens of thousands, is done in short transactions
+(`FtsManager.indexMissing`); the daily rebuild is not.
+
+### Symptom
+
+With very many articles, a change made or a search run while the index is being rebuilt can wait longer than `busy_timeout` (5 s). The change is
+then reported as a local-write failure and undone, and the search shows no hits.
+
+### Diagnosis
+
+`FtsManager.rebuildIndex` runs FTS5's `'rebuild'`, a single statement that indexes every article again, in one transaction. It starts
+only while the app is idle, at most once a day, but nothing keeps the user from acting while it runs. How long it takes has not
+been measured; indexing 20,000 articles of 6 KB in one transaction took 39 s on a desktop.
+
+### Why it is not closed
+
+`'rebuild'` cannot be cut into parts, and the article text it replaces is no longer known, which an external-content index needs
+to take a single row out.
+
+### What a real fix would need
+
+Keeping, for each indexed article, the text it was indexed with (or a mark set by every change of it), so that only stale rows are
+indexed anew, some at a time; or building a second index beside the live one and switching over.
+
 ## `tags.v2_id` / `folders.v2_id` are temporary and must be removed eventually
 
 **Triage**: `Expires over time`

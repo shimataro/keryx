@@ -557,7 +557,8 @@ const val SYNC_STATE_KS_RESET_SINCE = "ks_reset_since"
 const val SYNC_STATE_KS_RECEIVED_AT_EARLIER = "ks_received_at"
 
 /**
- * How many body files a sync may be refused before it takes the storage not to serve any and downloads no more of them.
+ * How many body files a sync may fail to download, save or check before it takes the next ones to fail as well and downloads
+ * no more of them.
  * Looking for places, it may be refused as many bases and segments, counted on their own: body files refused at every sync
  * must not keep the places of other bodies from being found.
  */
@@ -572,6 +573,16 @@ const val SYNC_STATE_KS_BODY_PLACES_READ = "ks_body_places_read"
 
 /** How many names no listing shows any more [SYNC_STATE_KS_BODY_PLACES_READ] keeps; one dropped is only read once more. */
 const val KS_BODY_PLACES_READ_UNLISTED_MAX = 100
+
+/**
+ * The listed body files that failed their check, or are of a format only a newer version reads (JSON; see
+ * `domain/UnusableBodyFiles`): a sync does not download them again for [UNUSABLE_BODY_FILE_RETRY_MS]. Decides nothing else;
+ * above all it does not make a body lost.
+ */
+const val SYNC_STATE_KS_UNUSABLE_BODY_FILES = "ks_unusable_body_files"
+
+/** How long [SYNC_STATE_KS_UNUSABLE_BODY_FILES] keeps a sync from trying the same copy of a body file again. */
+const val UNUSABLE_BODY_FILE_RETRY_MS = 24L * 60 * 60 * 1000
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"
@@ -698,7 +709,8 @@ const val SYNC_STATE_KS_TRAILING_RECEIVE = "ks_trailing_receive"
 const val SYNC_STATE_KS_DEPARTURE_COPIES = "ks_departure_copies"
 
 /**
- * Present (`"1"`) from a merge's commit — written in the merge's own transaction — until the search
+ * Present from the commit of a merge or of stored bodies — written in that transaction, which counts its value up
+ * (`MARK_INDEX_PENDING_SQL`) — until the search
  * index has caught up with it (`FtsManager.indexMissing()`), so an indexing failure after the commit is
  * retried by the next sync even when it has nothing to merge. No `ks_` prefix: the work belongs to the
  * local search index and survives a disconnect.
@@ -779,6 +791,15 @@ const val READER_HEADER_FIRST_GRACE_MS = 50L
  * list with a held key does not start a download for each article passed.
  */
 const val OPENED_BODY_FETCH_DELAY_MS = 200L
+
+/**
+ * How long to wait before reading the row of an article whose text is awaited again, once reading it failed (a merge holding
+ * the database, say); doubled after each further failure up to [OPENED_BODY_REREAD_MAX_MS].
+ */
+const val OPENED_BODY_REREAD_INITIAL_MS = 1_000L
+
+/** The longest wait of [OPENED_BODY_REREAD_INITIAL_MS]. */
+const val OPENED_BODY_REREAD_MAX_MS = 30_000L
 
 /**
  * How long the article reader's document may take to parse before the reader shows its loading

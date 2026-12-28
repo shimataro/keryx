@@ -24,7 +24,9 @@ add it to a `.sq` file. The **live table is never dropped**, and the index
 tables only (`DeltaExporter` / `DeltaExportSql`, `BaseExporter`, `BodyFiles`) — so nothing
 needs dropping anywhere and a concurrent search never hits `no such table`. Hot paths (feed refresh, sync merge) index new
 rows incrementally via `FtsManager.indexMissing()` — never a full `'rebuild'`,
-which is O(all indexed text) and would block/zero-out concurrent searches. The
+which is O(all indexed text) and would block/zero-out concurrent searches. `indexMissing()` works in
+short transactions with a pause between them (`INDEX_BATCH_*`), each checking its rows again: keep it that way, since
+one transaction over a first sync's articles outlasts everyone's `busy_timeout`. The
 whole index is only rebuilt in the rare healing pass: a once-per-24h idle pass
 (`maybeRebuildFtsIndex` in commonMain's `domain/StartupMaintenanceTasks.kt`, gated on
 `lastFtsRebuiltAt` + `ActivityCenter` idle — no sync, no feed refresh, and no

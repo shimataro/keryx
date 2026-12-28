@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -210,6 +211,9 @@ internal enum class SyncHookPoint {
      * lost where it does so; the join that leaves it is next.
      */
     BEFORE_LEAVING_JOIN,
+
+    /** The search index has caught up with a merge or with stored bodies; clearing the mark that asked for it is next. */
+    BEFORE_INDEX_MARK_CLEARED,
 }
 
 /**
@@ -347,7 +351,7 @@ internal class DeltaSync(
 
     private val bodyUploader = BodyUploader(db, driver, tempDir, clock, testHook = { testHook })
 
-    private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
+    private val bodyFetcher = BodyFetcher(driver, tempDir, clock, testHook = { testHook })
 
     /** Names the bodies stored without a hash, before anything of them is sent or compared. */
     private val bodyHashes = ArticleBodyHashes(driver)
@@ -1856,17 +1860,18 @@ internal class DeltaSync(
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
 
+    /** [BodyFetcher.storedBodies]. */
+    val storedBodies: StateFlow<Int> get() = bodyFetcher.storedBodies
+
     /** Fetches the body [hash] of an article the user opened ([BodyFetcher.fetchOne]); may run beside a sync. */
-    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String): Result<Boolean> = bodyFetcher.fetchOne(cloud, hash)
+    suspend fun fetchOpenedBody(cloud: CloudStorage, hash: String, onStored: (Set<String>) -> Unit): BodyProblem? =
+        bodyFetcher.fetchOne(cloud, hash, onStored)
 
     /**
      * Makes what [fetchOpenedBody] stored searchable. [SYNC_STATE_INDEX_PENDING] stays, so the next sync does it if this
      * fails or is cut short.
      */
-    suspend fun indexOpenedBody() {
-        ftsManager.indexMissing()
-        driver.notifyListeners("articles")
-    }
+    suspend fun indexOpenedBody() = indexMissing()
 
     /** What one sync's search for the places of bodies ([rereadBodyLocations]) met, over all its calls. */
     private class PlaceSearch {
@@ -4579,22 +4584,36 @@ internal class DeltaSync(
      * Step 5's indexing: `indexMissing()` recomputes the search_text of the rows a merge registered in
      * `ks_search_pending` before it indexes anything, so they are indexed with their real text. Only
      * once it succeeds is [SYNC_STATE_INDEX_PENDING] cleared; a failure — never the cloud's fault —
-     * leaves it for the next sync to retry.
+     * leaves it for the next sync to retry. It stays, too, if it was set anew meanwhile — an opened article's body
+     * ([fetchOpenedBody]) is stored beside a sync — or if a row is still pending: it has the value read before the indexing
+     * only while nothing was stored since, as every marking changes it ([MARK_INDEX_PENDING_SQL]).
      */
     private suspend fun finishIndexing(): Result<Unit> {
         setPhase(SyncPhase.INDEXING)
+        val mark = state(SYNC_STATE_INDEX_PENDING)
         try {
-            ftsManager.indexMissing()
+            indexMissing()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             Log.error(TAG, "Indexing merged articles failed; the next sync retries it", e)
             return Result.Err(CloudStorageException("Indexing merged articles failed: ${e.message}"))
         }
-        // A search showing re-runs on an `articles` change: now it finds the merged rows indexed.
-        driver.notifyListeners("articles")
-        deleteState(SYNC_STATE_INDEX_PENDING)
+        testHook?.invoke(SyncHookPoint.BEFORE_INDEX_MARK_CLEARED, "")
+        if (mark != null) db.sync_stateQueries.deleteOnceNothingToIndex(SYNC_STATE_INDEX_PENDING, mark)
         return Result.Ok(Unit)
+    }
+
+    /**
+     * [FtsManager.indexMissing], after which a search showing re-runs, as it does on an `articles` change, and finds the rows
+     * indexed. So it does when the indexing failed or was cancelled: the transactions before that are committed.
+     */
+    private suspend fun indexMissing() {
+        try {
+            ftsManager.indexMissing()
+        } finally {
+            driver.notifyListeners("articles")
+        }
     }
 
     /**
@@ -5972,10 +5991,12 @@ internal class DeltaSync(
  * The merge statement that marks the search index as behind ([SYNC_STATE_INDEX_PENDING]) in the
  * merge's own transaction, so an indexing failure after the commit is retried by the next sync. Every
  * merge run through `DeltaSync.mergeAndRefresh` — a receive's and the pre-delta migration's — ends
- * with it.
+ * with it, and so does storing bodies ([BodyFetcher]). Each marking counts the value up, so that whoever clears the mark can
+ * tell whether it was set again since it was read.
  */
 internal const val MARK_INDEX_PENDING_SQL =
-    "INSERT OR REPLACE INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_INDEX_PENDING', '1')"
+    "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_INDEX_PENDING', '1') " +
+        "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
 
 /**
  * A segment came out larger than a device accepts, which takes a single row beyond any plausible size. To the user an ordinary

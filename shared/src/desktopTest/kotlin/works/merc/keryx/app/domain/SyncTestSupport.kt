@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CLOUD_DB_GZ_PATH
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.HtmlText
 import works.merc.keryx.app.core.MAX_SYNC_DB_SIZE_BYTES
 import works.merc.keryx.app.core.MeteredSyncMode
 import works.merc.keryx.app.core.NetworkCondition
@@ -443,6 +444,9 @@ internal class SyncDevice(
             repo.sendLimits = value ?: SendLimits()
         }
 
+    /** Runs between two transactions of this device's search indexing. */
+    var betweenIndexBatches: suspend () -> Unit = {}
+
     /** When this device folds: at any uncovered delta unless set; kept over [restart]. */
     var foldLimits: FoldLimits = FoldLimits(due = 1)
         set(value) {
@@ -462,7 +466,7 @@ internal class SyncDevice(
             )
             db = KeryxDatabase(driver)
         }
-        fts = FtsManager(driver)
+        fts = FtsManager(driver, beforePendingWrite = {}, toPlainText = HtmlText::toPlainText, betweenIndexBatches = { betweenIndexBatches() })
         runBlocking { fts.ensureIndexed() }
         repo = newRepo()
     }
@@ -714,14 +718,19 @@ internal fun segmentFile(generation: String, device: String, number: Long, varar
 internal fun partRow(segment: Pair<TransportFileName, ByteArray>): String =
     "INSERT INTO ks_part (name, size, rows) VALUES ('${segment.first.fileName}', ${segment.second.size}, 1)"
 
-/** Plants a body file holding [bodies], each whole or only its pieces in the given range, and returns its name. */
-internal fun FakeCloudStorage.plantBodies(createdAt: Long, vararg bodies: Pair<StoredBody, LongRange?>): BodyFileName {
+/** Plants a body file (of schema [version]) holding [bodies], each whole or only its pieces in the given range, and returns its name. */
+internal fun FakeCloudStorage.plantBodies(
+    createdAt: Long,
+    vararg bodies: Pair<StoredBody, LongRange?>,
+    version: Long = TransportSchema.VERSION,
+): BodyFileName {
     val plain = File.createTempFile("keryx-planted-", ".db")
     try {
         BodyFiles.createEmpty(plain.absolutePath, createdAt)
         for ((body, pieces) in bodies) {
             if (pieces == null) BodyFiles.add(plain.absolutePath, body) else BodyFiles.add(plain.absolutePath, body, pieces.first, pieces.last + 1)
         }
+        TransportConnections.open(plain.absolutePath, TransportOpenMode.READ_WRITE).use { it.exec("PRAGMA user_version = $version") }
         val name = BodyFileName(createdAt, BodyFiles.pieces(plain.absolutePath).size, SyncFiles.sha256Hex(plain).take(TRANSPORT_HASH_HEX_DIGITS))
         put(name.fileName, SyncFiles.gzip(plain))
         return name

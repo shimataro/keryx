@@ -1270,7 +1270,7 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
 **本文がこの端末にない記事。** 記事の行は文章より先に届くことがある（[sync-architecture.ja.md](sync-architecture.ja.md) の
 「本文」）。そうした記事を選ぶと、`HomeViewModel.obtainMissingBody` が `OPENED_BODY_FETCH_DELAY_MS` だけ待ってから（J/K で一覧を
 送っていく間は何も取得しないため）`SyncRepository.fetchBody` に求める。答えが出るまで、リーダーは `bodyPending` が true の `Header` を表示し、
-その後は `showArrivedBody` が文章を表示するか、`Header.problem`（`BodyProblem`）が、文章がない理由と次にすることを示す。文言は、
+その後は `showArrivedBody` が文章を表示するか、`Header.problem`（`BodyProblem`）が、文章がない理由と次にすることを示す。失敗の後も（この端末自身の障害でも）記事の行を見続ける（`articles` への書き込みのたびと、取得した文章の保存のたび、`SyncRepository.storedBodies`）ので、後の同期が届けた文章も表示する。文言は、
 Compose では `ui/i18n/BodyProblemMessages.kt`、SwiftUI では `NotificationMapping.swift` にある。もう選ばれていない記事の結果は、
 保存はするが画面には影響せず、pager のページは `ArticleContentCache.arrived` を通して受け取る。取得するのは選択中の記事だけで、pager が用意しておく
 前後の記事は取得しない。

@@ -86,6 +86,12 @@ struct ReaderDocument: Sendable {
     /// `ArticleWebView` loads nothing for it.
     static let empty = ReaderDocument(html: "")
 
+    /// Whether a pager page has anything to build a document of, with `shown` on it now. The header of an article whose text is not
+    /// here is shown only with why it cannot be had, and over that notice while the text is tried again.
+    static func pagerPageHasContent(hasArticle: Bool, hasHeader: Bool, hasProblem: Bool, shown: ReaderDocument) -> Bool {
+        hasArticle || (hasHeader && (hasProblem || shown.showsProblem))
+    }
+
     /// Renders the document off the main actor — wrapping a whole article body is expensive.
     @concurrent
     static func build(_ inputs: ReaderDocumentInputs) async -> ReaderDocument {
