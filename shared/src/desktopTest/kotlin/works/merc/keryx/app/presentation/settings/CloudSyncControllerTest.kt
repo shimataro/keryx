@@ -1316,6 +1316,31 @@ class CloudSyncControllerTest {
         }
     }
 
+    /**
+     * A disconnect that has not begun its work yet and a connect agreed to meanwhile: were both to run, the disconnect could
+     * take away the provider just connected. Whichever is asked for first is the only one.
+     */
+    @Test
+    fun aDisconnectAndAConnectNeverRunTogether() = runTest {
+        for (disconnectFirst in listOf(true, false)) {
+            val dispatcher = HoldingDispatcher(holding = false)
+            val controller = connectedController(dispatcher = dispatcher)
+            controller.askToLeave(CloudStorageType.ONEDRIVE)
+            val question = checkNotNull(controller.leaveConfirmation.value)
+            dispatcher.hold()
+            try {
+                if (disconnectFirst) controller.disconnect() else controller.confirmLeaving(question)
+                if (disconnectFirst) controller.confirmLeaving(question) else controller.disconnect()
+                assertEquals(disconnectFirst, controller.disconnecting.value)
+                assertEquals(CloudStorageType.ONEDRIVE.takeIf { !disconnectFirst }, controller.connectingType.value)
+                assertNull(controller.leaveConfirmation.value)
+            } finally {
+                dispatcher.release()
+            }
+            awaitConditionBlocking { !controller.disconnecting.value && controller.connectingType.value == null }
+        }
+    }
+
     @Test
     fun agreeingToLeaveDisconnects() = runTest {
         val controller = connectedController()

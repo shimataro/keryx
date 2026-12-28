@@ -405,12 +405,12 @@ class CloudSyncController(
     }
 
     /**
-     * Takes [connectingType] for a connect to [type]; false when one is already running. Held until that
+     * Takes [connectingType] for a connect to [type]; false when one is already running, or a [disconnect] is. Held until that
      * connect has saved its selection or failed, so no second one can start from a state the first is
-     * about to change.
+     * about to change, and no disconnect can take away what it connected.
      */
     private fun claimConnect(type: CloudStorageType): Boolean {
-        if (!_connectingType.compareAndSet(null, type)) return false
+        if (_disconnecting.value || !_connectingType.compareAndSet(null, type)) return false
         // It may end with another account connected, which the user was not asked about.
         closeLeaveConfirmation()
         return true
@@ -629,9 +629,9 @@ class CloudSyncController(
         }
     }
 
-    /** Whether the connection is still the one [leaving] asks about, and no other is being made. */
+    /** Whether the connection is still the one [leaving] asks about, and is not being ended or another made. */
     private fun isAboutCurrentConnection(leaving: LeaveConfirmation): Boolean =
-        leaving.connection == connectionNumber() && _connectingType.value == null
+        leaving.connection == connectionNumber() && _connectingType.value == null && !_disconnecting.value
 
     /**
      * "Download first" in [leaveConfirmation]: closes it and runs a manual sync that also fetches the texts of deleted
@@ -663,12 +663,14 @@ class CloudSyncController(
      * [tearDownConnection] calls [SyncRepository.clearSyncFailureState], which takes the same
      * mutex a running sync holds (see "Skipping Unchanged Transfers" in sync-architecture.md) — so
      * disconnecting while a sync is in flight waits until it has stopped. Without a state to show for that wait,
-     * the row would look exactly as stuck as the bug this whole feature exists to fix.
+     * the row would look exactly as stuck as the bug this whole feature exists to fix. It is set before anything is waited for,
+     * so that no connect can start meanwhile ([claimConnect]); while one runs, or another disconnect, this does nothing.
      */
     internal fun disconnect() {
         val type = actionTarget() ?: return
+        if (_connectingType.value != null || !_disconnecting.compareAndSet(expect = false, update = true)) return
+        closeLeaveConfirmation()
         viewModelScope.launch {
-            _disconnecting.value = true
             try {
                 tearDownConnection(type)
             } finally {
