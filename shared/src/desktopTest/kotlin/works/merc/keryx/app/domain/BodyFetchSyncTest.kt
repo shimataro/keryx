@@ -205,11 +205,11 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
 
         val received = c.repo.completedReceives.value
-        assertIs<Result.Ok<Unit>>(c.repo.sync(allTextsOver = before))
+        assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts(before))
         assertEquals(1L, c.repo.countMissingTexts())
         assertEquals(received, c.repo.completedReceives.value, "no sync ran")
 
-        assertIs<Result.Ok<Unit>>(c.repo.sync(allTextsOver = received.connection))
+        assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts(received.connection))
         assertEquals("hidden", c.content("hidden"))
     }
 

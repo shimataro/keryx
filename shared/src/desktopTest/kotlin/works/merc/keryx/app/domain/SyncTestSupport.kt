@@ -397,8 +397,8 @@ internal class FakeCloudStorage : CloudStorage {
     }
 }
 
-/** A sync that fetches the texts of hidden articles too, over the connection there is now. */
-internal suspend fun SyncRepository.syncForAllTexts(): Result<Unit> = sync(allTextsOver = completedReceives.value.connection)
+/** [SyncRepository.syncForAllTexts] over the connection there is now. */
+internal suspend fun SyncRepository.syncForAllTexts(): Result<Unit> = syncForAllTexts(completedReceives.value.connection)
 
 /** Deterministic lowercase-UUID ids for generations and devices. */
 @OptIn(ExperimentalUuidApi::class)

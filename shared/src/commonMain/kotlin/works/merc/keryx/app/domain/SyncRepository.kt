@@ -656,17 +656,24 @@ class SyncRepository(
      * ([AutoSyncScope.NO_BULK_TRANSFER]), returning [Result.Ok] and deferring the rest the same way;
      * [SyncTrigger.MANUAL] (the default) always runs in full, so a person who explicitly asked for a
      * sync always gets a real attempt.
-     * @param allTextsOver Fetches the texts of deleted articles as well, which otherwise stay in the cloud until the article
-     * is visible again: for a user about to leave this cloud storage ([countMissingTexts]). It is the connection
-     * ([CompletedReceives.connection]) the user chose that for, and the sync runs over no other: it may have to wait, and
-     * another account may be connected once it can run. Then it does nothing, returning [Result.Ok].
      * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
      * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
      * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
      * name, or its lookup fails — until it is merged or gone, or the app is updated; also while this device is back in that
      * generation (the pointer naming it again), and the self-repair of a retired generation whose sync replaced it.
      */
-    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL, allTextsOver: Int? = null): Result<Unit> {
+    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> = runSync(trigger, allTextsOver = null)
+
+    /**
+     * A manual [sync] that fetches the texts of deleted articles as well, which otherwise stay in the cloud until the article is
+     * visible again: for a user about to leave this cloud storage ([countMissingTexts]). [connection] is the one
+     * ([CompletedReceives.connection]) the user chose that for, and it runs over no other: it may have to wait, and another
+     * account may be connected once it can run. Then it does nothing, returning [Result.Ok].
+     */
+    suspend fun syncForAllTexts(connection: Int): Result<Unit> = runSync(SyncTrigger.MANUAL, allTextsOver = connection)
+
+    /** [sync], or [syncForAllTexts] over the connection [allTextsOver]. */
+    private suspend fun runSync(trigger: SyncTrigger, allTextsOver: Int?): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
         val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
