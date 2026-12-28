@@ -632,7 +632,8 @@ internal class DeltaSync(
      * With [hiddenBodiesToo], the bodies of hidden articles are fetched like those of visible ones ([fetchBodies]). They are
      * what the caller asked for, so a sync that ended by replacing the pointer's generation, which fetches none, is
      * followed by another in the new one, whose result is returned — unless the replaced generation asked to update the app
-     * and the second one failed with nothing more to tell than to try again. Both are one sync: what the first missed, the
+     * and the second one failed with nothing more to tell than to try again: then the sync has failed with that request, not
+     * completed, so that whatever waits for a completed sync goes on waiting. Both are one sync: what the first missed, the
      * sync has missed ([missedElsewhere]), and only the second tells that everything is received ([replacingEndsSync]).
      */
     suspend fun sync(
@@ -650,9 +651,10 @@ internal class DeltaSync(
         replacingEndsSync = true
         val second = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
         val failure = second.errorOrNull ?: return second
-        if (result.valueOrNull !is SyncOutcome.CompletedNeedingUpdate || failure.errorKind != ErrorKind.CLOUD_STORAGE) return second
+        val needsUpdate = (result.valueOrNull as? SyncOutcome.CompletedNeedingUpdate)?.cause
+        if (needsUpdate == null || failure.errorKind != ErrorKind.CLOUD_STORAGE) return second
         Log.warn(TAG, "Sync: syncing again failed; still asking for an update: ${failure.message}")
-        return result
+        return Result.Err(needsUpdate)
     }
 
     /** Runs [syncAttempt] until one is not to start over, at most [SYNC_MAX_RETRY] times. */

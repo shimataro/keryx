@@ -2,6 +2,9 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -1301,12 +1304,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         withRevisionless: Boolean = true,
         asKnown: Boolean = false,
         withRevAsBase: Boolean = false,
+        automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
     ): RetiredGenerationWithPendingFiles {
         val (a, _, g1) = twoDevicesInOneGeneration(cloud)
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g2 = generationOf(cloud)
-        val c = device("c", cloud)
+        val c = device("c", cloud, automaticSyncScopeFlow = automaticSyncScopeFlow)
         c.syncOk()
         assertEquals(g2, c.generation())
         val withRev = cloud.plantOmittedNewerDelta(
@@ -1372,7 +1376,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     /**
      * A sync for all texts repairs the rejoined g1 and syncs again in the new generation, where the pointer cannot be
      * checked: a failure that tells only to try again must not hide the update the repair asked for, while one the user
-     * has something else to do about is told.
+     * has something else to do about is told. Either way the sync has failed: an automatic one waiting for the network goes on
+     * waiting, to do then what this one could not.
      */
     @Test
     fun aSyncForAllTextsStillAsksForTheUpdateItsRepairFoundWhenItsSecondPartFails() = runTest {
@@ -1384,7 +1389,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         val withNextStep = listOf(CloudAuthException("HTTP 401"), CloudStorageFullException("full"))
         for (failure in retryOnly + withNextStep) {
             val cloud = FakeCloudStorage()
-            val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false)
+            val network = MutableStateFlow(AutoSyncScope.FULL)
+            val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false, automaticSyncScopeFlow = { network })
+            network.value = AutoSyncScope.NONE
+            assertIs<Result.Ok<Unit>>(setup.c.repo.sync(SyncTrigger.AUTOMATIC))
+            assertTrue(setup.c.repo.syncDeferredForNetwork.value)
             var failed = 0
             cloud.metadataHook = { name ->
                 if (name == SYNC_POINTER_PATH && generationOf(cloud) !in setOf(setup.g1, setup.g2)) {
@@ -1396,6 +1405,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             assertEquals(1, failed, "the second part failed: $failure")
             assertIs<Result.Err>(result, "$result")
             assertEquals(if (failure in withNextStep) failure::class else SchemaVersionException::class, result.exception::class)
+            assertTrue(setup.c.repo.syncDeferredForNetwork.value, "still waiting: $failure")
         }
     }
 
