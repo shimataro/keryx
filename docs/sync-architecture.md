@@ -1971,7 +1971,8 @@ runs (a failure then reaches `lastSyncError` as usual, so the flag never claims 
 performing) or is deferred anew if the network turned restrictive again before the debounce elapsed. A
 successful sync (a manual one included) also drops the flag and cancels the waiter — unless another sync
 was deferred while it ran (a generation counter tells), since that deferral covers changes it did not
-upload. Automatic syncing becoming suspended (`autoSyncSuspended`) and `clearSyncFailureState()`
+upload. One that left rows to send (`SyncOutcome.LeftRowsToSend`) has not completed: the flag and the waiter stay, to send the rest,
+while other automatic syncs may exchange deltas, its receive being done. Automatic syncing becoming suspended (`autoSyncSuspended`) and `clearSyncFailureState()`
 (disconnect / switch) drop it too; a deferral racing a disconnect never raises the flag.
 
 **No bulk transfer.** With any other scope the sync runs, and `DeltaSync.sync` is given `bulkTransferAllowed` — for an

@@ -263,13 +263,14 @@ class SyncRepository(
      * cleared the deferral since. While it holds, an automatic sync on a network that still does not
      * allow [AutoSyncScope.FULL] is deferred at its entry without touching the network: it would
      * list the cloud again and stop at the same bulk transfer, once per debounced change or
-     * background cycle. A stop at [DeferralStage.FULL_SEND] does not set it — its receive is done, so
-     * another sync can still bring in other devices' deltas. Written under [deferralMutex] only.
+     * background cycle. A stop at [DeferralStage.FULL_SEND] does not set it, and a sync that leaves rows to send
+     * ([SyncOutcome.LeftRowsToSend]) takes it back — its receive is done, so another sync can still bring in other
+     * devices' deltas. Written under [deferralMutex] only.
      */
     private var receiveDeferralPending = false
 
     /**
-     * Bumped each time a sync is deferred. A sync that succeeds clears the deferral only if this is
+     * Bumped each time a sync is deferred. A sync that completes clears the deferral only if this is
      * unchanged since it started: a deferral raised while it ran covers changes it did not upload.
      */
     private var deferralGeneration = 0
@@ -766,6 +767,10 @@ class SyncRepository(
                 beforeDeferralRecorded?.invoke()
                 deferUntilNetworkAllows(AutoSyncScope.FULL, stoppedAt = outcome.value.stage)
             }
+            // Not completed, so a sync still waiting for the network goes on waiting, to send the rest. The receive is done,
+            // though: nothing keeps another automatic sync from exchanging changes meanwhile.
+            outcome is Result.Ok && outcome.value is SyncOutcome.LeftRowsToSend ->
+                deferralMutex.withLock { receiveDeferralPending = false }
             outcome is Result.Ok -> clearNetworkDeferral(onlyIfGeneration = deferralAtStart)
             // A failure that suspends automatic syncing leaves nothing to resume the deferral.
             _autoSyncSuspended.value -> clearNetworkDeferral()
