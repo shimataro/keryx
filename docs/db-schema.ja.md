@@ -222,8 +222,8 @@
   一覧・未読数・検索・`aliveFlagsIn` / `idsByFeeds` の照会・すべて既読にする、のすべてがちょうどこの判定を使う
   （`articles.sq`。生の SQL と Kotlin には `data/local/ArticleVisibility.kt`）ので、スターがキャッシュ削除に負けることはない。
 - `deleted_cached_at` ＝ 最後のキャッシュ削除が記事の判断に使った `cached_at`。ローカルでもマージでも増えるだけで、
-  バージョン 4 以降のキャッシュ削除が削除していない間は NULL である: NULL の削除が、より後の `cached_at` で取り消される
-  ことはない。`insert` は `cached_at` を前にしか進めず、この端末で隠れている記事ではまったく動かさない
+  バージョン 4 以降のキャッシュ削除が削除していない間は NULL である: NULL の間は、より後の `cached_at` で削除が取り消される
+  ことはない。キャッシュ削除が値を記録した後は、値を持たない以前のバージョンの削除のほうが打刻が新しくても、その値で決まる。`insert` は `cached_at` を前にしか進めず、この端末で隠れている記事ではまったく動かさない
   （[sync-architecture.ja.md](sync-architecture.ja.md#同期対象の記事範囲) の「同期対象の記事範囲」）。
 - `deleted_at`（NULL = 削除されていない）で論理削除し、`deleted_updated_at` をその専用の後勝ちスタンプとする。コンテンツ
   更新・既読の変更がマージで削除を上書きしないよう `updated_at` とは分離する。削除を**ローカルで発生させる**のは

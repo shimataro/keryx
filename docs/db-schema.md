@@ -189,7 +189,8 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   uses exactly that predicate (`articles.sq`; `data/local/ArticleVisibility.kt` for raw SQL and Kotlin), so a star is
   never lost to a cleanup.
 - `deleted_cached_at` = the `cached_at` the latest cleanup judged the article by. It only grows, here and in the merge, and is NULL while no
-  cleanup of version 4 or later deleted the article: such a deletion is never undone by a later `cached_at`. `insert` moves
+  cleanup of version 4 or later deleted the article: while it is NULL, no later `cached_at` undoes a deletion. Once a cleanup has recorded a value, that value decides,
+  even where an earlier version's deletion, which brings none, has the later stamp. `insert` moves
   `cached_at` only forward, and not at all on an article hidden here ("Sync Target Article Range" in
   [sync-architecture.md](sync-architecture.md#sync-target-article-range)).
 - Logical deletion via `deleted_at` (NULL = not deleted), with `deleted_updated_at` as its own last-write-wins stamp,
