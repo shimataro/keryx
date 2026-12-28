@@ -46,8 +46,8 @@ import app.cash.sqldelight.db.SqlDriver
  *    the cloud's) whose key holds a smaller id, and [cloudArticles] reads `cloud.articles` with
  *    ids and feed ids mapped and the rows sharing a canonical id folded exactly as [ReduceSql] folds
  *    them (body, read, star and deletion groups; `cached_at` / `updated_at` the latest, `created_at` the
- *    earliest; `summary` dropped once there is `content`). Rows the identity does not touch are read
- *    straight from `cloud.articles`, so a merge whose file holds no collision copies no body.
+ *    earliest, `deleted_cached_at` the greatest non-NULL one; `summary` dropped once there is `content`). Rows the
+ *    identity does not touch are read straight from `cloud.articles`, so a merge whose file holds no collision copies no body.
  * 3. Main is re-keyed ([mainRekey]).
  *
  * **Main's re-key and why its order cannot fail on main's own state** (foreign keys enforced; SQLite
@@ -122,6 +122,7 @@ internal object FeedIdentitySql {
         "id", "feed_id", "guid", "url", "title", "summary", "content", "author", "published_at",
         "thumbnail_url", "is_read", "read_at", "is_starred", "starred_at", "cached_at",
         "updated_at", "created_at", "deleted_at", "deleted_updated_at", "body_updated_at", "body_kind", "body_hash",
+        "deleted_cached_at",
     )
 
     /** [ARTICLE_COLUMNS] and which text the row holds, as only a full database knows it. */

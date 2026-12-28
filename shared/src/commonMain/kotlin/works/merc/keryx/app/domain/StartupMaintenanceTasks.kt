@@ -50,7 +50,8 @@ suspend fun runMaintenanceStep(name: String, step: suspend () -> Unit) {
  *
  * The cache cleanup comes after the cycle, and with a provider connected only if this cycle received what the cloud
  * holds ([cleanUpArticleCacheAfterCycle]): it judges an article by when it was last seen in its feed, which on a device
- * that was off for a month is a month ago although other devices still see it — and its deletion would reach them.
+ * that was off for a month is a month ago although other devices still see it. Such a deletion is undone once
+ * the devices sync ([works.merc.keryx.app.data.local.articleVisibleSql]), but until then the articles would be missing here.
  */
 suspend fun runStartupMaintenance(koin: Koin) {
     if (!koin.get<SettingsRepository>().isSetupComplete()) return

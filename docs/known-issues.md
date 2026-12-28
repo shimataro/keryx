@@ -1995,60 +1995,42 @@ never tell the file gone (it stays even if the app stops after the lookup answer
 cleared), which only turns a possible loss into a hold that never ends, and ending it would need a redesign of how the
 receive before leaving and the receive afterwards end.
 
-## Sync: a cache cleanup made while disconnected deletes articles on every device
+## Sync: a cache cleanup by another retention period, or by an earlier version, deletes articles on every device
 
-**Triage**: `Fixable with a redesign`
+**Triage**: `Fixable with a redesign`, `Expires over time`
 
-**Status**: open. Needs a device that ran without a cloud provider connected (or, on Windows and Linux, whose
-credential store could not be opened at startup, which reads as not connected; a store that opens but reports a read error
-counts as connected, so the cleanup waits for a sync), had articles expire by its own `cached_at`, and is connected (again)
-later.
+**Status**: open. Needs a cache cleanup that ran before the device had received what the other devices hold, whose deletions are
+sent later. Either it ran with no cloud provider connected (or, on Windows and Linux, with a credential store that could not be
+opened at startup, which reads as not connected; a store that opens but reports a read error counts as connected, so the
+cleanup waits for a sync); or, on Google Drive with no sync data in it yet, the device's first full send failed while another
+device created the sync data, and the lookup by name did not show it yet. `Expires over time` covers only the deletions made by
+an earlier version.
 
 ### Symptom
 
-With no provider connected, the startup cleanup judges articles by what this device alone has seen. If it had not
-refreshed a feed for longer than the retention period while other devices had, it soft-deletes articles those devices
-still see. Once it is connected, the deletions are sent and win over the others' rows by their stamp
-(`deleted_updated_at`), so the articles disappear there too. Starred articles stay visible, and the latest 10 per feed
-as this device knew them are not deleted. The rows and their bodies stay in each device's database.
+Such a deletion is undone wherever another device saw the article in its feed on a later day than the one it was judged by
+("Sync Target Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). It still reaches every device in
+two cases:
+
+- **The retention period differed.** The device cleaned up by a shorter `cache_retention_days` than the one the other devices
+  use, and none of them saw the article on a later day: they would have kept it, but it disappears there too.
+- **An earlier version made the deletion** (up to schema version 3). It does not say what it was judged by, so nothing undoes it.
+
+Starred articles stay visible, and the latest 10 per feed as the deleting device knew them are not deleted. The rows and
+their bodies stay in each device's database.
 
 ### Why it is not closed
 
-The merge decides a deletion by its stamp alone. The tombstone does not say up to when the deleting device had seen
-the article in its feed, so a receiver cannot tell "expired everywhere" from "expired only for the sender". Not cleaning up
-while disconnected would leave a device used without a cloud growing without bound.
+A deletion says up to when its device had seen the article (`deleted_cached_at`), not by which retention period it was judged.
+Not cleaning up while disconnected would leave a device used without a cloud growing without bound. On Google Drive, not
+counting a sync whose first full send failed as a full receive would keep a device whose sends go on failing for another
+reason (a full cloud storage, say) from ever cleaning up, since it has nothing to receive that would count instead. What an earlier
+version deleted by cannot be recovered.
 
 ### What a real fix would need
 
-A tombstone made by a cleanup carrying the `cached_at` it was judged by, and a merge rule by which a later `cached_at`
-on another device undoes it — a change to the transport format and the deletion group's rule.
-
-## Google Drive: a failed first send can allow a cache cleanup before another device's data is seen
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: open. Needs all of: Google Drive with no sync data in it yet, a device whose first full send fails, another device
-that creates the sync data during that send, a lookup by name that does not show it yet, and a cache cleanup due at this start.
-
-### Symptom
-
-The cleanup deletes articles past the retention period by what this device knows, though the other device saw them in
-their feed more recently. The deletion reaches every device. Starred articles and the latest 10 per feed are kept.
-
-### Diagnosis
-
-A sync whose first full send fails counts as having received everything only while there is still no pointer ("Sync Target
-Article Range" in [sync-architecture.md](sync-architecture.md#sync-target-article-range)). On Google Drive a lookup by name can miss a
-file for a while after it is created, so "no pointer" does not prove that there is none. A pointer whose revision or
-reservation this device knows is looked up by that instead; another device's new one is not known here.
-
-Not counting such a sync on Google Drive would close it, but a device whose sends keep failing for another reason (a full cloud
-storage, say) could then not clean up: it has nothing to receive that would count instead.
-
-### What a real fix would need
-
-Either a lookup on Google Drive that proves a file absent, or the merge rule described under "Sync: a cache cleanup made while
-disconnected deletes articles on every device" above, by which a later `cached_at` on another device undoes a cleanup's deletion.
+For the retention period: deciding whether an article has expired from the synced `cached_at` and the synced setting when it is
+read, instead of recording a deletion — a redesign of the cleanup and of what a deletion means in the merge.
 
 ## Sync: a feed subscribed at another feed's former URL is merged with it
 

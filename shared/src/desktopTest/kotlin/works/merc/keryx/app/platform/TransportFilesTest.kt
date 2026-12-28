@@ -166,6 +166,18 @@ class TransportFilesTest {
     }
 
     @Test
+    fun aFormatThreeFilesDeletionIsMigratedWithNoRecordOfWhatItWasJudgedBy() {
+        val file = TransportFixtures.transportFile(
+            delta, TransportFixtures.feed("f1"),
+            TransportFixtures.article("a1", "f1", cachedAt = 90, deletedAt = 100, deletedUpdatedAt = 100, deletedCachedAt = 90),
+        )
+        exec(file, *TransportFixtures.DOWN_TO_VERSION_THREE)
+        assertEquals(TransportValidation.Valid, validate(file))
+        assertEquals(true, TransportFiles.schemaMatches(file.absolutePath))
+        assertEquals(listOf("90|100|100|null"), TransportFixtures.rows(file, "SELECT cached_at, deleted_at, deleted_updated_at, deleted_cached_at FROM articles"))
+    }
+
+    @Test
     fun aVersionOneFileIsValidAndMigratedToTheCurrentSchema() {
         val file = versionOneFile()
         assertEquals(TransportValidation.Valid, validate(file))

@@ -52,7 +52,7 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   body or a link (tag attachment, folder assignment) unless its field group's own rule supersedes it — last-write-wins,
   or an article body's precedence of `content` (a version with `content` beats one with only a `summary`, and `summary`
   is dropped once there is `content`) — or an explicit fold rule (`RowFold`: the earliest `created_at`, an article's
-  latest `cached_at` / `updated_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
+  latest `cached_at` / `updated_at` / `deleted_cached_at`, the greatest non-NULL `v2_id`) takes the other version's value — or a logical
   deletion removes it. Losing a concurrent write to such a rule is not a loss; a row, child row or value that no rule supersedes disappearing from any device is. The
   body of a deleted article is kept as well, in the cloud too and with no time limit, since the article can be seen again ("Bodies"). Identity merges (feeds, articles, tags, folders) move
   children onto the surviving id instead of dropping them.
@@ -451,7 +451,7 @@ records what it writes (the feed identity edge trigger on `ks_feed_edge` alone h
 - a change to the body's name (`body_kind`, `body_hash`), the name of the text held (`held_body_hash`), `title`, `url`,
   `author`, `published_at`, `thumbnail_url` or the body's stamp `body_updated_at` (or an insert) is recorded with `heavy = 1` — the
   text goes to the cloud with the row or before it ("Bodies");
-- a change to the read, star or deletion columns alone is recorded with `heavy = 0` — the delta carries a *light*
+- a change to the read, star or deletion columns (`deleted_cached_at` included) alone is recorded with `heavy = 0` — the delta carries a *light*
   row, which names the body without its text;
 - storing a text fetched from a body file is not recorded: every device can fetch the same. One a refresh fetched is, as a change of
   `held_body_hash`;
@@ -2074,7 +2074,7 @@ eventual consistency) hold for any statement added or changed:
 
 - Every synced column belongs to exactly one field group with one stamp (or an explicit OR rule); a column in no group
   changes only through an explicit fold rule (`RowFold`: the earliest `created_at`, an article's latest `cached_at` /
-  `updated_at`, the greatest non-NULL `v2_id`), and one with neither diverges between devices. The identity merge
+  `updated_at` / `deleted_cached_at`, the greatest non-NULL `v2_id`), and one with neither diverges between devices. The identity merge
   moves a row's id, and the references it rewrites (`feed_tags.feed_id` / `tag_id`, `articles.feed_id`), onto the
   canonical id; that is not a fold rule, so every other column that has no fold rule — a `UNIQUE` one such as
   `feeds.url`, or a reference that is a value such as a feed's folder assignment — still needs its field group.
@@ -2309,9 +2309,19 @@ Merge SQL (`MergeSql`) key points:
   The star and the deletion are **independent**: no rule in the merge or the fold crosses the two groups, so a row
   can come out both starred and deleted — a star from one device, a cache cleanup from another, or the star of one
   row and the cleanup of another row that a feed or article identity merged into it. **Whether an article is shown is
-  decided when it is read: an article is visible while it is not deleted or is starred**
-  (`(deleted_at IS NULL OR is_starred = 1)`, the predicate every article list, count, search and mark-all-read uses —
+  decided when it is read: an article is visible while it is not deleted, is starred, or was seen in its feed on a later day
+  than its deletion was judged by**
+  (`(deleted_at IS NULL OR is_starred = 1 OR COALESCE(cached_at / 86400000 > deleted_cached_at / 86400000, 0))`,
+  the predicate every article list, count, search and mark-all-read uses —
   `articles.sq`, `data/local/ArticleVisibility.kt`). So a star is never lost to a cleanup made anywhere, in any order.
+
+  `deleted_cached_at` is the `cached_at` a cleanup judged the article by. It is **in no group**: the merge and the fold keep the
+  greatest non-NULL value (`RowFold`), like `cached_at`. As a value of the deletion group it would follow the later stamp, and a
+  cleanup that went by older information would replace the basis of one that went by newer, bringing an article
+  that has expired everywhere back. The comparison is by day, since a delta carries `cached_at` only when its day changes: by the
+  millisecond, devices holding different values of one day would show different articles. A deletion by an
+  earlier version has no `deleted_cached_at` and is never undone this way. "Sync Target Article Range" has what this is for.
+
   Locally a star touches only its own group; an unstar of an article already deleted here also stamps an undelete, so
   the article stays on screen until the next cache cleanup deletes it again. An unstar of an article not deleted
   leaves the deletion group alone, so an older deletion from another device that arrives afterwards still wins it and
@@ -2320,7 +2330,7 @@ Merge SQL (`MergeSql`) key points:
   deletion — for the local database and for a pre-delta cloud file the merge migrates with it alike — so they stay
   hidden after the upgrade. Why: with no rule across the groups, each is a plain last-write-wins of its own, so the
   merge and the fold stay idempotent, commutative and associative; and since visibility is decided when an article is
-  read, a cache cleanup never erases a star.
+  read, a cache cleanup never erases a star, nor hides an article another device saw later.
 
   `cached_at` and `updated_at` take the newer value (`updated_at` is the row's generic stamp, no group's key), and
   `created_at` the earlier. `search_text` is not merged: an article whose body the merge
@@ -2900,8 +2910,8 @@ A refresh failure is classified the same way: a transient token-endpoint failure
 
 ## Sync Target Article Range
 
-Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`)
-rather than physically removing them. The tombstones travel as light rows and propagate via the merge
+Startup cache cleanup **soft-deletes** articles past the retention period (stamps `deleted_at` / `deleted_updated_at`,
+and records the `cached_at` it went by in `deleted_cached_at`) rather than physically removing them. The tombstones travel as light rows and propagate via the merge
 (the deletion group's last-write-wins), so a device that missed the deletion converges instead of re-adding the
 article. Tombstones are not physically reclaimed yet (future work).
 
@@ -2919,11 +2929,25 @@ longer than the retention period would delete articles the others still see. The
 after it succeeds, so a device that cannot send can still clean up. For the same reason a sync whose full send into a new generation fails goes on
 to receive from the generations left before it ends — it counts only while the pointer is still the one it read, or still
 absent, since a device that has replaced it meanwhile may have sent what this one has not received (Google
-Drive's lookup by name can miss one just created: see "Google Drive: a failed first send can allow a cache cleanup before
-another device's data is seen" in [known-issues.md](known-issues.md)) —. A
+Drive's lookup by name can miss one just created) —. A
 self-repair that succeeds counts only when no other left generation remains; the next sync receives from those. A cleanup made while no provider was connected is
-the exception (see "Sync: a cache cleanup made while disconnected deletes articles on every device" in
-[known-issues.md](known-issues.md#sync-a-cache-cleanup-made-while-disconnected-deletes-articles-on-every-device)).
+the exception.
+
+A cleanup can therefore still go by less than the other devices know: one made while disconnected, or after Google Drive's lookup
+missed a new pointer. **Its deletion is undone where another device saw the article later**: once the greater `cached_at` and the
+deletion meet in a row, on whichever device and in whichever order, the article is visible, since its `cached_at` lies on a
+later day than `deleted_cached_at` ("Merge"). An undone deletion keeps its `deleted_at`; the next cleanup that finds the
+article expired deletes it again by raising `deleted_cached_at`, and counts it among the latest 10 until then. For this to hold:
+
+- **A refresh never moves the `cached_at` of an article hidden on its device** (`articles.insert`). A feed that answered 304 for
+  longer than the retention period moves no `cached_at`, so its articles are cleaned up while still in the feed; its next
+  full response would otherwise bring all of them back at once.
+- **A refresh never lowers a `cached_at`**, also when the clock was set back: the other devices keep the greater value, so
+  they would show an article this one hides. A `cached_at` written by a clock far ahead therefore stays, and keeps its article
+  from expiring until then.
+
+What is still deleted everywhere (a cleanup by a shorter retention period, a deletion by an earlier version) is in "Sync: a cache cleanup by another retention period, or by an earlier version, deletes articles on every device" in
+[known-issues.md](known-issues.md#sync-a-cache-cleanup-by-another-retention-period-or-by-an-earlier-version-deletes-articles-on-every-device).
 
 Cleanup decides by `cached_at`, the last time an article was seen in its feed. The merge still keeps the newest
 value, but a delta carries a `cached_at` change only when its day changes. A device that does not refresh a feed

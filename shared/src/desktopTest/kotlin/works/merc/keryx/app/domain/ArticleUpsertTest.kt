@@ -5,8 +5,10 @@ import app.cash.sqldelight.db.SqlDriver
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.Articles
+import works.merc.keryx.app.data.local.isVisible
 import works.merc.keryx.app.data.remote.ParsedArticle
 import works.merc.keryx.app.ftsManager
 import works.merc.keryx.app.ftsManagerIndexed
@@ -538,6 +540,52 @@ class ArticleUpsertTest {
         } finally {
             driver.close()
         }
+    }
+
+    /** Fetches one article on day 5, prepares it with [between], fetches it again on [day], and returns the row. */
+    private fun refetchedOn(day: Long, between: (SqlDriver, String) -> Unit = { _, _ -> }): Articles {
+        val (driver, db) = inMemoryDb()
+        try {
+            var now = 5 * MILLIS_PER_DAY
+            val repo = ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, Clock { now })
+            db.insertFeed("f1")
+            fun fetch() = repo.upsertParsed("f1", listOf(ParsedArticle(guid = "g1", title = "A", content = "body")))
+            fetch()
+            val id = db.articlesQueries.getByFeedAndGuid("f1", "g1").executeAsOne().id
+            between(driver, id)
+            now = day * MILLIS_PER_DAY
+            fetch()
+            return db.articlesQueries.getById(id).executeAsOne()
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aRefetchMovesCachedAtForwardOnly() {
+        assertEquals(6 * MILLIS_PER_DAY, refetchedOn(day = 6).cached_at)
+        // The clock was set back: the other devices keep the later time, so this one must too.
+        assertEquals(5 * MILLIS_PER_DAY, refetchedOn(day = 4).cached_at)
+    }
+
+    @Test
+    fun aRefetchOfAHiddenArticleLeavesCachedAtAndTheDeletionInEffect() {
+        for (basis in listOf(5 * MILLIS_PER_DAY, null)) {
+            val after = refetchedOn(day = 9) { driver, id -> driver.stampArticleDeleted(id, 100, deletedCachedAt = basis) }
+            assertEquals(5 * MILLIS_PER_DAY, after.cached_at, "basis $basis")
+            assertFalse(after.isVisible, "basis $basis")
+        }
+    }
+
+    @Test
+    fun aRefetchOfADeletedArticleThatIsStillShownMovesCachedAt() {
+        val starred = refetchedOn(day = 9) { driver, id ->
+            driver.stampArticleDeleted(id, 100, deletedCachedAt = 5 * MILLIS_PER_DAY)
+            driver.execute(null, "UPDATE articles SET is_starred = 1", 0)
+        }
+        assertEquals(9 * MILLIS_PER_DAY, starred.cached_at)
+        val undone = refetchedOn(day = 9) { driver, id -> driver.stampArticleDeleted(id, 100, deletedCachedAt = 4 * MILLIS_PER_DAY) }
+        assertEquals(9 * MILLIS_PER_DAY, undone.cached_at)
     }
 
     private fun outboxCount(driver: SqlDriver): Long = driver.executeQuery(

@@ -524,7 +524,9 @@ class ArticleRepository(
     /**
      * Soft-deletes articles older than the specified retention period.
      *
-     * A deletion is sent with the next sync, like reading state ([SyncScheduler.scheduleDeferredSync]).
+     * A deletion is sent with the next sync, like reading state ([SyncScheduler.scheduleDeferredSync]). It carries the
+     * `cached_at` it was judged by, so it is not in effect where another device has seen the article on a later day
+     * ([works.merc.keryx.app.data.local.isVisible]).
      *
      * @param retentionDays The maximum number of days articles may be retained; `null` disables expiration.
      */

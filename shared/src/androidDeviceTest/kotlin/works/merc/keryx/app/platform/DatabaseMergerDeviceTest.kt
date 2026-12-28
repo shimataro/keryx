@@ -180,6 +180,7 @@ class DatabaseMergerDeviceTest {
             db.execSQL("ALTER TABLE articles DROP COLUMN body_kind")
             db.execSQL("ALTER TABLE articles DROP COLUMN body_hash")
             db.execSQL("ALTER TABLE articles DROP COLUMN held_body_hash")
+            db.execSQL("ALTER TABLE articles DROP COLUMN deleted_cached_at")
             db.execSQL("PRAGMA user_version=1")
         }
     }

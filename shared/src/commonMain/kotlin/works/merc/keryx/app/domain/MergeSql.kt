@@ -13,7 +13,8 @@ package works.merc.keryx.app.domain
  *   their one group;
  * - **a tie on the stamp is decided by the values, never by the side** ([SyncLww]'s canonical
  *   comparison), so devices merging the same files in different orders converge;
- * - `created_at` takes the earliest value, articles' `cached_at` and `updated_at` the latest;
+ * - `created_at` takes the earliest value, articles' `cached_at` and `updated_at` the latest, their
+ *   `deleted_cached_at` the greatest non-NULL value;
  * - `search_text` is never merged: an article whose body the merge changes is registered in
  *   `main.ks_search_pending`, and a new article starts with `''`; one inserted without a body is
  *   recorded in `main.ks_search_awaiting_body`, so it is not indexed before its body arrives (see
@@ -305,7 +306,7 @@ object MergeSql {
     /** Every column the articles statement may rewrite on an existing row. */
     private val articleUpdatedColumns = bodyColumns + listOf(
         "is_read", "read_at", "is_starred", "starred_at", "cached_at", "updated_at", "created_at",
-        "deleted_at", "deleted_updated_at",
+        "deleted_at", "deleted_updated_at", "deleted_cached_at",
     )
 
     // feed_id / guid are only ever set on insert: they make up the article's id, and rewriting them
@@ -318,7 +319,8 @@ object MergeSql {
         INSERT INTO main.articles (
             id, feed_id, guid, url, title, summary, content, author, published_at,
             thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at,
-            updated_at, created_at, deleted_at, deleted_updated_at, body_updated_at, body_kind, body_hash, held_body_hash
+            updated_at, created_at, deleted_at, deleted_updated_at, body_updated_at, body_kind, body_hash, held_body_hash,
+            deleted_cached_at
         )
         SELECT
             c.id, COALESCE(l.feed_id, c.feed_id), COALESCE(l.guid, c.guid),
@@ -341,7 +343,8 @@ object MergeSql {
             ${winner(SyncLww.ARTICLE_BODY, "body_updated_at")},
             ${winner(SyncLww.ARTICLE_BODY, "body_kind")},
             ${winner(SyncLww.ARTICLE_BODY, "body_hash")},
-            CASE WHEN $takesText THEN c.body_hash ELSE l.held_body_hash END
+            CASE WHEN $takesText THEN c.body_hash ELSE l.held_body_hash END,
+            ${RowFold.greatest("c.deleted_cached_at", "l.deleted_cached_at")}
         FROM $cloudArticles
         LEFT JOIN main.articles l ON l.id = c.id
         WHERE $articleEligible

@@ -24,10 +24,11 @@ object MergeSchema {
         if (table.name == "articles") table.withColumnAfter("cached_at", req("search_text", TEXT)) else table
     }
 
-    /** Schema version 4: `articles` names its body (`3.sqm`). */
+    /** Schema version 4: `articles` names its body, and the `cached_at` a deletion was judged by (`3.sqm`). */
     private val EXPECTED_TABLES_V4: List<TableSpec> = EXPECTED_TABLES_V3.map { table ->
         if (table.name == "articles") {
             table.plus(req("body_kind", INTEGER)).plus(opt("body_hash", TEXT)).plus(opt("held_body_hash", TEXT))
+                .plus(opt("deleted_cached_at", INTEGER))
         } else {
             table
         }

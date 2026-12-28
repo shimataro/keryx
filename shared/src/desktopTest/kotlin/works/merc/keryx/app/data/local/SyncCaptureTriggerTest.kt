@@ -163,6 +163,19 @@ class SyncCaptureTriggerTest {
     }
 
     @Test
+    fun aChangeOfWhatADeletionWasJudgedByAloneIsRecordedAsALightRow() {
+        db.insertFeed("f1")
+        insertArticle("a1")
+        enableCapture()
+
+        exec("UPDATE articles SET deleted_cached_at = 5 WHERE id = 'a1'") // from NULL
+        exec("UPDATE articles SET deleted_cached_at = 6 WHERE id = 'a1'")
+        exec("UPDATE articles SET deleted_cached_at = 6 WHERE id = 'a1'") // no change
+
+        assertEquals(List(2) { listOf<Any?>("articles", "a1", null, 0L) }, recorded())
+    }
+
+    @Test
     fun aBodyIsWatchedByItsKindAndHashNotByItsText() {
         db.insertFeed("f1")
         insertArticle("a1")

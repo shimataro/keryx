@@ -180,6 +180,41 @@ class FeedIdentityMergeTest {
         assertStarKeptAndVisible(local, "local merge")
     }
 
+    /**
+     * What a cleanup judged by follows neither row's id nor the deletion that wins: the greatest value is kept, wherever
+     * the two rows meet.
+     */
+    @Test
+    fun rowsFoldedByFeedIdentityKeepTheGreatestDeletionBasis() {
+        for ((p, q) in listOf(10L to 20L, 20L to 10L, null to 20L, 20L to null)) {
+            fun pSide(feedUrl: String = url) = arrayOf(
+                feed("fp", url = feedUrl, updatedAt = 100),
+                article("ap1", "fp", guid = "g1", deletedAt = 200, deletedUpdatedAt = 200, deletedCachedAt = p),
+            )
+            fun qSide(feedUrl: String = url) = arrayOf(
+                feed("fq", url = feedUrl, updatedAt = 100),
+                article("aq1", "fq", guid = "g1", deletedAt = 100, deletedUpdatedAt = 100, deletedCachedAt = q),
+            )
+            val locally = localDb(*pSide(), *qSide("https://other/feed"))
+            val driver = JdbcSqliteDriver("jdbc:sqlite:${locally.absolutePath}")
+            try {
+                KeryxDatabase(driver).transaction { FeedIdentitySql.mergeLocally(driver, "fq", "fp") }
+            } finally {
+                driver.close()
+            }
+            val merged = listOf(
+                "main holds P" to localDb(*pSide()).also { merge(it, deltaOf(*qSide())) },
+                "main holds Q" to localDb(*qSide()).also { merge(it, deltaOf(*pSide())) },
+                "both in the file" to localDb().also { merge(it, deltaOf(*pSide(), *qSide())) },
+                "pre-delta file" to localDb(*pSide()).also { mergePreDelta(it, fullDb(*qSide())) },
+                "local merge" to locally,
+            )
+            for ((label, db) in merged) {
+                assertEquals(listOf("ap1|200|20"), rows(db, "SELECT id, deleted_at, deleted_cached_at FROM articles"), "$label, $p and $q")
+            }
+        }
+    }
+
     // ---- a collision between main and the cloud file, both directions ----
 
     @Test

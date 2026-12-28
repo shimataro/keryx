@@ -30,6 +30,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.articleVisibleSql
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
 import kotlin.random.Random
@@ -134,6 +135,9 @@ class SyncSimulationTest {
         val crashPoints = CRASH_POINTS
         var crashes = 0
         var interleavings = 0
+
+        /** The steps after which the acting device showed an article whose deletion a later sighting had undone. */
+        var undoneDeletions = 0
         var syncs = 0
 
         /** The small pool the shared-name create/rename operations pick from, so names collide. */
@@ -203,7 +207,8 @@ class SyncSimulationTest {
 
     @Test
     fun devicesConvergeUnderRandomOperationsInterruptionsAndDelays() {
-        for (seed in listOf(11, 23, 37)) runSimulation(seed, operations = 400)
+        val undoneDeletions = listOf(11, 23, 37).sumOf { runSimulation(it, operations = 400) }
+        assertTrue(undoneDeletions > 0, "no later sighting ever undid a cleanup's deletion")
     }
 
     /**
@@ -413,7 +418,7 @@ class SyncSimulationTest {
             ),
             "articles" to device.rows(
                 "SELECT id, feed_id, guid, url, title, summary, content, author, published_at, thumbnail_url, is_read, read_at, " +
-                    "is_starred, starred_at, created_at, deleted_at, deleted_updated_at, body_updated_at FROM articles ORDER BY id",
+                    "is_starred, starred_at, created_at, deleted_at, deleted_updated_at, deleted_cached_at, body_updated_at FROM articles ORDER BY id",
             ),
         )
 
@@ -661,6 +666,7 @@ class SyncSimulationTest {
         return file
     }
 
+    /** Runs one simulation; returns after how many steps the acting device showed an article whose deletion was undone. */
     internal fun runSimulation(
         seed: Int,
         operations: Int,
@@ -669,7 +675,7 @@ class SyncSimulationTest {
         clonesAndGaps: Boolean = false,
         sendLimits: SendLimits? = null,
         absence: Long = KS_DELTA_GRACE_MS,
-    ) = runBlocking {
+    ): Int = runBlocking {
         val sim = Sim(seed, skew, sendLimits)
         val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it, if (clonesAndGaps) sim.listedCloud else sim.cloud) }
         try {
@@ -712,6 +718,7 @@ class SyncSimulationTest {
                         record(sim, groups(device).filter { it !in before })
                     }
                 }
+                if (device.sync.rows("SELECT 1 FROM articles WHERE $UNDONE LIMIT 1").isNotEmpty()) sim.undoneDeletions++
                 // An absence of a whole grace period: a delta is collected only once a fold that implies it is
                 // itself old by the server's clock (about twice the grace period after it was written), so shorter
                 // absences would rarely let a run reach a collection at all.
@@ -723,10 +730,11 @@ class SyncSimulationTest {
             val deletedDeltas = sim.cloud.deleted.mapNotNull(TransportFileName::parse).count { it.kind == TransportFileKind.DELTA }
             val stats = "syncs=${sim.syncs} crashes=${sim.crashes} interleavings=${sim.interleavings} " +
                 "bases=${written.count { it.kind == TransportFileKind.BASE }} deltas=${written.count { it.kind == TransportFileKind.DELTA }} " +
-                "deletes=${sim.cloud.deleteCount} deletedDeltas=$deletedDeltas generations=${written.map { it.generation }.distinct().size}"
+                "undoneDeletions=${sim.undoneDeletions} deletes=${sim.cloud.deleteCount} deletedDeltas=$deletedDeltas generations=${written.map { it.generation }.distinct().size}"
             assertTrue(sim.crashes > 0 && sim.interleavings > 0, "seed $seed: $stats")
             assertTrue(written.count { it.kind == TransportFileKind.BASE } > 3 && sim.cloud.deleteCount > 0, "seed $seed: $stats")
             assertTrue(deletedDeltas > 0, "seed $seed: no delta was garbage-collected ($stats)")
+            assertTrue(sim.oracle.keys.any { it.endsWith(DELETION_BASIS) }, "seed $seed: no cleanup deleted anything ($stats)")
             assertTrue(sim.sharedNameOps > 0, "seed $seed: no shared-name operation ran ($stats)")
             assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
             if (legacyStart) assertTrue(oldBuildWrites > 0, "seed $seed: no older build wrote")
@@ -761,6 +769,7 @@ class SyncSimulationTest {
                 assertTrue(gone.isNotEmpty(), "seed $seed: no body file was deleted")
             }
             if (sendLimits != null) checkBodiesOfHiddenArticles(sim, devices, seed)
+            sim.undoneDeletions
         } finally {
             devices.forEach { it.close() }
             sim.scope.cancel()
@@ -878,7 +887,7 @@ class SyncSimulationTest {
         val aliveFeeds = db.feedsQueries.getAllIncludingDeleted().executeAsList().filter { it.deleted_at == null }
         val aliveFolders = db.foldersQueries.watchAll().executeAsList().filter { it.deleted_at == null }
         val aliveTags = db.tagsQueries.watchAll().executeAsList().filter { it.deleted_at == null }
-        val liveArticles = device.sync.driver.executeQuery(null, "SELECT id FROM articles WHERE (deleted_at IS NULL OR is_starred = 1) ORDER BY id", { c ->
+        val liveArticles = device.sync.driver.executeQuery(null, "SELECT id FROM articles WHERE $VISIBLE ORDER BY id", { c ->
             QueryResult.Value(buildList { while (c.next().value) add(c.getString(0)!!) })
         }, 0).value
         fun name(kind: String) = "$kind-${device.sync.label}-${sim.nameCounter++}"
@@ -1059,13 +1068,16 @@ class SyncSimulationTest {
             r in rows(
                 "SELECT id, read_at, is_read, starred_at, is_starred, deleted_updated_at, deleted_at IS NULL, " +
                     "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at, " +
-                    "body_kind, body_hash, held_body_hash FROM articles",
+                    "body_kind, body_hash, held_body_hash, deleted_cached_at, cached_at / $MILLIS_PER_DAY FROM articles",
             )
         ) {
             // The star and the deletion are two independent groups (SyncLww.ARTICLE_STAR / ARTICLE_DELETION).
             add(Group("article ${r[0]} read", r[1]?.toLong(), r[2]!!, tie = listOf(r[2]?.toLong())))
             add(Group("article ${r[0]} star", r[3]?.toLong(), r[4]!!, tie = listOf(r[4]?.toLong())))
             add(Group("article ${r[0]} deleted", r[5]?.toLong(), r[6]!!, tie = listOf(r[17]?.toLong())))
+            // No group's columns: the greatest value anyone wrote is kept, so each is its own stamp.
+            add(Group("article ${r[0]} $DELETION_BASIS", r[21]?.toLong(), ""))
+            add(Group("article ${r[0]} last seen day", r[22]?.toLong(), ""))
             // The body group ranks the body's kind before the stamp, and the body by its hash (SyncLww.ARTICLE_BODY).
             add(
                 Group(
@@ -1109,7 +1121,9 @@ class SyncSimulationTest {
             // or an earlier one ([checkBodiesOfHiddenArticles] looks at those).
             "articles" to rows(
                 "SELECT id, feed_id, guid, title, CASE WHEN $VISIBLE THEN content END, CASE WHEN $VISIBLE THEN summary END, " +
-                    "body_hash, CASE WHEN $VISIBLE THEN held_body_hash END, is_read, is_starred, deleted_at IS NULL FROM articles",
+                    "body_hash, CASE WHEN $VISIBLE THEN held_body_hash END, is_read, is_starred, deleted_at IS NULL, " +
+                    // cached_at is sent only when its day changes.
+                    "deleted_cached_at, cached_at / $MILLIS_PER_DAY FROM articles",
             ),
             "global_settings" to rows("SELECT key, value FROM global_settings"),
             "search" to device.articles.search("Body", ArticleFilter.All).map { it.article.id }.sorted(),
@@ -1175,8 +1189,14 @@ class SyncSimulationTest {
         /** A few rows a delta beyond the size of an empty file; the feeds' excerpts fit into one, their full texts do not. */
         val SPLIT = SendLimits(packed = 1_000_000, unpacked = 160_000, inlineBody = 18)
 
-        const val COLUMNS = 11
-        const val VISIBLE = "(deleted_at IS NULL OR is_starred = 1)"
+        const val COLUMNS = 13
+
+        const val DELETION_BASIS = "deletion basis"
+
+        val VISIBLE = articleVisibleSql()
+
+        /** A deletion another device's later sighting undid. */
+        val UNDONE = "deleted_at IS NOT NULL AND is_starred = 0 AND $VISIBLE"
 
         /** What a [Group] has for a body its device named without holding it. */
         const val UNHELD_TEXT = "(not held)"
@@ -1185,7 +1205,7 @@ class SyncSimulationTest {
         const val UNHELD = "(body_hash IS NOT NULL AND held_body_hash IS NOT body_hash)"
 
         /** The most columns a [groups] query reads. */
-        const val GROUP_COLUMNS = 21
+        const val GROUP_COLUMNS = 23
 
         /** RFC 822 weekday names, starting from 2024-01-01 (a Monday). */
         val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

@@ -104,9 +104,11 @@ object TransportSchema {
     /**
      * `articles` of version 4: [ARTICLES_V1] plus the body's name (`body_kind`, `body_hash`, see
      * [works.merc.keryx.app.core.ArticleBody]). `content` / `summary` are the text of that body, or both NULL when the file
-     * leaves it out.
+     * leaves it out. And `deleted_cached_at`, the `cached_at` a cache cleanup judged a deleted article by
+     * ([works.merc.keryx.app.data.local.articleVisibleSql]).
      */
     private val ARTICLES_V4 = ARTICLES_V1.plus(req("body_kind", COUNT, default = "0")).plus(opt("body_hash", ID))
+        .plus(opt("deleted_cached_at", STAMP))
 
     private val FEED_TAGS_V1 = TableSpec(
         "feed_tags",
@@ -306,7 +308,8 @@ object TransportSchema {
      * the (empty) `ks_seen` and `ks_checkpoint` — a version-3 base so migrated knows no chain, and is received from but
      * never folded into a current base ([works.merc.keryx.app.platform.TransportFiles.fold]) — and the columns that name an
      * article's body, which SQL cannot fill: every run of these migrations is followed by
-     * [works.merc.keryx.app.platform.TransportBodyNames]. Older transport files
+     * [works.merc.keryx.app.platform.TransportBodyNames] — and `deleted_cached_at`, NULL: what an earlier build's deletion
+     * was judged by is not known. Older transport files
      * without them can still be validated and merged.
      */
     val MIGRATIONS: List<Migration> = listOf(
@@ -328,7 +331,7 @@ object TransportSchema {
                 createTable(KS_PART),
                 createTable(BODY_LOCATIONS),
                 createTable(KS_BODY_FILE),
-            ) + listOf("body_kind", "body_hash").map { name ->
+            ) + listOf("body_kind", "body_hash", "deleted_cached_at").map { name ->
                 "ALTER TABLE articles ADD COLUMN ${columnDefinition(ARTICLES_V4.columns.single { it.name == name })}"
             },
         ),

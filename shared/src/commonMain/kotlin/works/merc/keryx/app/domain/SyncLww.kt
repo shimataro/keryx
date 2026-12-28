@@ -111,7 +111,8 @@ object SyncLww {
     /**
      * An article's star: `is_starred` by `starred_at`. Independent of [ARTICLE_DELETION]: the merge has
      * no rule that crosses the two groups, and whether an article is shown is decided when it is read —
-     * visible while it is not deleted **or** is starred (`articleVisibleSql`, `Articles.isVisible`) — so
+     * visible while it is not deleted, is starred **or** was seen later than the deletion was judged by
+     * (`articleVisibleSql`, `Articles.isVisible`) — so
      * a star is never lost to a cache cleanup, of this row or another, on this device or another.
      *
      * With no rule across the groups, each is a plain last-write-wins of its own, so the merge and the
@@ -122,7 +123,8 @@ object SyncLww {
     /**
      * An article's deletion: `deleted_at` by `deleted_updated_at` — a cache cleanup, or the undelete an
      * unstar of a deleted article stamps (`updateStarStatus`). See [ARTICLE_STAR] for why the two are
-     * separate and how visibility is decided.
+     * separate and how visibility is decided. The `cached_at` a cleanup judged by (`deleted_cached_at`) is not
+     * part of the group: it folds by its own rule ([RowFold.ARTICLE_EXTRA_ASSIGNMENTS]).
      */
     val ARTICLE_DELETION = LwwGroup("deleted_updated_at", listOf("deleted_at"))
 

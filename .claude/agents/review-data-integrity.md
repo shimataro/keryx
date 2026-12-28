@@ -60,13 +60,15 @@ cloud file format.
   no feed is left pointing at a deleted folder; FKs (feed→folder, article→feed,
   feed_tags) must not dangle.
 - Are logical-deletion semantics correct? An article is visible iff
-  `(deleted_at IS NULL OR is_starred = 1)`, decided when it is read, and every
+  `(deleted_at IS NULL OR is_starred = 1 OR COALESCE(cached_at / 86400000 > deleted_cached_at / 86400000, 0))`,
+  decided when it is read (the last term: a cleanup's deletion is undone by a later sighting in the feed, compared by day), and every
   list, count, search and lookup must use that one predicate
   (`data/local/ArticleVisibility.kt`, `articles.sq`) — a filter on `deleted_at`
   alone hides a star another device's cleanup deleted. Locally, cache cleanup
   (`articles.softDeleteExpired`) is the only writer that creates a tombstone, and it
   never deletes a starred article; a feed refresh (`upsert`) must not touch
-  `deleted_at` at all, or it would revive a deleted article. `MergeSql` also writes
+  `deleted_at` at all, or it would revive a deleted article, nor move `cached_at` on a hidden
+  one or lower it on any; `deleted_cached_at` belongs to no group and only grows. `MergeSql` also writes
   `deleted_at` during sync: the star (`is_starred` by `starred_at`) and the deletion
   (`deleted_at` by `deleted_updated_at`) are two independent last-write-wins groups,
   so a row can be both starred and deleted; no rule across the two groups may be

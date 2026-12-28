@@ -68,6 +68,7 @@ internal object TransportFixtures {
         "DROP TABLE body_locations",
         "ALTER TABLE articles DROP COLUMN body_kind",
         "ALTER TABLE articles DROP COLUMN body_hash",
+        "ALTER TABLE articles DROP COLUMN deleted_cached_at",
         "UPDATE ks_meta SET value = '3' WHERE key = 'format'",
         "PRAGMA user_version = 3",
     )
@@ -232,7 +233,7 @@ internal object TransportFixtures {
         id: String, feedId: String, guid: String = "g-$id", title: String = "Article $id", updatedAt: Long = 100,
         createdAt: Long = 100, content: String? = null, summary: String? = null, isRead: Long = 0, readAt: Long? = null,
         isStarred: Long = 0, starredAt: Long? = null, cachedAt: Long = 100, deletedAt: Long? = null, deletedUpdatedAt: Long? = null,
-        bodyAt: Long? = updatedAt, namesContent: String? = null,
+        bodyAt: Long? = updatedAt, namesContent: String? = null, deletedCachedAt: Long? = null,
     ) = insert(
         "articles",
         mapOf(
@@ -242,6 +243,7 @@ internal object TransportFixtures {
             "cached_at" to cachedAt, "updated_at" to updatedAt, "created_at" to createdAt,
             "deleted_at" to deletedAt, "deleted_updated_at" to deletedUpdatedAt, "body_updated_at" to bodyAt,
             "body_kind" to ArticleBody.kindOf(content ?: namesContent, summary), "body_hash" to ArticleBody.hashOf(content ?: namesContent, summary),
+            "deleted_cached_at" to deletedCachedAt,
         ),
     )
 

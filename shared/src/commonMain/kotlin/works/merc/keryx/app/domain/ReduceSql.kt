@@ -15,8 +15,8 @@ package works.merc.keryx.app.domain
  * There are no special cases on top of the groups: an article's star ([SyncLww.ARTICLE_STAR]) and
  * deletion ([SyncLww.ARTICLE_DELETION]) are two independent groups, resolved like any other. The columns no group keys fold by the
  * rules [RowFold] shares with the identity steps: `created_at` takes the earliest value, an
- * article's `cached_at` and `updated_at` the latest, an article's `summary` is dropped once it
- * has `content`, and a body's text follows the row that names it.
+ * article's `cached_at` and `updated_at` the latest and its `deleted_cached_at` the greatest non-NULL one, an article's
+ * `summary` is dropped once it has `content`, and a body's text follows the row that names it.
  *
  * The identity edge tables (`folder_v2_edges`, `tag_v2_edges`) are a grow-only set and fold by
  * union ([edges]): every edge of `src`, plus the `(v2_id, id)` of every `src` tag or folder row that
