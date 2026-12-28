@@ -39,6 +39,9 @@
       マイグレーション経路、バンドルされた `requery` SQLite（ネイティブライブラリ）に対するマージ
       動作。`desktopTest` のスイート全体を移植するものではない——マージ SQL 自体
       （`MergeSql`）は純粋ロジックであり、既に `desktopTest` 側でカバーされているため。
+    - `TransportConnectionsDeviceTest.kt`、`BodyUploaderDeviceTest.kt` — 同期が送るファイル。`CursorWindow` を超える本文と、
+      そのためにライブ DB を読む間も読み手を締め出さないこと。前者は `TransportFixture`（`testing/src/sharedFixture`）の
+      シナリオを実行し、desktop と Apple では `commonTest` の `DeltaExporterPlatformTest` が同じものを実行する。
     - `MergeFailureClassificationDeviceTest.kt` — 例外**クラス**ベースの失敗分類（Android の
       `SQLiteException` は数値エラーコードを持たない。デスクトップの `DatabaseMerger` は JDBC ドライバの
       `resultCode` を読む点と対照的）、および `NoOpDatabaseErrorHandler` の回帰確認（バンドル SQLite の
@@ -574,7 +577,10 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
 - 分割したファイルと記事の本文。いずれも小さい上限を注入し（`SendLimits`）、中断はフック（`SyncHookPoint`）で起こす:
   - 送信（`SplitSendSyncTest`）: 収まるなら差分は 1 つ、そうでなければ上限内の複数になること。本文が、それを名指す行より後に送られることは
     ないこと。差分に収まらない本文は先に本文ファイルに入ること。ファイルの間や本文の途中で止まった送信・アップロードが、送ったものを送り直さずに
-    続きから進むこと。まもなく消えうる本文ファイルに頼らないこと。参加がクラウドに足りないものだけを送ること。
+    続きから進むこと。まもなく消えうる本文ファイルに頼らないこと。参加がクラウドに足りないものだけを送ること。何も書かれずに返った
+    競合を送信済みとみなさないこと（ここでは本文ファイル、`FirstBaseSyncTest` では区分）。`LargeBodySyncTest`: 送信のために数 MiB の本文を
+    読むすべての経路を、2 MiB を超える行を拒む Android の `CursorWindow` の代役を通して確かめること、読む間に編集された本文。
+    `BodyUploaderPackingTest`: 文章の圧縮率にかかわらず、本文ファイルが十分に埋まること。
   - 世代の最初のベース（`FirstBaseSyncTest`）: 目録が最後であること、行だけで 1 ファイルを超える場合、1 ファイルを超える本文、各段階での
     中断、アップロード中に変わった本文、リセット。
   - 受信（`SegmentReceiveSyncTest`）: 区分の欠落・遅延・破損・重複と、ベースが持たないフィードの区分。ベースは全部そろって初めて受信済みと

@@ -52,7 +52,10 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 - Resetting the cloud sync data, migrating an earlier-format sync file, or a sync replacing sync data that should no
   longer be in use (which an earlier version can leave current), keeps the previous data in the cloud
   storage for about 30 days, recoverable by hand, and then deletes it automatically in a later sync of a device with
-  that storage (not necessarily the first one: the deletion can be held over, on a mobile data connection for example). It can stay, to be removed by hand, in some cases, such as when no device syncs there any more (every device
+  that storage (not necessarily the first one: the deletion can be held over, on a mobile data connection for example). Article text kept in
+  files of its own, most of the size, is deleted separately: usually later than the rest, but it can go earlier, so it is not guaranteed to stay recoverable for the whole
+  30 days. Each file goes once, as far as a device can see, no full copy of the sync data there has used it for at least about 30 days and no
+  change still there does either when it is due to go, so it stays while the new data is seen to use other text in it; data in an earlier format holds its text itself and goes as a whole. The previous data can also stay, to be removed by hand, in some cases, such as when no device syncs there any more (every device
   disconnected, say), a reset could not tell which earlier data it replaced (its sync pointer was unreadable), or the
   cloud storage does not report how long ago its files were last changed in a form Keryx can read (so Keryx cannot
   tell how old the data is), or an earlier-format sync file was too large for Keryx to download (a reset then only renames it); what a reset or migration made
@@ -64,7 +67,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   article's too, since the article can be seen again (another device's star, say); text no article uses any more is removed
   automatically, but at no set time. First a sync has to write all the articles there anew, which happens mainly when enough of them have changed
   since the last time; that leaves the text where it is for as long as most of the other text in its file, or part of one very long text there, is
-  still used. Then the file goes once a device has seen for at least about 30 days that no sync data there uses it (see "Bases and Garbage
+  still used. Then the file goes once, as far as a device can see, no full copy of the sync data there has used it for at least about 30 days and
+  no change still there does either when it is due to go (see "Bases and Garbage
   Collection" in [sync-architecture.md](sync-architecture.md)). When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
 - A device downloads the text of the articles it shows. That of deleted ones without a star is not asked for, though it can come along in a file with other
   text, and Keryx tries to fetch it where it could otherwise be lost. If the text of an article the user opens is not on the

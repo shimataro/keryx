@@ -298,15 +298,23 @@ object OwnListedRecord {
  * empty outbox).
  * @property full whether it carries what this device held when it joined (`sync_capture.full_pending`), and so may wait for a network
  * that allows bulk transfers.
+ * @property bodyFilesSeenAt when the listing was made that showed the body files the file names, by this device's clock; the
+ * file's creation where the record does not say (one an earlier version left, which names none).
  */
-data class SendAttempt(val number: Long, val name: TransportFileName, val highWaterSeq: Long?, val full: Boolean) {
-    fun encode(): String = "$number|${name.fileName}|${highWaterSeq ?: ""}|${if (full) 1 else 0}"
+data class SendAttempt(
+    val number: Long,
+    val name: TransportFileName,
+    val highWaterSeq: Long?,
+    val full: Boolean,
+    val bodyFilesSeenAt: Long = name.createdAt,
+) {
+    fun encode(): String = "$number|${name.fileName}|${highWaterSeq ?: ""}|${if (full) 1 else 0}|$bodyFilesSeenAt"
 
     companion object {
         /** Parses [text], or `null` for anything malformed (treated as no attempt). */
         fun decode(text: String?): SendAttempt? {
             val parts = text?.split('|') ?: return null
-            if (parts.size != 4) return null
+            if (parts.size !in 4..5) return null
             val number = parts[0].toLongOrNull() ?: return null
             val name = TransportFileName.parse(parts[1]) ?: return null
             if (name.number != number) return null
@@ -316,7 +324,8 @@ data class SendAttempt(val number: Long, val name: TransportFileName, val highWa
                 "0" -> false
                 else -> return null
             }
-            return SendAttempt(number, name, s, full)
+            if (parts.size == 4) return SendAttempt(number, name, s, full)
+            return SendAttempt(number, name, s, full, parts[4].toLongOrNull() ?: return null)
         }
     }
 }

@@ -115,7 +115,7 @@ class ArticleBodyNameMergeTest {
 
     /**
      * The text of X lost to Y before the row naming X again came without it: whether a fold still has it depends on the
-     * order ("Sync: a body that comes back without its text can stay without it" in `docs/known-issues.md`), but it never has another one.
+     * order — which is why no device writes such a row (`ArticleUpsertTest`) —, but it never has another one.
      */
     @Test
     fun aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne() {

@@ -164,6 +164,12 @@ const val KS_SEND_MAX_BYTES = 16L * 1024 * 1024
  */
 const val KS_BODY_FILE_REUSE_MS = 15 * MILLIS_PER_DAY
 
+/**
+ * How long after the listing that showed a body file a file naming it may still go up: a process can stand still in between
+ * (a device asleep), and together with [KS_BODY_FILE_REUSE_MS] this stays well under the age a body file is deleted at.
+ */
+const val KS_BODY_FILE_NAMED_WITHIN_MS = 7 * MILLIS_PER_DAY
+
 /** How long a body file must have been seen named by nothing, and how old it must be, before it is deleted. */
 const val KS_BODY_FILE_GRACE_MS = 30 * MILLIS_PER_DAY
 
