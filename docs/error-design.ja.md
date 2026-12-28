@@ -96,25 +96,33 @@
   （`mergeAndRefresh`）として返り、離れた後の受信が同期を失敗させずに処理する——使えないデータなら、単独で使えないと
   示されたファイルだけをマージせずに既読として記録し（複数ファイルの畳み込みは 1 ファイルずつマージし直す）、それ以外は
   一時的な失敗としてログに残して次の同期がもう一度試す。
-- 同期のそれ以外の一時ファイルを消す処理（`DeltaSync`）。同期の試行の終わりに消す、展開したダウンロードと、送信の
-  除外ファイルとして残した畳み込みファイル（送信が終わったとき、複製のために参加し直すとき、同期の試行の終わりに消す、
-  `syncAttempt`）。離れる前の受信の終わりに消す、展開したダウンロードと、受信が終わったときに消す畳み込みファイル
+- 同期のそれ以外の一時ファイルを消す処理（`DeltaSync`）。同期の試行の終わりに消す、展開したダウンロードと、
+  送信・畳み込み・本文のアップロードが作っていたファイル（`syncAttempt`）。離れる前の受信の終わりに消す、展開したダウンロードと、受信が終わったときに消す畳み込みファイル
   （`receiveBeforeLeaving`）。受信が終わらなかったときの受信の畳み込みファイル（`ks-receive.db`、`receive`）。ダウンロードの途中のファイル
   （`<name>.part`。ダウンロードが失敗した時点でも消す、`downloadAndValidateUnchecked`）と、有効でなかった展開ファイル
   （`downloadAndValidate`。もう一度ダウンロードする前にも消す、`validCached`、`downloadAndValidateUnchecked`）、キャンセルされたデルタの一括ダウンロードが
   残したダウンロード（`fetchDeltas`）。ダウンロードした、または書き込んだポインタのローカルのコピー（`downloadPointer`、
   `withPointerFile`）。再開する送信の保存ファイルを確かめるための展開コピー（`pendingFileMatches`）。送信の書き出した
-  ファイル（行がなく、アップロードせずにコミットするものも含む）、フル送信のデータベースのコピー、書き込めなかった保存ファイル（`sendDelta`、`sendFull`、`recordAndUpload`）。畳み込みの
+  ファイル（行がなく、アップロードせずにコミットするものも含む）と、書き込めなかった保存ファイル（`sendDeltas`、`recordAndUpload`）。最初のベースのスナップショット・区分・
+  目録（`sendFirstBase`）。ダウンロードした、または作っている本文ファイル（`BodyFetcher`、`BodyUploader`）。畳み込みの
   ファイル（`buildBase`）。DB アクセスではないが、同じ判断である:
   消せないファイルはログに残して置いておき、スローしない。後片付けからスローすると、すでに伝わっている、または返されようとしている失敗——たとえば
   ダウンロードがたどり着いたコピーを記録する DB の失敗で、それ自体として呼び出し元に届かなければならない——を置き換えるか、
   完了した同期を失敗させてしまう。残ったファイルに害はない: ダウンロードと畳み込みファイルは、上の離れた後の受信のものと
   同じ理由による。`.part` は、同じ名前の次のダウンロードが上書きし、次の試行のダウンロードキャッシュの整理が消す
   （`.part` で終わる名前は一覧に載らない）。ポインタや確かめた送信のローカルのコピーは、次に読まれる前に上書きされる。
-  書き出したファイル、データベースのコピー、畳み込みファイルは、同じパスへの次の作成が先に消し、消せなければその作成が
+  書き出したファイル、スナップショット、区分、作っている本文ファイル、畳み込みファイルは、同じパスへの次の作成が先に消し、消せなければその作成が
   失敗するので、残ったファイルの上に何かが作られることはない（畳み込みの圧縮したコピーは、次の畳み込みのものが上書きする）。どの送信も記録して
   いない保存ファイルはアップロードされることがなく、同じ番号の次の送信が上書きするか、次の同期の保存ファイルの掃除が
   消す。
+- 送信の後の記事の本文の取得（`BodyFetcher.fetchWanted`）。DB アクセスではないが、同じ判断である: ダウンロードできない、または使えない
+  本文ファイルはログに残し、その記事は本文を待ったままにして、次の同期が取得する。そのために同期を失敗させると、すべての行が届いた同期を失敗と
+  報告することになる。本文の保存は通常の DB アクセスで、失敗すれば同期も失敗する。
+- 開いた記事の本文を取得した後の索引付け（`DeltaSync.indexOpenedBody`）。文章は保存して表示しており、次の
+  `indexMissing()` が検索できるようにする。
+
+開いた記事の本文の取得（`SyncRepository.fetchBody`）は利用者が求めたものなので、失敗は表示する: リーダーは文章の代わりに原因と次にすることを
+示し（`BodyProblem`: `NOT_CONNECTED`・`SIGN_IN_NEEDED`・`UNREACHABLE`・`NOT_FOUND`）、記事を選び直すとやり直す。通知は出さない。
 
 これ以外の DB アクセスは従来どおり例外を伝播させる。新しい best-effort のアクセスは、理由とともにこの一覧に追加する。
 （ユーザーが始めた操作——OPML の import や export——が失敗した場合は、この例外に当たらない。握りつぶさず、その操作の
@@ -182,7 +190,7 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 - 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
-  `CloudStorageFullException`: 空き容量不足、`CloudDataTooLargeException`: 端末が受け付ける大きさを超えた同期ファイル、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル。表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
+  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル。表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
   `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
 - `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に
@@ -243,7 +251,7 @@ sealed class KeryxException(message: String) : Exception(message) {
     CIO は何も*読めない*ソケットを無通信とみなすので、動いているアップロードまで打ち切ってしまうためである。ポインタと
     マーカー（`.json`）は 60 秒のまま: ポインタの書き込みは早く終わらなければならない（`KS_ORPHAN_SETTLE_MS`）。
   - **クラウドストレージの容量不足（全プロバイダー共通）** → `CloudStorageFullException`（`ErrorKind.CLOUD_STORAGE_FULL`。
-    文言は空きを作るよう案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
+    文言は、空きを作ることと、リセットで不要になったデータも減らせることを案内する）: reason が `storageQuotaExceeded` の Google Drive の 403（そのままでは認証エラーと
     して扱われてしまう）、Dropbox の 409 `path/insufficient_space`、OneDrive（`quotaLimitReached`）と Nextcloud の
     507。Dropbox は書き込みのガードに負けたときも同じ 409 を返し、エラーのタグ（`path/conflict`）で区別する:
     容量不足を `SyncConflictException` にしてはならない。そうすると、ポインタの書き込みはほかの端末に負けたと受け取り、
@@ -381,7 +389,7 @@ SwiftUI アプリは String Catalog で。唯一の例外は新着記事の OS �
 | --- | --- | --- |
 | `OpenUrl(url)` | 新バージョン通知（アプリ内アップデート経路が無い場合——`UpdatePlan.OpenReleasePage`/`NotOffered`。[background-update.ja.md](background-update.ja.md) の「アプリ内アップデート」参照） | リリースページを外部ブラウザで開く |
 | `ShowFeedDetail(feedId)` | フィード消失(410) / URL 変更(301/308)。消えたフィードも毎回更新されるため、410 の通知はまとめて 1 フィード 1 件のままにする（タイトルで判定するので、名前を変えると別の 1 件になる）。URL 変更は発生時に 1 回だけ通知する | フィード一覧で該当フィードを選択（一覧をクリックしたときと同じ）。狭い幅では、バックグラウンドの通知がドロワーを不意に開いてはならないので、ドロワーを開かずにそのフィードの記事一覧まで進む（`ui/home/HomePaneLayout.kt` の `paneForFeedDetail`） |
-| `ShowSettingsTab(tabId)` | 同期エラー（`SchemaVersionException` は `updates`、`CloudDataTooLargeException` は保持期間の設定がある `data`、その他は `cloud_sync`）；最後に完了した同期から 1 日以上経って回線のために保留された同期（`NotificationText.SyncDeferredLong`。1 件にまとめた `WARNING`。取り下げる条件は [sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照）（`cloud_sync`）；アプリ内アップデート経路がある場合の新バージョン通知（`updates`） | 設定ダイアログを該当タブで開く（Android ではカテゴリ一覧ではなく、該当カテゴリの画面を直接開く）。`cloud_sync` タブは `SyncRepository.lastSyncError` を失敗理由として表示し、その理由が認証失敗のとき（`SyncRepository.lastSyncAuthFailed`）は接続済みプロバイダの「同期データをリセット」に代えて**連携し直す**アクションを提示する。`updates` タブは開いた時点で自動的に更新確認を行う |
+| `ShowSettingsTab(tabId)` | 同期エラー（`SchemaVersionException` は `updates`、その他は `cloud_sync`）；最後に完了した同期から 1 日以上経って回線のために保留された同期（`NotificationText.SyncDeferredLong`。1 件にまとめた `WARNING`。取り下げる条件は [sync-architecture.ja.md](sync-architecture.ja.md) の「ネットワークゲート」参照）（`cloud_sync`）；アプリ内アップデート経路がある場合の新バージョン通知（`updates`） | 設定ダイアログを該当タブで開く（Android ではカテゴリ一覧ではなく、該当カテゴリの画面を直接開く）。`cloud_sync` タブは `SyncRepository.lastSyncError` を失敗理由として表示し、その理由が認証失敗のとき（`SyncRepository.lastSyncAuthFailed`）は接続済みプロバイダの「同期データをリセット」に代えて**連携し直す**アクションを提示する。`updates` タブは開いた時点で自動的に更新確認を行う |
 | `ShowInfoDialog(detail)` | macOS の translocated 警告 | 原因と対処法の説明ダイアログを表示（画面遷移しない） |
 | `ShowInfoDialog(detail)` | フィード更新で、対象のどのフィードにも接続できなかったとき——すべてがタイムアウトしたか、応答をまったく得られなかった（`RefreshCycleRunner` から `reportRefreshOutcome` の `isUnreachable` 経由）——多くはオフライン。エラーで応答したフィード（HTTP ステータス、404/410、読めない内容）は数えない: 接続を確認しても解決せず、フィード一覧がすでに印を付けているため。同じ内容はまとめるので、失敗が続いても 1 件のまま。更新がすでに到達不能で終わった自動サイクルに手動の更新が合流したとき（`RefreshCycleRunner.joinAutomaticCycle`）は、同期中にこの通知が消されていることがあり、合流した操作も同じ失敗を結果として表示するため、通知をもう一度出す | 原因と対処法の説明ダイアログを表示（画面遷移しない） |
 | `ShowInfoDialog(detail)` | トークンが平文ファイルに残ったとき（`CloudSession`）——`TokenStorage.save()` が `TokenSaveOutcome.PLAINTEXT_FILE` を返した場合。OS のセキュアな認証情報ストアに到達できなかったか、（Android で）セキュアな書き込みは成功したが古い平文のコピーを削除できなかった場合 | 原因と対処法の説明ダイアログを表示（画面遷移しない） |
@@ -402,7 +410,6 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
 | `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |
-| `CloudDataTooLargeException`（送るファイルが `MAX_SYNC_DB_SIZE_BYTES` を超える） | ✅\*\*（保持期間を短くするか記事のスターを外し、掃除で十分小さくなるまで失敗し続ける。次の起動の掃除は、その同期がすべて受信してから行われ、ポインタが、傷んだ引退済みの世代をまだ指している間は行われない（[known-issues.ja.md](known-issues.ja.md#同期-引退した世代が傷んでいる間送るものが大きすぎる端末はキャッシュ削除ができない)）。また、フィードごとの最新 10 件は残る。その間も受信はでき、未送信の変更は outbox に残る） | ✅ |
 | `SyncConflictException` | ✅（内部） | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException`（破損/非互換なクラウドDB／制約違反データ） | ❌（リセットまたは手動同期の成功まで**自動**同期そのものが抑制される — `SyncTrigger.AUTOMATIC` ゲート。[sync-architecture.ja.md](sync-architecture.ja.md)「自動同期の抑制」参照） | ✅ |

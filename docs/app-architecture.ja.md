@@ -41,7 +41,7 @@
                   CloudFileTransfer, SecretStoreTokenStorage
     data/cloud/nextcloud/  NextcloudStorage（WebDAV）, NextcloudLoginFlow（Login Flow v2）, NextcloudServerProbe（status.php）, normalizeNextcloudUrl, revokeNextcloudAppPassword — sync-architecture.ja.md の「Nextcloud（Login Flow v2）」参照
     data/opml/    OpmlCodec
-    domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql（同期マージの同一性ステップ: 同一のタグ/フォルダーの行をすべて正準 id へ移す）, TagFolderIdRekey（`KERYX_SCHEMA_CALLBACKS`: v2→v3 でタグ/フォルダーを名前から導かれる id へ振り直す。各プラットフォームのデータベースドライバーと `DatabaseMerger` が実行する）, FeedIdentitySql（同期マージとリダイレクトの統合のフィード/記事の同一性の処理: 1 つの同一性のフィードとその記事をすべて正規の id へ移す）, RowFold（転送ファイルの畳み込みと同一性の処理が共有する畳み込みの規則）、HiddenArticleSql（クラウドへ送るファイルがどの記事の本文を除き、マージがどれを送り直すか）, IdRemapSql/IdRemaps（タグ・フォルダー・フィード・記事 id の振り直し——後述の「id の振り直し」を参照）, CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport（interface + CustomUri）, AuthorizationLauncher（interface + schemeOf。`OAuthConnectFlow` が認可 URL をどう開くか——デスクトップ/Android は既定でシステムのブラウザ、Apple アプリは Swift に委ねる。下記「KeryxSdk」参照）, LoginPageLauncher（インターフェース + BrowserLoginPageLauncher — Nextcloud の Login Flow v2 がサインインページを表示し、そこから戻る方法）, OAuthCallbackParams, OAuthUriParser（parseOAuthUri。すべての `keryx://`・ループバックのリダイレクト処理が共有）, StartupMaintenanceTasks（runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex）, BackgroundRefreshLoop（backgroundUpdateLoop——デスクトップ版自身のポーリングループ。Apple 版の `KeryxSdk.startMaintenance()` も使う。Android は `WorkManager` でスケジュールするため、これに相当するものはない）, RefreshCycleRunner（すべての更新経路が共有する 更新 → 通知 → 同期 のサイクル）, NetworkUsagePolicy（現在の回線でどの自動通信を許可するか——sync-architecture.ja.md の「ネットワークゲート」参照）, UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller（expect 相当の interface）/AvailableUpdate/UpdateState（アプリ内アップデート——下記「アプリ内アップデート」参照）
+    domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql（同期マージの同一性ステップ: 同一のタグ/フォルダーの行をすべて正準 id へ移す）, TagFolderIdRekey（`KERYX_SCHEMA_CALLBACKS`: v2→v3 でタグ/フォルダーを名前から導かれる id へ振り直す。各プラットフォームのデータベースドライバーと `DatabaseMerger` が実行する）, FeedIdentitySql（同期マージとリダイレクトの統合のフィード/記事の同一性の処理: 1 つの同一性のフィードとその記事をすべて正規の id へ移す）, RowFold（転送ファイルの畳み込みと同一性の処理が共有する畳み込みの規則）、SendLimits（同期ファイルの大きさの上限）, BodyUploader / BodyFetcher（本文ファイル。sync-architecture.ja.md の「本文」参照）, IdRemapSql/IdRemaps（タグ・フォルダー・フィード・記事 id の振り直し——後述の「id の振り直し」を参照）, CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport（interface + CustomUri）, AuthorizationLauncher（interface + schemeOf。`OAuthConnectFlow` が認可 URL をどう開くか——デスクトップ/Android は既定でシステムのブラウザ、Apple アプリは Swift に委ねる。下記「KeryxSdk」参照）, LoginPageLauncher（インターフェース + BrowserLoginPageLauncher — Nextcloud の Login Flow v2 がサインインページを表示し、そこから戻る方法）, OAuthCallbackParams, OAuthUriParser（parseOAuthUri。すべての `keryx://`・ループバックのリダイレクト処理が共有）, StartupMaintenanceTasks（runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex）, BackgroundRefreshLoop（backgroundUpdateLoop——デスクトップ版自身のポーリングループ。Apple 版の `KeryxSdk.startMaintenance()` も使う。Android は `WorkManager` でスケジュールするため、これに相当するものはない）, RefreshCycleRunner（すべての更新経路が共有する 更新 → 通知 → 同期 のサイクル）, NetworkUsagePolicy（現在の回線でどの自動通信を許可するか——sync-architecture.ja.md の「ネットワークゲート」参照）, UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller（expect 相当の interface）/AvailableUpdate/UpdateState（アプリ内アップデート——下記「アプリ内アップデート」参照）
     di/           SharedModule（sharedModule + updateModule + presentationModule）と HttpClientFactory［:shared］、AppModule（+ expect platformModule）と ImageLoaderSetup［:composeApp］
     presentation/ ［:shared］すべての UI が共有する、UI フレームワーク非依存の画面状態：home/（HomeViewModel——ホーム画面の
                   フィルタ・選択・記事リスト・検索・未読のみ・新着の状態と操作。ArticleContentCache、HomeRefreshController、
@@ -353,7 +353,7 @@ Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `o
 
 `articles_fts`（FTS5 trigram, `content='articles'`）を生 SQL で管理する。SQLDelight のスキーマには含めない。
 - **ライブ DB の `articles_fts` は決して DROP しない** — 索引は端末から出ない：転送ファイルは同期対象の
-  テーブルだけから作り（`DeltaExporter`）、全量送信の `VACUUM INTO` コピーは読み取りにしか使わないので、
+  テーブルだけから作る（`DeltaExporter`）ので、
   どこでも DROP する必要がなく、実行中の検索が `no such table` に当たることはない。
 - **Hot path**（フィード更新・同期マージ後）は `FtsManager.indexMissing()` で新規行のみを増分投入する
   — 全体を索引し直す `'rebuild'` は `O(索引済みテキスト全体)` で重く、実行中の検索をブロック/0件化
@@ -434,8 +434,8 @@ ATTACH DATABASE マージは**専用の JDBC コネクション 1 本**で行う
 参照）。
 
 この端末が送る転送ファイルを作る `DeltaExporter` にも同じ「ロジックは commonMain、コネクションは actual」
-という分割が当てはまる: `domain/DeltaExportSql`（`MergeSql` と同様、純粋なデータ）が、差分と全量送信が実行する
-すべての文（全量送信の `VACUUM INTO` コピーを含む）を持つので、どのプラットフォームも同じ文を同じ順序で実行する。
+という分割が当てはまる: `domain/DeltaExportSql`（`MergeSql` と同様、純粋なデータ）が、差分と最初のベースのスナップショットが実行する
+すべての文を持つので、どのプラットフォームも同じ文を同じ順序で実行する。
 異なるのはコネクションだけで、`TransportConnections` の `expect` が供給する（JDBC、requery のバンドル SQLite、
 `RawSqliteConnection`）。requery が書き込み可能なコネクションで作る Android の `android_metadata` テーブルは、
 プラットフォームごとに特別扱いせず、`DeltaExportSql.platformCleanupStatements` がすべての転送ファイルから DROP する。
@@ -456,7 +456,7 @@ sync-architecture.ja.md の「認証情報のライフサイクル」参照。
 `SyncRepository` はスケジュール、ゲート、ユーザーに見せる状態とデバウンス（`SyncScheduler`）を受け持ち、
 フロー自体は `DeltaSync` で実行する：ポインタの読み取り → 一覧 → 受信（各差分とベースを `DatabaseMerger` で
 マージし、保留中の `search_text` を再計算してから新記事を `indexMissing` で索引）→ 送信（`DeltaExporter` が
-outbox から差分を、または `VACUUM INTO` コピーから全量送信を書き出す）→ 畳み込みとガベージコレクション
+outbox を差分に、`BodyUploader` が大きな本文を本文ファイルに書き出す）→ 足りない記事の本文の取得（`BodyFetcher`）→ 畳み込みとガベージコレクション
 ——sync-architecture.ja.md の「同期フロー」参照。転送ファイルは同期対象のテーブルだけを運ぶので、ライブ DB の
 FTS は触らない。
 `SyncRepository` の `localDbPath` の既定値は `platform/DatabaseFile.kt` の `databaseFilePath()`
@@ -1267,6 +1267,14 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
 表示」を参照）。失敗の記録は、すべての `selectArticle`（選び直しが読み込みの再試行になる）、本文の到着、
 `selectFilter`、行が表示されなくなったことの検出で消える。
 
+**本文がこの端末にない記事。** 記事の行は文章より先に届くことがある（[sync-architecture.ja.md](sync-architecture.ja.md) の
+「本文」）。そうした記事を選ぶと、`HomeViewModel.obtainMissingBody` が `OPENED_BODY_FETCH_DELAY_MS` だけ待ってから（J/K で一覧を
+送っていく間は何も取得しないため）`SyncRepository.fetchBody` に求める。答えが出るまで、リーダーは `bodyPending` が true の `Header` を表示し、
+その後は `showArrivedBody` が文章を表示するか、`Header.problem`（`BodyProblem`）が、文章がない理由と次にすることを示す。文言は、
+Compose では `ui/i18n/BodyProblemMessages.kt`、SwiftUI では `NotificationMapping.swift` にある。もう選ばれていない記事の結果は、
+保存はするが画面には影響せず、pager のページは `ArticleContentCache.arrived` を通して受け取る。取得するのは選択中の記事だけで、pager が用意しておく
+前後の記事は取得しない。
+
 ### 起動：UI スレッドではデータベースを読まない
 
 データベースを開くときはマイグレーションが走ることがあり、開いたあとでも、別の書き込み（`WorkManager` の更新やマージ）の
@@ -1953,9 +1961,9 @@ Kotlin のデフォルト階層テンプレートを無効にするため）：`
 
 Apple の actual はシステムライブラリだけを使う：CommonCrypto（SHA-1/SHA-256）、Security（乱数、Keychain）、zlib（gzip）、
 Foundation/POSIX（ファイル）、AppKit/UIKit（URL を開く）、そしてシステムの sqlite3——アプリの DB には SQLDelight の
-`NativeSqliteDriver`、専用コネクションが必要な ATTACH マージと転送ファイル（全量送信の `VACUUM INTO` コピーを含む）には
+`NativeSqliteDriver`、専用コネクションが必要な ATTACH マージと転送ファイルには
 `platform/RawSqliteConnection.kt`（SQLiter の sqlite3 バインディング）を使う。**SQLite は同梱しない**：trigram トークナイザ付きの
-FTS5 と `VACUUM INTO` は、サポートするすべての OS のシステム SQLite に含まれ（確認した最も古いものは iOS 17.0 の 3.39.5 で、
+FTS5 は、サポートするすべての OS のシステム SQLite に含まれ（確認した最も古いものは iOS 17.0 の 3.39.5 で、
 それより新しい機能は当てにできない）、macOS と iOS シミュレータ上の `appleTest` で
 確認している。トークンは Data Protection Keychain に保存する（`data/cloud/KeychainTokenStorage.kt`。初回ロック解除後に
 読み取り可能で、平文へのフォールバックはない。サービス・アカウントと、Compose 版の項目と分かれる仕組みは

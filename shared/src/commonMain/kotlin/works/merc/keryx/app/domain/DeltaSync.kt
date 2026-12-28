@@ -316,7 +316,7 @@ internal class DeltaSync(
     var maxSendBytes: Long = MAX_SYNC_DB_SIZE_BYTES
 
     /** The largest segment this device sends, unpacked: what every device still accepts. For tests to lower. */
-    var maxSegmentBytes: Long = SyncFileLimits.PART.unpacked
+    var maxSegmentBytes: Long = SyncFileLimits.WHOLE.unpacked
 
     /** The size the files this device sends are split at. For tests to lower. */
     var sendLimits: SendLimits = SendLimits()
@@ -4308,8 +4308,7 @@ internal class DeltaSync(
      * Unpacks [gz] into [plain] and runs check 3 on it ([unpackSyncFile]): an empty string, or what failed.
      */
     private suspend fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
-        val limits = if (name.kind == TransportFileKind.SEGMENT) SyncFileLimits.PART else SyncFileLimits.WHOLE
-        return unpackSyncFile(gz, plain, name.hash, limits) { testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName) }
+        return unpackSyncFile(gz, plain, name.hash, SyncFileLimits.WHOLE) { testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName) }
     }
 
     /**
@@ -4998,7 +4997,7 @@ internal class DeltaSync(
                     continue
                 }
                 // One article alone. A base naming a segment no device takes would keep every device from joining.
-                if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.PART.packed) {
+                if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.WHOLE.packed) {
                     Log.error(TAG, "Sync: a segment to send is ${fileSize(plain)} bytes, ${fileSize(gz)} packed, more than a device accepts")
                     return Result.Err(SegmentTooLargeException())
                 }

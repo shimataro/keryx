@@ -67,7 +67,8 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   the id its name derives from (`IdGenerator.tagId` / `folderId`), recording each move in `ks_id_remap` and the pair
   `(v2_id, id)` in `ks_v2_edge`. Idempotent: running again changes nothing.
 - Version 4 (`3.sqm`) names article bodies (`articles.body_kind`, `body_hash`, `held_body_hash`, see "articles"), has the
-  capture trigger of `articles` watch the names instead of the text, and adds the index `idx_articles_body_unhashed`. SQL cannot
+  capture trigger of `articles` watch the names instead of the text, and adds `ks_body_location`, `ks_search_title_only` and the
+  indexes `idx_articles_body_unhashed` and `idx_articles_body_wanted`. SQL cannot
   compute the hash, so `data/local/ArticleBodyHashes` fills the columns of existing rows in batches before the next sync, recording
   nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text.
 - A schema change updates `domain/MergeSchema.EXPECTED_SCHEMAS` (checked by `DatabaseMerger.validateSchema`),
@@ -160,12 +161,13 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
 - Read conflict resolution is last-write-wins via `read_at`; the star is last-write-wins via `starred_at`, a group of its own, independent of the deletion (below). Both are stamped only when the state actually changes (`updateReadStatus` / `updateStarStatus` are guarded on it), so re-opening an already-read article does not move them.
 - **A body has a name.** `body_kind` (0 none, 1 `summary` only, 2 `content`) and `body_hash` (32 hex digits of the SHA-256 of the
   kind and text, `core/ArticleBody`; NULL without a body) name the body the article **should** have, as synced.
-  `held_body_hash` is device-local: the body `content` / `summary` actually hold. The two differ after a merge took a row
-  that names a newer body without its text; the article then keeps showing the older text, or none, until a file brings the named
-  one. Every write of a text writes `held_body_hash` with it. `body_kind` / `body_hash` change only when the row comes to name
-  another body: storing the text of the body it already names (a refresh that fetches it, or an identity fold that takes it
-  from another row of the article) leaves them as they are.
-- `body_updated_at` is the body's own stamp — for `content`, `summary`, `title`, `url`, `author`, `published_at`
+  `held_body_hash` is device-local: the body `content` / `summary` actually hold. The article wants its body while
+  `body_hash IS NOT NULL AND held_body_hash IS NOT body_hash` (partial index `idx_articles_body_wanted`); it then keeps showing the older
+  text, or none, until the text is fetched ("Bodies" in [sync-architecture.md](sync-architecture.md)). Every write of a text writes
+  `held_body_hash` with it. `body_kind` / `body_hash` change only when the row comes to name another body: storing the text of the
+  body it already names (fetched from a body file or by a refresh, or taken by an identity fold from another row of the
+  article) leaves them as they are.
+- `body_updated_at` is the body's own stamp — for the body, `title`, `url`, `author`, `published_at`
   and `thumbnail_url`, which the merge takes together from one version. `insert` / `insertIfAbsent` set it on a new
   row and move it only when a body column actually changes (the text fetched is compared with the body the row names, `body_hash`); read, star and deletion writes never touch it, so a
   device that merely opened an article cannot make its older body beat another device's newer one. `updated_at`
@@ -176,7 +178,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   other columns are still taken. `search_text` stays with the body that is kept. This is the merge's own precedence: a
   device that replaced its `content` with a summary would hold a body no other device's merge accepts. Blank `content`
   is stored as NULL, and an Atom entry's `<summary>` is never taken for its content.
-- `content` is displayed in preference to `summary`. If both are NULL, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically.
+- `content` is displayed in preference to `summary`. If the article has no body, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically. An article whose body exists but is not here yet is not one without a body: opening it fetches the text.
 - `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toPlainText`). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
 - **An article is visible while it is not deleted or is starred**: `(deleted_at IS NULL OR is_starred = 1)`,
   decided when it is read. Every list, unread count, search, `aliveFlagsIn` / `idsByFeeds` lookup and mark-all-read
@@ -280,7 +282,10 @@ create-only pointer write was made under, whether that pointer carried `"created
 made (format 3), kept until the write's
 outcome is known, so a creation whose response was lost is still found, or else settled by sending the same pointer
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_server_at`
-(the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_exposed_<article id>` (the state this build last saw an exposed article in), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the bodies of exposed articles and the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Bodies of hidden articles" and "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
+(the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
+`ks_unreferenced` (JSON: the bases listed that are not known to be gone, and the segments and body files no base names with the server's time each was first seen so),
+`ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost body files whose bodies this
+device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)),
 `ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
 time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
@@ -342,20 +347,22 @@ with it, so a failed indexing is retried by the next sync). Device-local; cleare
 | Table | Content |
 | --- | --- |
 | `sync_outbox` | `seq`(PK, AUTOINCREMENT), `tbl`, `pk`, `pk2` (`feed_tags` only: the tag id), `heavy` — one row per local change to a synced row, appended by triggers; also one row per identity edge recorded for sending (see the edge tables below): `tbl` `folder_v2_edges` / `tag_v2_edges` (`pk` the pre-upgrade id, `pk2` the row id) or `feed_edges` (`pk` `a`, `pk2` `b`). A receive's merge deletes the entries of a synced row it has made equal to the cloud's, and turns an article's `heavy` entries light once the cloud carries the same body (`OutboxPruneSql`; see "Receiving" in [sync-architecture.md](sync-architecture.md)) |
-| `sync_capture` | a single row: `enabled` (recording on while connected), `full_pending` (a full send is due) |
+| `sync_capture` | a single row: `enabled` (recording on while connected), `full_pending` (what was held when joining is still to be sent) |
 | `sync_merging` | a marker row present only inside a merge transaction, which suppresses recording |
 | `sync_applied` | `name`(PK) — cloud files already merged |
 | `sync_cursor` | `device`(PK), `seq` — per device, the highest delta number up to which everything is merged |
 | `ks_search_pending` | `rowid`(PK) — articles whose `search_text` must be recomputed |
-| `ks_search_awaiting_body` | `id`(PK) — articles a merge inserted without a body (a light row), kept out of the search index until one arrives or the daily rebuild indexes them |
+| `ks_search_awaiting_body` | `id`(PK) — articles a merge inserted without the text of their body, kept out of the search index until it arrives or the daily rebuild indexes them |
+| `ks_search_title_only` | `rowid`(PK), `title` — articles the daily rebuild indexed by their title alone, with the title indexed, so that they can be taken out and indexed anew once their text arrives |
+| `ks_body_location` | `hash` + `seq` + `count` + `pack`(composite PK) — where the cloud keeps a body's text: piece `seq` of `count` in the body file `pack`. Learned from the files merged and this device's uploads; kept across joining, cleared by a disconnect |
 | `ks_feed_folder_raw` | `feed_id`(PK), `folder_updated_at`, `folder_id` — per feed, its raw folder assignment, the source of truth of `feeds.folder_id` / `folder_updated_at` (see "feeds"), what the merge ranks raw against raw and what a send carries. One row per feed, created with it (trigger) and filled for existing feeds by `2.sqm`. `folder_id` is kept as written, so it can name an alias of a folder identity this device holds no row for (resolved through `ks_id_remap`), and is NULL only for no folder or a pre-delta file's orphan reference. Kept across joining and disconnect |
 | `ks_id_remap` | `kind` + `old_id`(composite PK), `new_id` — every re-key: the id a row had and the id it moved to. `kind` `tag` / `folder`: the v2→v3 re-key (`domain/TagFolderIdRekey.kt`) and a sync merge's move onto the identity's canonical id; `feed` / `article`: a sync or redirect merge's move of a feed, and of each article of the folded feeds, onto its canonical id. A merge records every alias of the identity, including ones only another device's file or an identity edge names (a feed's raw folder assignment can name one). Recorded only through `domain/IdRemapSql.kt`, which folds chains within a kind as it adds a move (`a → b` then `b → c` leaves `a → c`, `b → c`; a move back drops the entry of the id that is live again), so a lookup takes one hop and no row ever carries an old id (`insertIfNameAbsent` and `feeds.isIdTaken` treat a mapped id as held). Writes resolve through it ("Ids can move" above), and the sync merge reads its moves as identity edges too, so an id this device moved away from stays in the identity it moved to. Ids held outside the database follow it — the tag, folder and feed moves are published (`domain/IdRemaps.kt`) to `local_settings.json` and `HomeViewModel`, and an article id is resolved one at a time (`articles.resolveId`): see "Id re-keys" in [app-architecture.md](app-architecture.md). Kept indefinitely, so applying it again is a no-op; empty on a fresh database until something re-keys |
 | `ks_v2_edge` | `kind` + `v2_id` + `id`(composite PK) — the identity edges of tags and folders (`kind` `tag` / `folder`): a pre-upgrade id and a row id the row carrying it was re-keyed to. Written by the v2→v3 re-key for every row carrying a `v2_id` and by every merge (the cloud file's edge tables and the `(v2_id, id)` of its and main's rows carrying a `v2_id`). Transport files carry it as `folder_v2_edges` / `tag_v2_edges`; an edge added while capture is on and outside a merge transaction marker is also recorded in `sync_outbox` (trigger `ks_capture_v2_edge_insert`). The canonical id is the smallest row id of the identity ("Identities of tags and folders" in [sync-architecture.md](sync-architecture.md)) |
 | `ks_feed_edge` | `a` + `b`(composite PK, `WITHOUT ROWID`) — the identity edges of feeds: two feed ids that held the same `url` at some point, normalized `a < b` by the writers. Written by every merge (the URL collisions it observes between main and the file and inside the file, and a transport file's `feed_edges`) and by a refresh whose same-host permanent redirect lands on another feed's URL (`feeds.recordRedirectEdge`). Transport files carry it as `feed_edges`; every edge added while capture is on is recorded in `sync_outbox` (trigger `ks_capture_feed_edge_insert`) — inside a merge too, unlike every other capture trigger, since whether a device observes a collision depends on arrival order. The canonical id is the smallest (byte-wise) id of the component ("Identities of feeds and articles" in [sync-architecture.md](sync-architecture.md)) |
 
 Both edge tables are grow-only sets — ids connected by edges are one identity — never deleted, and not cleared on
-joining or disconnecting (an edge is a fact about two ids, not about the connection); full sends and bases carry
-them whole, and an ordinary delta the ones its outbox recorded (plus, when a raw folder assignment it carries
+joining or disconnecting (an edge is a fact about two ids, not about the connection); a generation's first base carries
+them whole, a join queues them all, and any delta carries the ones its outbox recorded (plus, when a raw folder assignment it carries
 names an alias, the folder edges of that alias's component). Nothing else here, nor `sync_state`,
 `feed_fetch_state` or `articles_fts`, ever leaves the device: transport files are built from the synced tables only,
 with a feed's `folder_id` / `folder_updated_at` taken from its `ks_feed_folder_raw` row (see "Transport schema" and
@@ -450,7 +457,7 @@ the previous settings, or no file if there was none.
 
 ## Cache Cleanup
 
-Based on `cache_retention_days`, runs in the background at startup if 24+ hours have passed since the last cleanup, or at once when that startup's sync failed because there was too much to send (`CLOUD_DATA_TOO_LARGE`), which a cleanup can make smaller (not always enough: see "Size limit" in [sync-architecture.md](sync-architecture.md)). Starred articles and the latest 10 articles per feed are preserved regardless of retention period (a starred article that another device's cleanup deleted stays visible all the same, see `articles` above). If `null` (unlimited), cleanup is skipped. Cleanup **soft-deletes** (stamps `articles.deleted_at` / `deleted_updated_at`) rather than physically removing rows, so the deletion propagates via the sync merge instead of being resurrected from the cloud. Physical reclamation of old tombstones is future work. The body of a deleted, unstarred article stays in the local row but is left out of the files sent to the cloud from 30 days after the deletion ("Bodies of hidden articles" in [sync-architecture.md](sync-architecture.md)).
+Based on `cache_retention_days`, runs in the background at startup if 24+ hours have passed since the last cleanup. Starred articles and the latest 10 articles per feed are preserved regardless of retention period (a starred article that another device's cleanup deleted stays visible all the same, see `articles` above). If `null` (unlimited), cleanup is skipped. Cleanup **soft-deletes** (stamps `articles.deleted_at` / `deleted_updated_at`) rather than physically removing rows, so the deletion propagates via the sync merge instead of being resurrected from the cloud. Physical reclamation of old tombstones is future work. The body of a deleted article stays in the local row and in the cloud ("Bodies" in [sync-architecture.md](sync-architecture.md)).
 
 Cleanup runs **after** the startup sync and feed refresh, and while a cloud provider is connected only if a sync of
 that startup finished receiving over the current connection (`SyncRepository.completedReceives`; whether its send then succeeded does not matter,

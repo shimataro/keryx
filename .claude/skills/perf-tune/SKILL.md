@@ -216,12 +216,11 @@ only act on what you actually measured.
    `watchUnreadCountsByFeed` and friends is a composite-index candidate — **Red**,
    with the schema-compatibility cost above.
 7. **Memory.** Cloud transfers stream between files (`CloudStorage.download` /
-   `upload` take paths, not bytes) — keep it that way: reading a delta, a base or
-   a full send into a `ByteArray` is a spike proportional to DB size.
+   `upload` take paths, not bytes) — keep it that way: reading a sync file
+   into a `ByteArray` is a spike of its whole size (a pre-delta one: of the whole DB).
 8. **PRAGMA / connection settings.** WAL is unused; `cache_size` / `mmap_size` are
    untuned — **Red**. WAL introduces `-wal` / `-shm` side files, so it must not be
-   adopted without verifying the interaction with the full send's `VACUUM INTO`
-   copy (`DeltaExporter.copyForFullSend`) and with `DatabaseMerger`'s and
+   adopted without verifying the interaction with `DatabaseMerger`'s and
    `DeltaExporter`'s separate connections.
 9. **Sync payload.** A delta carries only the rows changed locally, and a full
    send leaves out rows identical to the base just merged; tombstones are carried

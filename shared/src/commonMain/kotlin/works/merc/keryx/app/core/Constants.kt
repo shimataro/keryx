@@ -168,7 +168,7 @@ const val KS_BODY_FILE_REUSE_MS = 15 * MILLIS_PER_DAY
 const val KS_BODY_FILE_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
- * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build writes per
+ * The largest body file a device accepts, as downloaded and unpacked. Four times what this build writes per
  * file ([KS_SEND_MAX_GZ_BYTES], [KS_SEND_MAX_BYTES]), so that a later build can write larger files without older ones taking them for damaged.
  */
 const val KS_RECEIVE_MAX_GZ_BYTES = 16L * 1024 * 1024
