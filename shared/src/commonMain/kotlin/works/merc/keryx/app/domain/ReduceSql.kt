@@ -123,7 +123,7 @@ object ReduceSql {
         "INSERT OR IGNORE INTO main.feed_edges (a, b) SELECT MIN(a, b), MAX(a, b) FROM src.feed_edges WHERE a <> b"
 
     /**
-     * Unions the segments `src` names and the places it knows bodies at into `main`'s: a segment holds rows of the base
+     * Unions the segments and body files `src` names and the places it knows bodies at into `main`'s: a segment holds rows of the base
      * naming it, so a fold of that base holds them by naming the segment too.
      */
     val parts: List<String> = TransportSchema.PART_TABLES.map { table ->

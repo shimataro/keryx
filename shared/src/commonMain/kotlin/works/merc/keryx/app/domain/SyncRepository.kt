@@ -187,6 +187,13 @@ class SyncRepository(
             engine.sendLimits = value
         }
 
+    /** [DeltaSync.foldLimits]; for tests only. */
+    internal var foldLimits: FoldLimits
+        get() = engine.foldLimits
+        set(value) {
+            engine.foldLimits = value
+        }
+
     /** [DeltaSync.maxSendBytes]; for tests only. */
     internal var maxSendBytes: Long
         get() = engine.maxSendBytes

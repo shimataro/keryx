@@ -164,6 +164,9 @@ const val KS_SEND_MAX_BYTES = 16L * 1024 * 1024
  */
 const val KS_BODY_FILE_REUSE_MS = 15 * MILLIS_PER_DAY
 
+/** How long a body file must have been seen named by nothing, and how old it must be, before it is deleted. */
+const val KS_BODY_FILE_GRACE_MS = 30 * MILLIS_PER_DAY
+
 /**
  * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build writes per
  * file ([KS_SEND_MAX_GZ_BYTES], [KS_SEND_MAX_BYTES]), so that a later build can write larger files without older ones taking them for damaged.
@@ -174,8 +177,27 @@ const val KS_RECEIVE_MAX_BYTES = 64L * 1024 * 1024
 /** Fold once this many deltas are not covered by any base ("Bases and Garbage Collection"). */
 const val KS_COMPACT_MIN_DELTAS = 100
 
-/** Fold once the uncovered deltas reach this fraction of the largest base's size. */
-const val KS_COMPACT_MAX_DELTA_RATIO = 0.25
+/** Fold once the uncovered deltas take this many bytes in the cloud, however few they are. */
+const val KS_COMPACT_DELTA_BYTES = 8L * 1024 * 1024
+
+/** About how many bytes of deltas one fold takes in, as downloaded; the rest is left to the next one. */
+const val KS_COMPACT_MAX_INPUT_BYTES = 32L * 1024 * 1024
+
+/**
+ * A fold makes one segment of at least [KS_SMALL_SEGMENTS] and at most [KS_SMALL_SEGMENTS_AT_ONCE] small ones, small
+ * being below [KS_SEND_MAX_GZ_BYTES] divided by [KS_SMALL_SEGMENTS].
+ */
+const val KS_SMALL_SEGMENTS = 4
+const val KS_SMALL_SEGMENTS_AT_ONCE = 16
+
+/**
+ * A fold writes every segment anew, each article once, when they hold more than this many times as many rows as there are
+ * articles: an article changed since it was put in one is in another as well.
+ */
+const val KS_REWRITE_ROWS_FACTOR = 2
+
+/** A fold writing every segment anew puts what is left of a body file into new ones once less than 1/this of it is in use. */
+const val KS_REPACK_FRACTION = 2
 
 /** How many times a cloud operation is run again after the provider rate-limited it. */
 const val CLOUD_RATE_LIMIT_MAX_RETRIES = 3
@@ -547,6 +569,18 @@ const val KS_BODY_PLACES_READ_UNLISTED_MAX = 100
 
 /** What this device knows of the bases of its generation (JSON; see `domain/SyncBaseCache`). */
 const val SYNC_STATE_KS_BASES = "ks_bases"
+
+/** The files of its generation this device has seen named by no base, and the bases it has seen (JSON; see `domain/UnreferencedFiles`). */
+const val SYNC_STATE_KS_UNREFERENCED = "ks_unreferenced"
+
+/** How many articles the segments held when this device last wrote all of them anew ([KS_REWRITE_ROWS_FACTOR]). */
+const val SYNC_STATE_KS_REWRITTEN_ROWS = "ks_rewritten_rows"
+
+/**
+ * The body files (comma-separated) that bases name and that are gone, whose bodies this device has put into others as far
+ * as they could be had, so that it does that once for each.
+ */
+const val SYNC_STATE_KS_LOST_BODY_FILES = "ks_lost_body_files"
 
 /**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing

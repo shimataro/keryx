@@ -109,12 +109,12 @@ class DeltaExporterPlatformTest {
         val hash = "0123456789abcdef0123456789abcdef"
         val live = liveDb(*rows, more, "UPDATE articles SET body_hash = '$hash', held_body_hash = '$hash' WHERE id = 'a1'")
         val snapshot = newPath("ks-snapshot-")
-        val taken = BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), listOf(VectorHead(dev, 1, "ab".repeat(32))), emptySet())
+        val taken = BaseExporter.snapshot(live, snapshot, meta(TransportFileKind.BASE), listOf(VectorHead(dev, 1, "ab".repeat(32))), emptySet(), emptySet())
         assertNotNull(taken.highWaterSeq)
         assertEquals(listOf(hash to 4L), BaseExporter.leftovers(snapshot))
         assertEquals("body", BaseExporter.readLeftovers(snapshot, listOf(hash)).single().bytes.decodeToString())
         assertFailsWith<IllegalStateException> { BaseExporter.placeLeftovers(snapshot, live, emptySet()) }
-        val pack = BodyFileName(1, hash)
+        val pack = BodyFileName(1, 1, hash)
         TransportConnections.open(live, TransportOpenMode.READ_WRITE).use {
             it.exec("INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('$hash', 0, 1, '${pack.fileName}')")
         }
@@ -133,7 +133,7 @@ class DeltaExporterPlatformTest {
         assertFalse(FileIO.exists(segment))
 
         val base = newPath("ks-base-")
-        BaseExporter.directory(snapshot, base, meta(TransportFileKind.BASE), listOf(BasePart(segmentName, 9, 2)))
+        BaseExporter.directory(snapshot, base, meta(TransportFileKind.BASE), listOf(BasePart(segmentName, 9, 2)), emptyMap())
         val name = meta(TransportFileKind.BASE).fileName("cd".repeat(32))
         assertEquals(TransportValidation.Valid, TransportFiles.validate(base, ValidationTarget.Transport(name)))
         assertEquals(emptyList(), query(base, "SELECT id FROM articles"))

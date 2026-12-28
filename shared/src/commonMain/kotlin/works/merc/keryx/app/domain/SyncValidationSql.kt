@@ -124,11 +124,14 @@ object SyncValidationSql {
             "OR (content IS NOT NULL AND body_kind <> 2) OR (content IS NULL AND summary IS NOT NULL AND body_kind <> 1) LIMIT 1"
 
     /**
-     * The check of a file's [parts] (`ks_part` names) and [packs] (the distinct `body_locations.pack`): only a base names
-     * segments, those of its own generation, and every body is in a body file.
+     * The check of a file's [parts] (`ks_part` names), [bodyFiles] (`ks_body_file` names) and [packs] (the distinct
+     * `body_locations.pack`): only a base names segments, those of its own generation, and body files, and every body is in
+     * a body file.
      */
-    fun partsProblem(name: TransportFileName, parts: List<String>, packs: List<String>): String? {
+    fun partsProblem(name: TransportFileName, parts: List<String>, bodyFiles: List<String>, packs: List<String>): String? {
         if (name.kind != TransportFileKind.BASE && parts.isNotEmpty()) return "a ${name.kind.metaValue} carries ks_part rows"
+        if (name.kind != TransportFileKind.BASE && bodyFiles.isNotEmpty()) return "a ${name.kind.metaValue} carries ks_body_file rows"
+        if (bodyFiles.any { BodyFileName.parse(it) == null }) return "ks_body_file holds a malformed name"
         for (part in parts) {
             val segment = TransportFileName.parseSegment(part) ?: return "ks_part holds a malformed name"
             if (segment.generation != name.generation) return "ks_part names another generation"

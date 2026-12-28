@@ -130,6 +130,27 @@ class ArticleBodyNameMergeTest {
     }
 
     @Test
+    fun aBodyThatComesBackIsNeverLeftWithoutItsPlaceEither() {
+        val x = storedBody("X"); val y = storedBody("Y")
+        val packX = BodyFileName(5, 1, "a".repeat(32)); val packY = BodyFileName(6, 1, "b".repeat(32))
+        fun placed(content: String, place: String, at: Long, device: String) =
+            transportFile(deltaName(device, 1), feed("f1"), article("a1", "f1", updatedAt = at, namesContent = content), place) to deltaName(device, 1)
+        val first = listOf(whole("X", 100, DEV_A), placed("X", placeRow(x, packX), 100, DEV_A))
+        val second = listOf(whole("Y", 200, DEV_B), placed("Y", placeRow(y, packY), 200, DEV_B))
+        val third = listOf(whole("X", 300, DEV_C), placed("X", placeRow(x, packX), 300, DEV_C))
+        var checked = 0
+        for (a in first) for (b in second) for (c in third) for (folded in everyFold(listOf(a, b, c))) {
+            assertEquals(listOf("${hash("X")}|300"), rows(folded, "SELECT body_hash, body_updated_at FROM articles"))
+            val text = rows(folded, "SELECT content FROM articles").single()
+            val place = rows(folded, "SELECT pack FROM body_locations WHERE hash = '${hash("X")}'")
+            assertEquals(true, text == "X" || (text == "null" && place == listOf(packX.fileName)), "$text $place")
+            if (c === third[0]) assertEquals("X", text)
+            checked++
+        }
+        assertEquals(144, checked)
+    }
+
+    @Test
     fun aFoldNeverPutsATextUnderAnotherBodysName() {
         // The text of "new" is in none of the inputs, so the fold has the name alone, in either order.
         val files = listOf(whole("old", at = 100, device = DEV_A), light("new", at = 300, device = DEV_C))

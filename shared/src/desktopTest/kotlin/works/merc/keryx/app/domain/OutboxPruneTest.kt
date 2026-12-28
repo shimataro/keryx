@@ -513,7 +513,7 @@ class OutboxPruneTest {
         assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false))
         assertEquals(emptyList(), outboxAfter(held, cloudHasText = true))
         // Where the text is will do, but only if that is where all of it is.
-        val pack = BodyFileName(1, "ab".repeat(16))
+        val pack = BodyFileName(1, 1, "ab".repeat(16))
         val piece = placeRow(storedBody("c"), pack, seq = 0, count = 2)
         assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false, cloud = listOf(piece)))
         assertEquals(emptyList(), outboxAfter(held, cloudHasText = false, cloud = listOf(piece, placeRow(storedBody("c"), pack, seq = 1, count = 2))))

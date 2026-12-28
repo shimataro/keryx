@@ -23,7 +23,7 @@ import kotlin.test.assertIs
 class SegmentFilesTest {
 
     private val hash = "0123456789abcdef".repeat(2)
-    private val pack = "ks-p-5-$hash.db.gz"
+    private val pack = "ks-p-5-1-$hash.db.gz"
     private val segment = TransportFileName(GEN, TransportFileKind.SEGMENT, DEV_A, 1, 1_000, hash)
 
     private fun part(name: String) = "INSERT INTO ks_part (name, size, rows) VALUES ('$name', 10, 1)"

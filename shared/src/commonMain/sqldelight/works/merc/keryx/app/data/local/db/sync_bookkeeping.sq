@@ -536,6 +536,10 @@ SELECT MAX(seq) AS seq FROM sync_outbox;
 outboxNonEmptyUpTo:
 SELECT EXISTS (SELECT 1 FROM sync_outbox WHERE seq <= ?);
 
+-- A body file that is gone.
+deleteBodyLocationsIn:
+DELETE FROM ks_body_location WHERE pack = ?;
+
 -- Disconnect: the places were in that connection's storage.
 clearBodyLocations:
 DELETE FROM ks_body_location;
