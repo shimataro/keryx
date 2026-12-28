@@ -24,6 +24,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
 import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
@@ -82,6 +83,8 @@ import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
 import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.onOk
+import works.merc.keryx.app.core.errorKind
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.core.valueOrElse
 import works.merc.keryx.app.core.valueOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
@@ -350,6 +353,16 @@ internal class DeltaSync(
      */
     private var missedElsewhere = false
 
+    /** Whether this sync ended by replacing the pointer's generation ([repairRetiredGeneration]), before it fetched any body. */
+    private var endedByReplacing = false
+
+    /**
+     * Whether a repair that replaces the pointer's generation ends this sync, and so tells itself that everything is received
+     * ([onReceived]). Not when the sync goes on in the new generation ([sync]): what is told cannot be taken back, and the
+     * second part may still miss something.
+     */
+    private var replacingEndsSync = true
+
 
     /** Asked before each file a fold uploads. */
     private val foldGate = SendGate(DeferralStage.FULL_SEND) { compactionAllowed() }
@@ -615,15 +628,47 @@ internal class DeltaSync(
      * past a skipped base, since clone detection relies on the bases, and a send from a stale
      * generation or a clone's identity would go to the wrong place. A file already being transferred
      * finishes; a send of many files stops between two of them ([SendGate]). Folding is governed by [compactionAllowed] instead.
+     *
+     * With [hiddenBodiesToo], the bodies of hidden articles are fetched like those of visible ones ([fetchBodies]). They are
+     * what the caller asked for, so a sync that ended by replacing the pointer's generation, which fetches none, is
+     * followed by another in the new one, whose result is returned — unless the replaced generation asked to update the app
+     * and the second one failed with nothing more to tell than to try again: then the sync has failed with that request, not
+     * completed, so that whatever waits for a completed sync goes on waiting. Both are one sync: what the first missed, the
+     * sync has missed ([missedElsewhere]), and only the second tells that everything is received and
+     * records `last_synced_at` ([replacingEndsSync]).
      */
-    suspend fun sync(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean = { true }): Result<SyncOutcome> {
+    suspend fun sync(
+        cloud: CloudStorage,
+        hiddenBodiesToo: Boolean = false,
+        bulkTransferAllowed: suspend () -> Boolean = { true },
+    ): Result<SyncOutcome> {
         recoverGenerationAnEarlierBuildLeft()
         bodyHashes.fillMissing()
         missedElsewhere = false
+        replacingEndsSync = !hiddenBodiesToo
+        val result = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
+        if (!hiddenBodiesToo || !endedByReplacing) return result
+        Log.info(TAG, "Sync: the generation is replaced; syncing again for the bodies asked for")
+        replacingEndsSync = true
+        val second = attemptSync(cloud, hiddenBodiesToo, bulkTransferAllowed)
+        val failure = second.errorOrNull ?: return second
+        val needsUpdate = (result.valueOrNull as? SyncOutcome.CompletedNeedingUpdate)?.cause
+        if (needsUpdate == null || failure.errorKind != ErrorKind.CLOUD_STORAGE) return second
+        Log.warn(TAG, "Sync: syncing again failed; still asking for an update: ${failure.message}")
+        return Result.Err(needsUpdate)
+    }
+
+    /** Runs [syncAttempt] until one is not to start over, at most [SYNC_MAX_RETRY] times. */
+    private suspend fun attemptSync(
+        cloud: CloudStorage,
+        hiddenBodiesToo: Boolean,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<SyncOutcome> {
+        endedByReplacing = false
         repeat(SYNC_MAX_RETRY) {
             val handoff = LegacyCloudFile.Handoff()
             try {
-                val result = syncAttempt(cloud, handoff, bulkTransferAllowed) ?: return@repeat
+                val result = syncAttempt(cloud, handoff, hiddenBodiesToo, bulkTransferAllowed) ?: return@repeat
                 val stopped = (result as? Result.Err)?.exception as? BulkSendStopped ?: return result
                 return deferred("the rest of a send", stopped.stage)
             } finally {
@@ -666,6 +711,7 @@ internal class DeltaSync(
     private suspend fun syncAttempt(
         cloud: CloudStorage,
         handoff: LegacyCloudFile.Handoff,
+        hiddenBodiesToo: Boolean,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<SyncOutcome>? {
         setPhase(SyncPhase.CHECKING)
@@ -914,7 +960,7 @@ internal class DeltaSync(
             // ([dropUnlisted]) decides which bases compaction's downloads record.
             applied = appliedNames()
             recordedBeforeCompacting = departureCopies(generation).let { it.copies.keys + it.pending.keys }
-            fetchBodies(cloud, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
+            fetchBodies(cloud, listing, downloads, hiddenBodiesToo, bulkTransferAllowed).valueOrElse { return it }
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -1846,14 +1892,15 @@ internal class DeltaSync(
     }
 
     /**
-     * Fetches the bodies visible articles name and this device does not hold ([BodyFetcher]), after the send: the rows are
-     * all merged, so a body that cannot be had now leaves its article wanting it, and the next sync tries again. Only a
+     * Fetches the bodies visible articles — with [hiddenToo], all articles — name and this device does not hold
+     * ([BodyFetcher]), after the send: the rows are all merged, so a body that cannot be had now leaves its article wanting it, and the next sync tries again. Only a
      * failure to index what was stored fails the sync, as after a merge.
      */
     private suspend fun fetchBodies(
         cloud: CloudStorage,
         listing: Listing,
         downloads: Downloads,
+        hiddenToo: Boolean,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<Unit> {
         val search = PlaceSearch()
@@ -1862,6 +1909,7 @@ internal class DeltaSync(
             listing.bodyFiles,
             mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.FETCHING_BODIES) } },
             reread = { rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed) },
+            hiddenToo = hiddenToo,
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
@@ -2232,9 +2280,10 @@ internal class DeltaSync(
         }
         return when (replaced) {
             Replaced.Won -> {
+                endedByReplacing = true
                 // Nothing was received from the generations left earlier: the next sync tells whether anything is missed.
-                if (!missedElsewhere && (trailingRecord().keys - generation).isEmpty()) onReceived()
-                setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
+                if (replacingEndsSync && !missedElsewhere && (trailingRecord().keys - generation).isEmpty()) onReceived()
+                if (replacingEndsSync) setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
                 // generations in this sync, so every such file is asked after by its recorded revisions and name; the

@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -213,6 +215,15 @@ class CloudSyncController(
      */
     val syncDeferredForNetwork: StateFlow<Boolean> = syncRepository.syncDeferredForNetwork
 
+    /**
+     * The connection ([connectionNumber]) over which [downloadMissingTexts] last ran and left some texts missing, or null. It
+     * tells nothing about any other one, however late that download ends.
+     */
+    private val downloadLeftSomeOver = MutableStateFlow<Int?>(null)
+
+    /** The number of the current connection, a new one after every disconnect and connect, to the same provider too. */
+    private fun connectionNumber(): Int = syncRepository.completedReceives.value.connection
+
     /** True while [disconnect] is tearing down the connected provider — see that function's KDoc. */
     private val _disconnecting = MutableStateFlow(false)
     val disconnecting = _disconnecting.asStateFlow()
@@ -332,26 +343,38 @@ class CloudSyncController(
      * it with a started/finished pair.
      */
     override fun syncNow() {
-        if (!canSyncNowNow()) return
+        runManualSync()
+    }
+
+    /**
+     * [syncNow]'s work, followed by [then] while no other manual sync can start; false when a sync cannot be started now.
+     * [allTextsOver] is [syncLoggingFailure]'s.
+     */
+    private fun runManualSync(allTextsOver: Int? = null, then: suspend () -> Unit = {}): Boolean {
+        if (!canSyncNowNow()) return false
         _manualSyncInFlight.value = true
         viewModelScope.launch {
             try {
                 _runs.tryEmit(ManualSyncEdge.Started)
-                syncLoggingFailure("Manual sync")
+                syncLoggingFailure("Manual sync", allTextsOver)
+                then()
             } finally {
                 _manualSyncInFlight.value = false
                 _runs.tryEmit(ManualSyncEdge.Finished)
             }
         }
+        return true
     }
 
     /**
      * Runs one sync on [dispatcher], logging (rather than propagating) any failure other than
-     * cancellation as "[what] failed".
+     * cancellation as "[what] failed". With [allTextsOver], it fetches the texts of deleted articles too, and runs over that
+     * connection only ([connectionNumber]).
      */
-    private suspend fun syncLoggingFailure(what: String) {
-        runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.sync() } }
-            .onFailure { e -> Log.error(TAG, "$what failed", e) }
+    private suspend fun syncLoggingFailure(what: String, allTextsOver: Int? = null) {
+        runCatchingUnlessCancelled {
+            withContext(dispatcher) { if (allTextsOver == null) syncRepository.sync() else syncRepository.syncForAllTexts(allTextsOver) }
+        }.onFailure { e -> Log.error(TAG, "$what failed", e) }
     }
 
     /**
@@ -383,11 +406,16 @@ class CloudSyncController(
     }
 
     /**
-     * Takes [connectingType] for a connect to [type]; false when one is already running. Held until that
+     * Takes [connectingType] for a connect to [type]; false when one is already running, or a [disconnect] is. Held until that
      * connect has saved its selection or failed, so no second one can start from a state the first is
-     * about to change.
+     * about to change, and no disconnect can take away what it connected.
      */
-    private fun claimConnect(type: CloudStorageType): Boolean = _connectingType.compareAndSet(null, type)
+    private fun claimConnect(type: CloudStorageType): Boolean {
+        if (_disconnecting.value || !_connectingType.compareAndSet(null, type)) return false
+        // It may end with another account connected, which the user was not asked about.
+        closeLeaveConfirmation()
+        return true
+    }
 
     /**
      * [connect]'s body, once [claimConnect] succeeded; releases that claim.
@@ -515,24 +543,135 @@ class CloudSyncController(
 
     /**
      * The provider that choosing [type] would disconnect, or null when there is none to replace. Both UIs
-     * ask for confirmation, naming it, and then call [switchTo] when there is one; otherwise they call
+     * ask for confirmation, naming it ([askToLeave]), when there is one; otherwise they call
      * [connect], which refuses to replace one. Decided from [actionTarget], not from [connectedType] alone:
      * a provider that is still selected but briefly not shown as connected is replaced all the same, and
      * that needs the user's consent.
      */
     fun connectionReplacedBy(type: CloudStorageType): CloudStorageType? = actionTarget()?.takeIf { it != type }
 
+    private val _leaveConfirmation = MutableStateFlow<LeaveConfirmation?>(null)
+
+    /** The open question whether to leave the connected provider, or null; both UIs show it as their dialog ([askToLeave]). */
+    val leaveConfirmation: StateFlow<LeaveConfirmation?> = _leaveConfirmation.asStateFlow()
+
+    /** Keeps [leaveConfirmation] up to date while it is open. */
+    private var leaveConfirmationJob: Job? = null
+
+    /** The question the user last agreed to ([confirmLeaving]), until it is acted on. */
+    private var agreedToLeave: LeaveConfirmation? = null
+
     /**
-     * Disconnects the connected provider ([actionTarget]). [disconnecting] covers this whole call, because
+     * Asks the user to confirm leaving the connected provider: disconnecting it ([to] null), or replacing it by [to]
+     * ([connectionReplacedBy]). Does nothing when there is none to leave. The question is shown in [leaveConfirmation] once it
+     * is known how many texts this device would be without, and follows that number while a sync or refresh goes on. The UI answers
+     * it with [confirmLeaving] or [closeLeaveConfirmation]. It is about the connection there is now, so it goes away by itself
+     * when that changes, and does not appear while one is being made or ended.
+     */
+    fun askToLeave(to: CloudStorageType? = null) {
+        val from = (if (to == null) actionTarget() else connectionReplacedBy(to)) ?: return
+        closeLeaveConfirmation()
+        if (_connectingType.value != null || _disconnecting.value) return
+        val connection = connectionNumber()
+        leaveConfirmationJob = viewModelScope.launch {
+            launch {
+                syncRepository.completedReceives.first { it.connection != connection }
+                closeLeaveConfirmation()
+            }
+            val missing = syncRepository.missingTextsChanges().conflate().map { countMissingTexts() }
+            combine(missing, canSyncNow, downloadLeftSomeOver) { count, canDownload, leftSomeOver ->
+                LeaveConfirmation(from, to, count, canDownload, leftSomeOver == connection, connection)
+            }.collect { _leaveConfirmation.value = it }
+        }
+    }
+
+    /** Takes [leaveConfirmation] away, or keeps one asked for from still appearing. */
+    fun closeLeaveConfirmation() {
+        leaveConfirmationJob?.cancel()
+        leaveConfirmationJob = null
+        _leaveConfirmation.value = null
+    }
+
+    /**
+     * The user agreed to [leaving]: closes the question and leaves the provider as it says. Returns true when the new
+     * provider's server address must be asked for first ([CloudStorageType.requiresServerUrl]); the UI then hands it to
+     * [switchAsAgreed], and leaves the current connection alone when the user cancels. When the connection is no longer the
+     * one the user was asked about, nothing is left: they are asked again.
+     */
+    fun confirmLeaving(leaving: LeaveConfirmation): Boolean {
+        closeLeaveConfirmation()
+        if (!isAboutCurrentConnection(leaving)) {
+            askToLeave(leaving.to)
+            return false
+        }
+        val to = leaving.to
+        when {
+            to == null -> disconnect()
+            to.requiresServerUrl -> {
+                agreedToLeave = leaving
+                return true
+            }
+            else -> switchTo(to)
+        }
+        return false
+    }
+
+    /**
+     * The second half of [confirmLeaving], once the user gave the server of [to] in [request]. Asks again instead when the
+     * connection has changed meanwhile, or when what the user agreed to is not known any more: the server dialog may outlive
+     * this process.
+     */
+    fun switchAsAgreed(to: CloudStorageType, request: CloudConnectRequest) {
+        val agreed = agreedToLeave
+        agreedToLeave = null
+        when {
+            agreed != null && agreed.to == to && isAboutCurrentConnection(agreed) -> switchTo(to, request)
+            else -> askToLeave(to)
+        }
+    }
+
+    /** Whether the connection is still the one [leaving] asks about, and is not being ended or another made. */
+    private fun isAboutCurrentConnection(leaving: LeaveConfirmation): Boolean =
+        leaving.connection == connectionNumber() && _connectingType.value == null && !_disconnecting.value
+
+    /**
+     * "Download first" in [leaveConfirmation]: closes it and runs a manual sync that also fetches the texts of deleted
+     * articles. It never leaves the provider by itself: the user asks again when it is done. Does nothing, and leaves the
+     * question open, while a sync cannot be started ([LeaveConfirmation.canDownload]). Like [confirmLeaving], it holds only for
+     * the connection [leaving] asks about: the user is asked again when that has changed, and a download still waiting to start
+     * then does nothing.
+     */
+    fun downloadMissingTexts(leaving: LeaveConfirmation) {
+        if (!isAboutCurrentConnection(leaving)) {
+            askToLeave(leaving.to)
+            return
+        }
+        val connection = leaving.connection
+        val started = runManualSync(allTextsOver = connection) {
+            downloadLeftSomeOver.value = connection.takeIf { countMissingTexts() > 0 }
+        }
+        if (started) closeLeaveConfirmation()
+    }
+
+    /** Best-effort (docs/error-design.md): the question must still be asked when the number cannot be read. */
+    private suspend fun countMissingTexts(): Long =
+        runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.countMissingTexts() } }
+            .onFailure { e -> Log.warn(TAG, "Could not count the articles whose text is not on this device", e) }
+            .getOrDefault(0L)
+
+    /**
+     * Disconnects the connected provider ([actionTarget]), which the user agreed to ([confirmLeaving]). [disconnecting] covers this whole call, because
      * [tearDownConnection] calls [SyncRepository.clearSyncFailureState], which takes the same
      * mutex a running sync holds (see "Skipping Unchanged Transfers" in sync-architecture.md) — so
      * disconnecting while a sync is in flight waits until it has stopped. Without a state to show for that wait,
-     * the row would look exactly as stuck as the bug this whole feature exists to fix.
+     * the row would look exactly as stuck as the bug this whole feature exists to fix. It is set before anything is waited for,
+     * so that no connect can start meanwhile ([claimConnect]); while one runs, or another disconnect, this does nothing.
      */
-    fun disconnect() {
+    internal fun disconnect() {
         val type = actionTarget() ?: return
+        if (_connectingType.value != null || !_disconnecting.compareAndSet(expect = false, update = true)) return
+        closeLeaveConfirmation()
         viewModelScope.launch {
-            _disconnecting.value = true
             try {
                 tearDownConnection(type)
             } finally {
@@ -588,15 +727,15 @@ class CloudSyncController(
     }
 
     /**
-     * Switches from the currently connected provider to [newType]. Only ever called from the UI
-     * when there is one to replace ([connectionReplacedBy]; otherwise it calls [connect]) and the user
-     * confirmed it — the guard below is a no-op for every real caller, matching [resetCloudData]'s
-     * own style.
+     * Switches from the currently connected provider to [newType]. Only ever called
+     * when there is one to replace ([connectionReplacedBy]; otherwise the UI calls [connect]) and the user
+     * agreed to it ([confirmLeaving], [switchAsAgreed]) — the guard below is a no-op for every real caller,
+     * matching [resetCloudData]'s own style.
      *
      * @param request As for [connect]. The UI asks for it (the server dialog) only after the user
      *   confirmed the switch, and cancelling that dialog never reaches here — the old connection stays.
      */
-    fun switchTo(newType: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) {
+    internal fun switchTo(newType: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) {
         val oldType = actionTarget() ?: return
         tearDownAndConnect(from = oldType, to = newType, request = request)
     }
@@ -622,4 +761,43 @@ class CloudSyncController(
     private companion object {
         const val TAG = "CloudSyncController"
     }
+}
+
+/**
+ * What a user about to leave the connected provider [from] is asked, to disconnect ([to] null) or to switch to [to]:
+ * the text of [missingTexts] articles, deleted ones included, is not on this device. Whether that storage has it is not known:
+ * it may be only in one connected before.
+ *
+ * @property canDownload Whether [CloudSyncController.downloadMissingTexts] can start now.
+ * @property downloadLeftSome Whether that ran before and could not get them all.
+ * @property connection The connection asked about: agreeing to leave it says nothing about a later one, which may be another
+ * account's ([CloudSyncController.confirmLeaving]).
+ */
+data class LeaveConfirmation(
+    val from: CloudStorageType,
+    val to: CloudStorageType?,
+    val missingTexts: Long,
+    val canDownload: Boolean,
+    private val downloadLeftSome: Boolean,
+    internal val connection: Int,
+) {
+    /** What to tell about the missing texts, or null when there are none. */
+    val advice: MissingTextsAdvice? = when {
+        missingTexts == 0L -> null
+        !canDownload -> MissingTextsAdvice.NOT_NOW
+        downloadLeftSome -> MissingTextsAdvice.SOME_LEFT
+        else -> MissingTextsAdvice.DOWNLOAD_FIRST
+    }
+}
+
+/** What a [LeaveConfirmation] says the user can do about the texts that are not on this device. */
+enum class MissingTextsAdvice {
+    /** Download them first, then ask again. */
+    DOWNLOAD_FIRST,
+
+    /** A download cannot be started now: something else is running, or the sign-in has expired. */
+    NOT_NOW,
+
+    /** A download could not get them all. */
+    SOME_LEFT,
 }

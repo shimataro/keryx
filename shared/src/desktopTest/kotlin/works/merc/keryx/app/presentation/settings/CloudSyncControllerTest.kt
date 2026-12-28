@@ -93,6 +93,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -140,9 +141,9 @@ private class GatedCloudStorage(
  * one inline. Holding the body of `withContext(dispatcher)` keeps a sync from reaching
  * [works.merc.keryx.app.domain.ActivityCenter.trackSync], so the controller's `idle` stays true.
  */
-private class HoldingDispatcher : CoroutineDispatcher() {
+private class HoldingDispatcher(holding: Boolean = true) : CoroutineDispatcher() {
     private val held = ArrayDeque<Runnable>()
-    private var released = false
+    private var released = !holding
 
     override fun dispatch(context: CoroutineContext, block: Runnable) {
         synchronized(this) {
@@ -153,6 +154,9 @@ private class HoldingDispatcher : CoroutineDispatcher() {
         }
         block.run()
     }
+
+    /** Holds every block dispatched from now on. */
+    fun hold() = synchronized(this) { released = false }
 
     fun release() {
         val pending = synchronized(this) {
@@ -1073,6 +1077,344 @@ class CloudSyncControllerTest {
         assertNull(controller.connectingType.value)
         assertEquals(Result.Ok(null), dropboxTokenStorage.load())
         assertEquals("AT2", (googleDriveTokenStorage.load().valueOrNull as? OAuthTokens)?.accessToken)
+    }
+
+    /** An article whose text is only in the cloud storage. */
+    private fun insertAwaiting(id: String) {
+        driver.execute(null, "INSERT OR IGNORE INTO feeds (id, url, title, created_at, updated_at) VALUES ('f', 'u', 'F', 0, 0)", 0)
+        driver.execute(
+            null,
+            "INSERT INTO articles (id, feed_id, guid, url, title, cached_at, updated_at, created_at, body_kind, body_hash, deleted_at) " +
+                "VALUES ('$id', 'f', '$id', 'u', 't', 0, 0, 0, 2, 'hash-$id', 1)",
+            0,
+        )
+    }
+
+    /** Every article has its text, stored as a refresh stores it: the queries of the articles are told. */
+    private fun holdAllTexts() {
+        driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+        driver.notifyListeners("articles")
+    }
+
+    private fun connectedController(
+        activityCenter: ActivityCenter = ActivityCenter(),
+        dispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        syncCloudProvider: () -> CloudStorage? = { null },
+    ) = newController(
+        tokenStorage = FakeTokenStorage().apply { save(OAuthTokens("AT")) }, activityCenter = activityCenter, dispatcher = dispatcher,
+        syncCloudProvider = syncCloudProvider,
+    )
+
+    @Test
+    fun leavingAProviderIsAskedWithTheNumberOfTextsThisDeviceWouldBeWithout() = runTest {
+        val controller = connectedController()
+        controller.askToLeave()
+        val plain = checkNotNull(controller.leaveConfirmation.value)
+        assertEquals(listOf(CloudStorageType.DROPBOX, null, 0L, null), plain.run { listOf(from, to, missingTexts, advice) })
+
+        insertAwaiting("a")
+        insertAwaiting("b")
+        controller.askToLeave(CloudStorageType.ONEDRIVE)
+        val asked = checkNotNull(controller.leaveConfirmation.value)
+        assertEquals(CloudStorageType.DROPBOX to CloudStorageType.ONEDRIVE, asked.from to asked.to)
+        assertEquals(2L to MissingTextsAdvice.DOWNLOAD_FIRST, asked.missingTexts to asked.advice)
+
+        controller.closeLeaveConfirmation()
+        assertNull(controller.leaveConfirmation.value)
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "asking leaves nothing")
+    }
+
+    @Test
+    fun nothingIsAskedWithoutAProviderToLeave() = runTest {
+        val controller = newController()
+        controller.askToLeave()
+        controller.askToLeave(CloudStorageType.DROPBOX)
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    @Test
+    fun aDownloadIsOfferedOnlyWhileASyncCanStart() = runTest {
+        val activity = ActivityCenter()
+        val controller = connectedController(activityCenter = activity)
+        insertAwaiting("a")
+        val running = CompletableDeferred<Unit>()
+        val sync = launch { activity.trackSync { running.await() } }
+        testScheduler.runCurrent()
+
+        controller.askToLeave()
+        val asked = checkNotNull(controller.leaveConfirmation.value)
+        assertEquals(false to MissingTextsAdvice.NOT_NOW, asked.canDownload to asked.advice)
+        controller.downloadMissingTexts(asked)
+        assertEquals(asked, controller.leaveConfirmation.value, "still open")
+
+        driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+        insertAwaiting("b")
+        insertAwaiting("c")
+        driver.notifyListeners("articles")
+        running.complete(Unit)
+        sync.join()
+        testScheduler.advanceUntilIdle()
+        assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "follows the end of the sync")
+    }
+
+    /** A refresh stores texts without a sync step or a fetched text to tell of it. */
+    @Test
+    fun theNumberIsReadAgainWhenARefreshEnds() = runTest {
+        val activity = ActivityCenter()
+        val controller = connectedController(activityCenter = activity)
+        insertAwaiting("a")
+        controller.askToLeave()
+        assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
+
+        val running = CompletableDeferred<Unit>()
+        val refresh = launch {
+            activity.trackFeedRefresh {
+                running.await()
+                holdAllTexts()
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
+        running.complete(Unit)
+        refresh.join()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0L to null, controller.leaveConfirmation.value?.run { missingTexts to advice })
+    }
+
+    /**
+     * The number follows the articles themselves, not the refresh or sync that changes them, whose start and end could both
+     * pass before they are looked at.
+     */
+    @Test
+    fun theNumberFollowsAChangeOfTheArticlesThatNoActivityTellsOf() = runTest {
+        val controller = connectedController()
+        insertAwaiting("a")
+        controller.askToLeave()
+        assertEquals(1L, controller.leaveConfirmation.value?.missingTexts)
+        holdAllTexts()
+        testScheduler.advanceUntilIdle()
+        assertEquals(0L to null, controller.leaveConfirmation.value?.run { missingTexts to advice })
+    }
+
+    /** The download itself never leaves the provider; asked again, the question tells that some could not be had. */
+    @Test
+    fun aDownloadClosesTheQuestionAndTheNextOneTellsWhatIsLeft() = runTest {
+        var asked = 0
+        val controller = connectedController(syncCloudProvider = { asked++; null })
+        insertAwaiting("a")
+        controller.askToLeave()
+        controller.downloadMissingTexts(checkNotNull(controller.leaveConfirmation.value))
+        testScheduler.advanceUntilIdle()
+        assertTrue(asked > 0, "a sync ran")
+        assertNull(controller.leaveConfirmation.value)
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+
+        controller.askToLeave()
+        assertEquals(MissingTextsAdvice.SOME_LEFT, controller.leaveConfirmation.value?.advice)
+        controller.closeLeaveConfirmation()
+
+        driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
+        controller.askToLeave()
+        controller.downloadMissingTexts(checkNotNull(controller.leaveConfirmation.value))
+        testScheduler.advanceUntilIdle()
+        insertAwaiting("b")
+        controller.askToLeave()
+        assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "the last download got them all")
+    }
+
+    /**
+     * The connection is replaced while the download waits to start: it was asked for that account's storage, so it takes
+     * nothing from the next one's, and says nothing about it either.
+     */
+    @Test
+    fun aDownloadStillWaitingWhenItsConnectionChangesDoesNotRunOverTheNextOne() = runTest {
+        var asked = 0
+        val dispatcher = HoldingDispatcher(holding = false)
+        val controller = connectedController(dispatcher = dispatcher, syncCloudProvider = { asked++; null })
+        insertAwaiting("a")
+        controller.askToLeave()
+        val question = checkNotNull(controller.leaveConfirmation.value)
+        asked = 0
+        dispatcher.hold()
+        try {
+            controller.downloadMissingTexts(question)
+            // The connection is replaced by code that does not wait for the held dispatcher.
+            createdSyncRepository.clearSyncFailureState()
+        } finally {
+            dispatcher.release()
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, asked, "no sync ran")
+        assertTrue(controller.canSyncNow.value, "the next one can start")
+        controller.askToLeave()
+        assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice)
+    }
+
+    /** Pressed in the dialog still on screen, over a connection that has since been replaced: nothing is fetched from that one. */
+    @Test
+    fun aDownloadAskedForOverAConnectionThatChangedAsksAgain() = runTest {
+        var asked = 0
+        val controller = connectedController(syncCloudProvider = { asked++; null })
+        insertAwaiting("a")
+        controller.askToLeave(CloudStorageType.ONEDRIVE)
+        val question = checkNotNull(controller.leaveConfirmation.value)
+        createdSyncRepository.clearSyncFailureState()
+        testScheduler.advanceUntilIdle()
+        asked = 0
+
+        controller.downloadMissingTexts(question)
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, asked, "no sync ran")
+        val again = checkNotNull(controller.leaveConfirmation.value) { "asked again" }
+        assertEquals(CloudStorageType.DROPBOX to CloudStorageType.ONEDRIVE, again.from to again.to)
+        assertTrue(again.connection != question.connection, "about the connection there is now")
+    }
+
+    /** The user was asked about one connection, perhaps of another account: the question does not outlive it. */
+    @Test
+    fun theQuestionGoesAwayWhenTheConnectionChanges() = runTest {
+        val controller = connectedController()
+        controller.askToLeave()
+        assertNotNull(controller.leaveConfirmation.value)
+        createdSyncRepository.clearSyncFailureState()
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    /** Asked for, but reconnected before the number was known: the question must not appear for the new account. */
+    @Test
+    fun aQuestionStillBeingPreparedDoesNotAppearForTheNextConnection() = runTest {
+        val dispatcher = HoldingDispatcher()
+        val controller = connectedController(dispatcher = dispatcher)
+        try {
+            controller.askToLeave()
+            createdSyncRepository.clearSyncFailureState()
+        } finally {
+            dispatcher.release()
+        }
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    /** Agreed in the dialog still on screen, over a connection that has since been replaced: that one is not left. */
+    @Test
+    fun agreeingToLeaveAConnectionThatChangedAsksAgain() = runTest {
+        for (to in listOf(null, CloudStorageType.ONEDRIVE, CloudStorageType.NEXTCLOUD)) {
+            val controller = connectedController()
+            controller.askToLeave(to)
+            val asked = checkNotNull(controller.leaveConfirmation.value)
+            createdSyncRepository.clearSyncFailureState()
+            testScheduler.advanceUntilIdle()
+
+            assertFalse(controller.confirmLeaving(asked), "no server is asked for: $to")
+            testScheduler.advanceUntilIdle()
+            assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "$to")
+            assertNull(controller.connectingType.value, "$to")
+            val again = checkNotNull(controller.leaveConfirmation.value) { "asked again: $to" }
+            assertEquals(CloudStorageType.DROPBOX to to, again.from to again.to)
+            assertTrue(again != asked, "about the connection there is now: $to")
+        }
+    }
+
+    /**
+     * A disconnect that has not begun its work yet and a connect agreed to meanwhile: were both to run, the disconnect could
+     * take away the provider just connected. Whichever is asked for first is the only one.
+     */
+    @Test
+    fun aDisconnectAndAConnectNeverRunTogether() = runTest {
+        for (disconnectFirst in listOf(true, false)) {
+            val dispatcher = HoldingDispatcher(holding = false)
+            val controller = connectedController(dispatcher = dispatcher)
+            controller.askToLeave(CloudStorageType.ONEDRIVE)
+            val question = checkNotNull(controller.leaveConfirmation.value)
+            dispatcher.hold()
+            try {
+                if (disconnectFirst) controller.disconnect() else controller.confirmLeaving(question)
+                if (disconnectFirst) controller.confirmLeaving(question) else controller.disconnect()
+                assertEquals(disconnectFirst, controller.disconnecting.value)
+                assertEquals(CloudStorageType.ONEDRIVE.takeIf { !disconnectFirst }, controller.connectingType.value)
+                assertNull(controller.leaveConfirmation.value)
+            } finally {
+                dispatcher.release()
+            }
+            awaitConditionBlocking { !controller.disconnecting.value && controller.connectingType.value == null }
+        }
+    }
+
+    @Test
+    fun agreeingToLeaveDisconnects() = runTest {
+        val controller = connectedController()
+        controller.askToLeave()
+        assertFalse(controller.confirmLeaving(checkNotNull(controller.leaveConfirmation.value)))
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+        awaitConditionBlocking { controller.connectedType.value == null }
+    }
+
+    /** The server dialog follows the agreement: only the connection agreed to is replaced, and only by one agreement. */
+    @Test
+    fun aSwitchThatAsksForAServerKeepsToTheConnectionAgreedTo() = runTest {
+        val request = CloudConnectRequest("https://cloud.example.com")
+        val controller = connectedController()
+        controller.switchAsAgreed(CloudStorageType.NEXTCLOUD, request)
+        assertNull(controller.connectingType.value)
+        val asked = checkNotNull(controller.leaveConfirmation.value) { "never agreed to in this process" }
+
+        assertTrue(controller.confirmLeaving(asked), "the server is asked for")
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "not left before the server is known")
+        createdSyncRepository.clearSyncFailureState()
+        controller.switchAsAgreed(CloudStorageType.NEXTCLOUD, request)
+        testScheduler.advanceUntilIdle()
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value)
+
+        assertTrue(controller.confirmLeaving(checkNotNull(controller.leaveConfirmation.value) { "asked again" }))
+        controller.switchAsAgreed(CloudStorageType.NEXTCLOUD, request)
+        testScheduler.advanceUntilIdle()
+        // No Nextcloud in this session: the connect fails, after the old provider is left.
+        awaitConditionBlocking { controller.connectFailedType.value == CloudStorageType.NEXTCLOUD }
+        assertNull(controller.connectedType.value)
+    }
+
+    /** A reconnect started while the question is open may end with another account connected. */
+    @Test
+    fun aReconnectClosesTheQuestionAtOnce() = runTest {
+        val flow = HeldConnectFlow(OAuthTokens("AT2"))
+        val controller = newController(tokenStorage = FakeTokenStorage().apply { save(OAuthTokens("AT")) }, connectFlow = flow)
+        controller.askToLeave()
+        val asked = checkNotNull(controller.leaveConfirmation.value)
+        controller.reconnect()
+        assertNull(controller.leaveConfirmation.value)
+        assertFalse(controller.confirmLeaving(asked))
+        assertNull(controller.leaveConfirmation.value, "nothing to ask about while a connection is being made")
+        flow.gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        awaitConditionBlocking { controller.connectingType.value == null }
+        assertEquals(CloudStorageType.DROPBOX, controller.connectedType.value, "the new connection stays")
+    }
+
+    /** Closed while the number is still being read, it must not appear afterwards. */
+    @Test
+    fun aQuestionClosedBeforeItAppearedStaysClosed() = runTest {
+        val dispatcher = HoldingDispatcher()
+        val controller = connectedController(dispatcher = dispatcher)
+        try {
+            controller.askToLeave()
+            assertNull(controller.leaveConfirmation.value, "the number is not known yet")
+            controller.closeLeaveConfirmation()
+        } finally {
+            // Released even when an assertion above fails: tearDown()'s cancelAndJoin would wait on a held block forever.
+            dispatcher.release()
+        }
+        testScheduler.advanceUntilIdle()
+        assertNull(controller.leaveConfirmation.value)
+    }
+
+    @Test
+    fun leavingIsAskedThoughTheNumberCannotBeRead() = runTest {
+        val controller = connectedController()
+        driver.execute(null, "DROP INDEX idx_articles_body_wanted", 0)
+        controller.askToLeave()
+        assertEquals(0L, controller.leaveConfirmation.value?.missingTexts)
     }
 
     @Test

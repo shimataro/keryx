@@ -6,11 +6,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withTimeoutOrNull
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
+import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_DEBOUNCE_MS
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -119,6 +122,42 @@ class MeteredDeferralTest {
         assertTrue(cloud.listCount > listed, "the cloud is listed again")
         assertTrue(a.db.hasFeed("fromW"), "the other device's delta is received")
         assertTrue(a.repo.syncDeferredForNetwork.value, "still waiting for the full send")
+    }
+
+    // ---- A sync that leaves rows to send ----
+
+    /**
+     * A manual sync gets what a deferred one waits for, but leaves rows behind because a body keeps changing: it has not
+     * completed, so the deferred one still comes once the network allows it. Its receive is done, though, so meanwhile
+     * another automatic sync may exchange changes.
+     */
+    @Test
+    fun aSyncThatLeavesRowsToSendKeepsTheDeferredOneWaiting() = slowTest {
+        val cloud = FakeCloudStorage().also { it.serverClock = { now } }
+        val net = Net()
+        val (_, a) = joined(cloud, net)
+        cloud.plantBase(generationOf(cloud), ids(), emptyMap(), feedRow("unseen"))
+        now += KS_DELTA_GRACE_MS
+        net.set(METERED)
+        a.automatic()
+        assertTrue(a.repo.syncDeferredForNetwork.value, "stopped before the base")
+
+        val stop = a.keepChangingABody("fw")
+        assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.MANUAL))
+        assertTrue(a.db.hasFeed("unseen") && a.outbox().isNotEmpty())
+        assertTrue(a.repo.syncDeferredForNetwork.value, "still waiting")
+
+        val listed = cloud.listCount
+        a.automatic()
+        assertTrue(cloud.listCount > listed, "another sync may exchange changes meanwhile")
+        assertTrue(a.outbox().isNotEmpty() && a.repo.syncDeferredForNetwork.value)
+
+        stop()
+        net.set(NetworkCondition.UNRESTRICTED)
+        advanceTimeBy(SYNC_DEBOUNCE_MS * 2)
+        runCurrent()
+        assertTrue(a.outbox().isEmpty(), "the deferred sync sent the rest")
+        assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 
     // ---- The record is written inside the mutex ----

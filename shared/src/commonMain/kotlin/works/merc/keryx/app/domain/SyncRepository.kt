@@ -1,5 +1,6 @@
 package works.merc.keryx.app.domain
 
+import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -262,13 +263,14 @@ class SyncRepository(
      * cleared the deferral since. While it holds, an automatic sync on a network that still does not
      * allow [AutoSyncScope.FULL] is deferred at its entry without touching the network: it would
      * list the cloud again and stop at the same bulk transfer, once per debounced change or
-     * background cycle. A stop at [DeferralStage.FULL_SEND] does not set it — its receive is done, so
-     * another sync can still bring in other devices' deltas. Written under [deferralMutex] only.
+     * background cycle. A stop at [DeferralStage.FULL_SEND] does not set it, and a sync that leaves rows to send
+     * ([SyncOutcome.LeftRowsToSend]) takes it back — its receive is done, so another sync can still bring in other
+     * devices' deltas. Written under [deferralMutex] only.
      */
     private var receiveDeferralPending = false
 
     /**
-     * Bumped each time a sync is deferred. A sync that succeeds clears the deferral only if this is
+     * Bumped each time a sync is deferred. A sync that completes clears the deferral only if this is
      * unchanged since it started: a deferral raised while it ran covers changes it did not upload.
      */
     private var deferralGeneration = 0
@@ -374,6 +376,15 @@ class SyncRepository(
      * The queries of `articles` run again only once, when the texts are searchable.
      */
     val storedBodies: StateFlow<Int> get() = engine.storedBodies
+
+    /** How many articles, deleted ones included, name a text that is not on this device but only in the cloud storage. */
+    fun countMissingTexts(): Long = db.articlesQueries.countAwaitingText().executeAsOne()
+
+    /**
+     * Emits at once, and again whenever [countMissingTexts] may tell another number: after any change of the articles, and
+     * when fetched texts are stored ([storedBodies]), of which the articles' own queries hear only later.
+     */
+    fun missingTextsChanges(): Flow<Unit> = combine(db.articlesQueries.countAwaitingText().asFlow(), storedBodies) { _, _ -> }
 
     /**
      * Fetches the text [hash] (`articles.body_hash`) of an article the user has opened and that is not on this device
@@ -652,7 +663,18 @@ class SyncRepository(
      * name, or its lookup fails — until it is merged or gone, or the app is updated; also while this device is back in that
      * generation (the pointer naming it again), and the self-repair of a retired generation whose sync replaced it.
      */
-    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> {
+    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL): Result<Unit> = runSync(trigger, allTextsOver = null)
+
+    /**
+     * A manual [sync] that fetches the texts of deleted articles as well, which otherwise stay in the cloud until the article is
+     * visible again: for a user about to leave this cloud storage ([countMissingTexts]). [connection] is the one
+     * ([CompletedReceives.connection]) the user chose that for, and it runs over no other: it may have to wait, and another
+     * account may be connected once it can run. Then it does nothing, returning [Result.Ok].
+     */
+    suspend fun syncForAllTexts(connection: Int): Result<Unit> = runSync(SyncTrigger.MANUAL, allTextsOver = connection)
+
+    /** [sync], or [syncForAllTexts] over the connection [allTextsOver]. */
+    private suspend fun runSync(trigger: SyncTrigger, allTextsOver: Int?): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
         val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
@@ -685,6 +707,11 @@ class SyncRepository(
         // after a later sync (a manual one, say) had already settled everything this one left.
         return activityCenter.trackSync {
             mutex.withLock {
+                // Under the lock a change of the connection takes too, so it cannot change after this.
+                if (allTextsOver != null && completedReceives.value.connection != allTextsOver) {
+                    Log.info(TAG, "Sync skipped: the connection it was asked for is no longer the current one")
+                    return@withLock Result.Ok(Unit)
+                }
                 // Read inside the lock: a deferral recorded by the sync ahead of this one belongs to
                 // what this sync is about to do, so it clears it; one raised while this runs does not.
                 val deferralAtStart = deferralMutex.withLock { deferralGeneration }
@@ -695,7 +722,7 @@ class SyncRepository(
                 var completed = false
                 try {
                     // Stopped by a disconnect, which clears whatever this sync would have reported.
-                    val outcome = untilTornDown { syncLocked(bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
+                    val outcome = untilTornDown { syncLocked(allTextsOver != null, bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer, or with rows left to send, did reach the cloud: as far as errors go it
@@ -740,6 +767,10 @@ class SyncRepository(
                 beforeDeferralRecorded?.invoke()
                 deferUntilNetworkAllows(AutoSyncScope.FULL, stoppedAt = outcome.value.stage)
             }
+            // Not completed, so a sync still waiting for the network goes on waiting, to send the rest. The receive is done,
+            // though: nothing keeps another automatic sync from exchanging changes meanwhile.
+            outcome is Result.Ok && outcome.value is SyncOutcome.LeftRowsToSend ->
+                deferralMutex.withLock { receiveDeferralPending = false }
             outcome is Result.Ok -> clearNetworkDeferral(onlyIfGeneration = deferralAtStart)
             // A failure that suspends automatic syncing leaves nothing to resume the deferral.
             _autoSyncSuspended.value -> clearNetworkDeferral()
@@ -978,12 +1009,12 @@ class SyncRepository(
      * sync-architecture.md), run by [engine], which stops before a bulk transfer once
      * [bulkTransferAllowed] says no.
      */
-    private suspend fun syncLocked(bulkTransferAllowed: suspend () -> Boolean): Result<SyncOutcome> {
+    private suspend fun syncLocked(hiddenBodiesToo: Boolean, bulkTransferAllowed: suspend () -> Boolean): Result<SyncOutcome> {
         val cloud = cloudProvider() ?: run {
             Log.info(TAG, "Sync skipped: no cloud provider connected")
             return Result.Ok(SyncOutcome.Completed)
         }
-        return engine.sync(cloud, bulkTransferAllowed)
+        return engine.sync(cloud, hiddenBodiesToo, bulkTransferAllowed)
     }
 
     private fun setSyncState(key: String, value: String) {

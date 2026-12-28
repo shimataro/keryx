@@ -19,6 +19,7 @@ import works.merc.keryx.app.platform.FileSelector
 import works.merc.keryx.app.platform.PickedFile
 import works.merc.keryx.app.platform.PlatformFileSelector
 import works.merc.keryx.app.presentation.settings.CloudSyncController
+import works.merc.keryx.app.presentation.settings.LeaveConfirmation
 import works.merc.keryx.app.presentation.settings.OpmlOperation
 import works.merc.keryx.app.presentation.settings.OpmlRequest
 import works.merc.keryx.app.presentation.settings.OpmlResult
@@ -80,18 +81,21 @@ class SettingsViewModel(
     val meteredSettingSupported = cloudSyncController.meteredSettingSupported
     val meteredSyncMode = cloudSyncController.meteredSyncMode
     val syncDeferredForNetwork = cloudSyncController.syncDeferredForNetwork
+    val leaveConfirmation = cloudSyncController.leaveConfirmation
 
     fun syncNow() = cloudSyncController.syncNow()
     fun connect(type: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) =
         cloudSyncController.connect(type, request)
     fun cancelConnect() = cloudSyncController.cancelConnect()
-    fun disconnect() = cloudSyncController.disconnect()
+    fun askToLeave(to: CloudStorageType? = null) = cloudSyncController.askToLeave(to)
+    fun confirmLeaving(leaving: LeaveConfirmation): Boolean = cloudSyncController.confirmLeaving(leaving)
+    fun switchAsAgreed(to: CloudStorageType, request: CloudConnectRequest) = cloudSyncController.switchAsAgreed(to, request)
+    fun closeLeaveConfirmation() = cloudSyncController.closeLeaveConfirmation()
+    fun downloadMissingTexts(leaving: LeaveConfirmation) = cloudSyncController.downloadMissingTexts(leaving)
     fun reconnect(request: CloudConnectRequest = CloudConnectRequest.NONE) = cloudSyncController.reconnect(request)
     suspend fun reconnectServerUrl(): String? = cloudSyncController.reconnectServerUrl()
     fun resetCloudData() = cloudSyncController.resetCloudData()
     fun connectionReplacedBy(type: CloudStorageType): CloudStorageType? = cloudSyncController.connectionReplacedBy(type)
-    fun switchTo(newType: CloudStorageType, request: CloudConnectRequest = CloudConnectRequest.NONE) =
-        cloudSyncController.switchTo(newType, request)
 
     // --- In-app update (Compose/desktop-only; the SwiftUI app updates via the App Store/Sparkle) ---
 

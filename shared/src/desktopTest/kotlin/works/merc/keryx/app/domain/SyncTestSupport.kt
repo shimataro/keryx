@@ -397,6 +397,9 @@ internal class FakeCloudStorage : CloudStorage {
     }
 }
 
+/** [SyncRepository.syncForAllTexts] over the connection there is now. */
+internal suspend fun SyncRepository.syncForAllTexts(): Result<Unit> = syncForAllTexts(completedReceives.value.connection)
+
 /** Deterministic lowercase-UUID ids for generations and devices. */
 @OptIn(ExperimentalUuidApi::class)
 internal fun idSource(random: Random): () -> String = { Uuid.fromByteArray(random.nextBytes(16)).toString() }

@@ -160,6 +160,85 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(0, downloads())
     }
 
+    /** For a user about to leave the storage: from then on this device can hand on every text to the next one. */
+    @Test
+    fun aSyncForAllTextsFetchesThoseOfHiddenArticlesAndTheyReachTheNextStorage() = runTest {
+        val cloud = newCloud()
+        val hidden = storedBody("hidden")
+        val gone = storedBody("gone")
+        val file = cloud.plantBodies(1, hidden to null)
+        cloud.base(
+            article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9),
+            article("gone", "fx", namesContent = "gone", deletedAt = 9, deletedUpdatedAt = 9),
+            placeRow(hidden, file), placeRow(gone, BodyFileName(1, 1, "0".repeat(TRANSPORT_HASH_HEX_DIGITS))),
+        )
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        assertEquals(2L, c.repo.countMissingTexts())
+
+        assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts())
+        assertEquals("hidden", c.content("hidden"))
+        assertEquals(1L, c.repo.countMissingTexts(), "the one the storage does not have either")
+        assertTrue(c.outbox().isEmpty())
+
+        val next = FakeCloudStorage()
+        c.repo.clearSyncFailureState()
+        c.cloudOverride = { next }
+        c.syncOk()
+        val d = plainDevice("d", next)
+        d.syncOk()
+        assertIs<Result.Ok<Unit>>(d.repo.syncForAllTexts())
+        assertEquals("hidden", d.content("hidden"))
+    }
+
+    /** The user asked for the texts of the account connected then; what they chose must not reach the next one's. */
+    @Test
+    fun aSyncForAllTextsOfOneConnectionDoesNothingOverTheNext() = runTest {
+        val cloud = newCloud()
+        val hidden = storedBody("hidden")
+        val file = cloud.plantBodies(1, hidden to null)
+        cloud.base(article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9), placeRow(hidden, file))
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        val before = c.repo.completedReceives.value.connection
+        c.repo.clearSyncFailureState()
+        c.syncOk()
+
+        val received = c.repo.completedReceives.value
+        assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts(before))
+        assertEquals(1L, c.repo.countMissingTexts())
+        assertEquals(received, c.repo.completedReceives.value, "no sync ran")
+
+        assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts(received.connection))
+        assertEquals("hidden", c.content("hidden"))
+    }
+
+    /** Replacing the generation the pointer names ends an ordinary sync, before it fetches any text. */
+    @Test
+    fun aSyncForAllTextsFetchesThemThoughItReplacesTheGenerationFirst() = runTest {
+        for (earlierFormat in listOf(false, true)) {
+            val cloud = newCloud()
+            val hidden = storedBody("hidden")
+            // New enough that no cleanup may take it, so leaving the generation does not fetch it.
+            val file = cloud.plantBodies(now, hidden to null)
+            cloud.base(article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9), placeRow(hidden, file))
+            val c = plainDevice("c", cloud)
+            c.syncOk()
+            val generation = generationOf(cloud)
+            if (earlierFormat) {
+                cloud.put(SYNC_POINTER_PATH, """{"format":3,"generation":"$generation"}""".encodeToByteArray())
+            } else {
+                cloud.plantMarker(generation)
+            }
+            now += 60_000
+
+            assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts())
+            assertTrue(generation != generationOf(cloud), "replaced, earlierFormat=$earlierFormat")
+            assertEquals(0L, c.repo.countMissingTexts(), "earlierFormat=$earlierFormat")
+            assertEquals("hidden", c.content("hidden"))
+        }
+    }
+
     @Test
     fun aBodyInPiecesOverSeveralFilesIsPutTogether() = runTest {
         val cloud = newCloud()

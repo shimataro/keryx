@@ -2,11 +2,18 @@ package works.merc.keryx.app.domain
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.AppNotificationAction
+import works.merc.keryx.app.core.CloudAuthException
+import works.merc.keryx.app.core.CloudDownloadNotSavedException
+import works.merc.keryx.app.core.CloudDownloadTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_STALE_GENERATION_GRACE_MS
@@ -1297,12 +1304,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         withRevisionless: Boolean = true,
         asKnown: Boolean = false,
         withRevAsBase: Boolean = false,
+        automaticSyncScopeFlow: () -> Flow<AutoSyncScope> = { flowOf(AutoSyncScope.FULL) },
     ): RetiredGenerationWithPendingFiles {
         val (a, _, g1) = twoDevicesInOneGeneration(cloud)
         now += 60_000
         assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
         val g2 = generationOf(cloud)
-        val c = device("c", cloud)
+        val c = device("c", cloud, automaticSyncScopeFlow = automaticSyncScopeFlow)
         c.syncOk()
         assertEquals(g2, c.generation())
         val withRev = cloud.plantOmittedNewerDelta(
@@ -1363,6 +1371,121 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setup.pending, record.pending[setup.g1], "$record")
         assertTrue(record.known[setup.g1].orEmpty().keys.none { it in setup.pending }, "$record")
         assertNull(c.state(SYNC_STATE_KS_DEPARTURE_COPIES))
+    }
+
+    /**
+     * A sync for all texts repairs the rejoined g1 and syncs again in the new generation, where the pointer cannot be
+     * checked: a failure that tells only to try again must not hide the update the repair asked for, while one the user
+     * has something else to do about is told. Either way the sync has failed: an automatic one waiting for the network goes on
+     * waiting, to do then what this one could not.
+     */
+    @Test
+    fun aSyncForAllTextsStillAsksForTheUpdateItsRepairFoundWhenItsSecondPartFails() = runTest {
+        val retryOnly = listOf(
+            CloudStorageException("HTTP 503"),
+            CloudDownloadNotSavedException("No space left on device"),
+            CloudDownloadTooLargeException("too large"),
+        )
+        val withNextStep = listOf(CloudAuthException("HTTP 401"), CloudStorageFullException("full"))
+        for (failure in retryOnly + withNextStep) {
+            val cloud = FakeCloudStorage()
+            val network = MutableStateFlow(AutoSyncScope.FULL)
+            val setup = aRecordedRetiredGenerationPointedAtAgain(cloud, withRevisionless = false, automaticSyncScopeFlow = { network })
+            network.value = AutoSyncScope.NONE
+            assertIs<Result.Ok<Unit>>(setup.c.repo.sync(SyncTrigger.AUTOMATIC))
+            assertTrue(setup.c.repo.syncDeferredForNetwork.value)
+            val lastSynced = checkNotNull(setup.c.repo.lastSyncedAt())
+            var failed = 0
+            cloud.metadataHook = { name ->
+                if (name == SYNC_POINTER_PATH && generationOf(cloud) !in setOf(setup.g1, setup.g2)) {
+                    failed++
+                    cloud.queueMetadata(Result.Err(failure))
+                }
+            }
+            val result = setup.c.repo.syncForAllTexts()
+            assertEquals(1, failed, "the second part failed: $failure")
+            assertIs<Result.Err>(result, "$result")
+            assertEquals(if (failure in withNextStep) failure::class else SchemaVersionException::class, result.exception::class)
+            assertTrue(setup.c.repo.syncDeferredForNetwork.value, "still waiting: $failure")
+            assertEquals(lastSynced, setup.c.repo.lastSyncedAt(), "not told as completed: $failure")
+
+            cloud.metadataHook = null
+            setup.c.repo.syncForAllTexts()
+            assertEquals(now, setup.c.repo.lastSyncedAt())
+        }
+    }
+
+    /**
+     * A sync for all texts repairs g1, whose listing omits a delta of b but shows a later one, and syncs again in the new
+     * generation, where nothing tells of the delta: the sync as a whole has still missed it, so it must not count as a
+     * completed receive, after which a cleanup may judge articles.
+     */
+    @Test
+    fun aSyncForAllTextsWhoseRepairMissedADeltaIsNoCompletedReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        val device = checkNotNull(b.state(SYNC_STATE_KS_DEVICE_ID))
+        val seq = checkNotNull(b.state(SYNC_STATE_KS_LAST_SEQ)).toLong()
+        val omitted = cloud.plantDelta(g1, device, seq + 1, feedRow("fbOmitted")).fileName
+        cloud.files[omitted] = cloud.files.getValue(omitted).run { FakeCloudStorage.StoredFile(bytes, rev, Long.MAX_VALUE, modifiedAt, id) }
+        cloud.plantDelta(g1, device, seq + 2, feedRow("fbLater"))
+        cloud.plantMarker(g1)
+        now += 60_000
+        val receives = a.repo.completedReceives.value.count
+        assertIs<Result.Ok<Unit>>(a.repo.syncForAllTexts())
+        assertTrue(generationOf(cloud) != g1, "replaced")
+        assertTrue(a.db.hasFeed("fbLater"))
+        assertFalse(a.db.hasFeed("fbOmitted"))
+        assertEquals(receives, a.repo.completedReceives.value.count)
+    }
+
+    /**
+     * A sync for all texts repairs g1 and misses nothing, but while it syncs again another device's later delta shows in the
+     * new generation before an earlier one: the sync has not received everything, and the repair must not have told so
+     * already, since that cannot be taken back. The sync that gets the missing delta counts.
+     */
+    @Test
+    fun aSyncForAllTextsWhoseSecondPartMissesADeltaIsNoCompletedReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.plantMarker(g1)
+        now += 60_000
+        val receives = a.repo.completedReceives.value.count
+        val newDevice = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        var omitted: String? = null
+        cloud.metadataHook = { name ->
+            val generation = generationOf(cloud)
+            if (name == SYNC_POINTER_PATH && generation != g1 && omitted == null) {
+                assertEquals(receives, a.repo.completedReceives.value.count, "not before the second part is done")
+                val file = cloud.plantDelta(generation, newDevice, 1, feedRow("fnOmitted")).fileName
+                cloud.files[file] = cloud.files.getValue(file).run { FakeCloudStorage.StoredFile(bytes, rev, Long.MAX_VALUE, modifiedAt, id) }
+                cloud.plantDelta(generation, newDevice, 2, feedRow("fnLater"))
+                omitted = file
+            }
+        }
+        assertIs<Result.Ok<Unit>>(a.repo.syncForAllTexts())
+        val file = checkNotNull(omitted) { "the second part ran" }
+        assertTrue(a.db.hasFeed("fnLater"))
+        assertFalse(a.db.hasFeed("fnOmitted"))
+        assertEquals(receives, a.repo.completedReceives.value.count)
+
+        cloud.files[file] = cloud.files.getValue(file).run { FakeCloudStorage.StoredFile(bytes, rev, 0, modifiedAt, id) }
+        assertIs<Result.Ok<Unit>>(a.repo.sync())
+        assertTrue(a.db.hasFeed("fnOmitted"))
+        assertEquals(receives + 1, a.repo.completedReceives.value.count)
+    }
+
+    /** With nothing missed in either part, the two are one completed receive. */
+    @Test
+    fun aSyncForAllTextsThatRepairsIsOneCompletedReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, _, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.plantMarker(g1)
+        now += 60_000
+        val receives = a.repo.completedReceives.value.count
+        assertIs<Result.Ok<Unit>>(a.repo.syncForAllTexts())
+        assertTrue(generationOf(cloud) != g1, "replaced")
+        assertEquals(receives + 1, a.repo.completedReceives.value.count)
     }
 
     /**
