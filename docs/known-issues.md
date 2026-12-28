@@ -1999,7 +1999,7 @@ receive before leaving and the receive afterwards end.
 
 **Triage**: `Fixable with a redesign`, `Expires over time`
 
-**Status**: open. Two of the cases below, a clock set ahead and sightings on the same day, need nothing more, and occur on a device that is
+**Status**: open. One of the cases below, a clock set ahead, needs nothing more, and occurs on a device that is
 connected and has received everything too. The others need a cache cleanup that ran before the device had received what the other devices hold, whose deletions are
 sent later. Either it ran with no cloud provider connected (or, on Windows and Linux, with a credential store that could not be
 opened at startup, which reads as not connected; a store that opens but reports a read error counts as connected, so the
@@ -2016,9 +2016,6 @@ these cases:
 - **The retention period differed.** The device cleaned up by a shorter `cache_retention_days` than the one the other devices
   use, and none of them saw the article on a later day: they would have kept it, but it disappears there too.
 - **The deleting device's clock was ahead**, so its retention period ended early: the same happens.
-- **The devices saw the article last at different times of one day.** The cleanup compares `cached_at` with the end of the retention
-  period by the millisecond, but sync carries it only when its day changes, and the undoing compares days. The device with the
-  earlier time deletes the article everywhere, up to a day before the others would have.
 - **An earlier version made the deletion** (up to schema version 3). It does not say what it was judged by, so nothing undoes it
   while the row has no `deleted_cached_at` from another cleanup. Where it has one, that value decides.
 
@@ -2037,8 +2034,7 @@ version deleted by cannot be recovered.
 
 For the retention period: deciding whether an article has expired from the synced `cached_at` and the synced setting when it is
 read, instead of recording a deletion — a redesign of the cleanup and of what a deletion means in the merge. A clock set ahead would
-then hide the article on that device only. For sightings on the same day: judging expiry by whole days, which keeps articles up to a
-day longer than the setting says.
+then hide the article on that device only.
 
 ## Sync: a feed subscribed at another feed's former URL is merged with it
 

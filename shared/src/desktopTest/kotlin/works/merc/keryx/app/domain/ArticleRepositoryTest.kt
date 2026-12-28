@@ -1071,6 +1071,29 @@ class ArticleRepositoryTest {
     }
 
     @Test
+    fun deleteExpiredArticlesJudgesByWholeDays() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            for (i in 0 until 10) db.insertArticle("recent$i", "f1", publishedAt = 1000L + i, cachedAt = 100 * MILLIS_PER_DAY)
+            db.insertArticle("early", "f1", publishedAt = 1L, cachedAt = 10 * MILLIS_PER_DAY)
+            db.insertArticle("late", "f1", publishedAt = 0L, cachedAt = 11 * MILLIS_PER_DAY - 1)
+            var now = 41 * MILLIS_PER_DAY - 1
+            val repo = newRepo(db, driver, clock = Clock { now })
+            fun deleted() = listOf("early", "late").filter { db.articlesQueries.getById(it).executeAsOne().deleted_at != null }
+
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(emptyList(), deleted(), "up to the end of the 30th day after the one they were seen on")
+
+            now = 41 * MILLIS_PER_DAY
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(listOf("early", "late"), deleted(), "seen on one day, so expired together")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun deleteExpiredArticlesNeverDeletesStarredArticles() {
         val (driver, db) = inMemoryDb()
         try {

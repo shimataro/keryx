@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.MILLIS_PER_HOUR
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
@@ -592,6 +593,28 @@ class CacheCleanupSyncTest {
 
         assertEquals(PROTECTED, b.alive())
         assertEquals(now, b.lastCleanup())
+    }
+
+    /** Sync carries a sighting only when its day changes, so b never learns that a saw the articles later that day. */
+    @Test
+    fun articlesSeenAtDifferentTimesOfOneDayExpireTogether(): Unit = runBlocking {
+        val day = now / MILLIS_PER_DAY * MILLIS_PER_DAY
+        val seenByB = day + 2 * MILLIS_PER_HOUR
+        now = seenByB
+        val (a, b) = twoSyncedDevices()
+        now = day + 20 * MILLIS_PER_HOUR
+        a.seeAllArticlesAgain()
+        a.syncNow()
+
+        now = day + 30 * MILLIS_PER_DAY + 10 * MILLIS_PER_HOUR
+        b.start()
+        assertEquals(now, b.lastCleanup(), "precondition: the cleanup ran")
+        assertEquals(ARTICLES, b.count("cached_at = $seenByB"), "precondition: b does not know of the later sighting")
+        assertBothShow(ALL_IDS, a, b)
+
+        now += MILLIS_PER_DAY
+        b.start()
+        assertBothShow(PROTECTED_IDS, a, b)
     }
 
     /** b, disconnected, has cleaned up by what it saw 35 days ago; [beforeCleanup] runs once that time has passed. */
