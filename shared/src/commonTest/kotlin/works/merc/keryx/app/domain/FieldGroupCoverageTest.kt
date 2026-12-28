@@ -29,7 +29,8 @@ class FieldGroupCoverageTest {
         "folders" to listOf("created_at", "v2_id"),
         "tags" to listOf("created_at", "v2_id"),
         "feeds" to listOf("created_at"),
-        "articles" to listOf("created_at", "cached_at", "updated_at"),
+        // The text follows the body's name ([RowFold.TRANSPORT_TEXT_ASSIGNMENTS]).
+        "articles" to listOf("created_at", "cached_at", "updated_at", "content", "summary"),
         "feed_tags" to emptyList(),
         "global_settings" to emptyList(),
     )

@@ -5,16 +5,12 @@ package works.merc.keryx.app.domain
  * [MergeSql] and [ReduceSql] resolve every group with [SyncLww.wins], so both order a group's
  * versions identically.
  *
- * @property bodyFirst for an article's body group: ranks a version carrying `content` above every
- * version without, then one carrying any body (`content` or `summary`) above one carrying none —
- * before the stamp is even compared. So a light row (whose body is withheld, see "Local
- * Bookkeeping" in `docs/sync-architecture.md`) never replaces a body, and a summary never replaces
- * content (the content OR-merge). `summary` is ranked as [SyncLww.normalizedSummary], since a
- * summary is dropped once content exists.
+ * @property leading a NOT NULL column ranked before the stamp is even compared: an article's `body_kind`, so that a
+ * summary never replaces content, and no body never replaces a body.
  */
-data class LwwGroup(val stamp: String, val values: List<String>, val bodyFirst: Boolean = false) {
-    /** Every column the group writes: the stamp and its values. */
-    val columns: List<String> get() = listOf(stamp) + values
+data class LwwGroup(val stamp: String, val values: List<String>, val leading: String? = null) {
+    /** Every column the group writes, in the order it ranks them: the leading one, the stamp and its values. */
+    val columns: List<String> get() = listOfNotNull(leading, stamp) + values
 }
 
 /**
@@ -23,11 +19,11 @@ data class LwwGroup(val stamp: String, val values: List<String>, val bodyFirst: 
  * **The canonical comparison.** A group version's rank is the row value
  *
  * ```
- * ( [has_content, has_body,]  stamp IS NOT NULL, COALESCE(stamp, 0),  c1 IS NOT NULL, COALESCE(c1, 0),  … )
+ * ( [leading,]  stamp IS NOT NULL, COALESCE(stamp, 0),  c1 IS NOT NULL, COALESCE(c1, 0),  … )
  * ```
  *
- * (the bracketed prefix only for [LwwGroup.bodyFirst]), where `c1, …` are every column of
- * [LwwGroup.columns] — the stamp column itself, then the values — compared lexicographically with
+ * (the bracketed prefix only for a group with a [LwwGroup.leading] column), where `c1, …` are the stamp column itself,
+ * then the values — compared lexicographically with
  * SQLite's row-value `>` (BINARY collation; NULL-free by construction, so the comparison is always
  * true or false, never NULL). A version replaces another
  * only when its rank is strictly greater. So:
@@ -52,13 +48,8 @@ object SyncLww {
      */
     fun rank(alias: String, group: LwwGroup): String {
         val elements = buildList {
-            if (group.bodyFirst) {
-                add("(${col(alias, "content")} IS NOT NULL)")
-                add("(${col(alias, "content")} IS NOT NULL OR ${col(alias, "summary")} IS NOT NULL)")
-            }
-            group.columns.forEach { column ->
-                add(key(if (group.bodyFirst && column == "summary") normalizedSummary(alias) else col(alias, column)))
-            }
+            group.leading?.let { add(col(alias, it)) }
+            (listOf(group.stamp) + group.values).forEach { add(key(col(alias, it))) }
         }
         return elements.joinToString(", ", prefix = "(", postfix = ")")
     }
@@ -66,7 +57,7 @@ object SyncLww {
     /**
      * An article's `summary` as it is kept: NULL once the article has `content` (a summary is dead
      * weight next to content, see `ArticleRepository.prepareParsed`), so a stale summary riding along
-     * with content is never stored, ranked or resurrected.
+     * with content is never stored or resurrected.
      */
     fun normalizedSummary(alias: String): String =
         "CASE WHEN ${col(alias, "content")} IS NOT NULL THEN NULL ELSE ${col(alias, "summary")} END"
@@ -103,15 +94,17 @@ object SyncLww {
     val FEED_DELETION = LwwGroup("deleted_updated_at", listOf("deleted_at"))
 
     /**
-     * An article's fetched content: body first ([LwwGroup.bodyFirst]), then `body_updated_at` — a stamp
+     * An article's fetched content: `body_kind` first, then `body_updated_at` — a stamp
      * only a change of the body columns moves, so reading, starring or deleting an article never
-     * makes its older body beat a newer one. `feed_id` and `guid` ride with it so a transport fold
+     * makes its older body beat a newer one. The body takes part by its name (`body_kind` / `body_hash`) alone, so a row
+     * that travels without the text decides like one that carries it, whichever arrives first; the text itself follows the
+     * name ([RowFold.TRANSPORT_TEXT_ASSIGNMENTS]). `feed_id` and `guid` ride with it so a transport fold
      * picks them deterministically (the local merge never rewrites them on an existing row).
      */
     val ARTICLE_BODY = LwwGroup(
         "body_updated_at",
-        listOf("content", "summary", "title", "url", "author", "published_at", "thumbnail_url", "feed_id", "guid"),
-        bodyFirst = true,
+        listOf("body_hash", "title", "url", "author", "published_at", "thumbnail_url", "feed_id", "guid"),
+        leading = "body_kind",
     )
     val ARTICLE_READ = LwwGroup("read_at", listOf("is_read"))
 

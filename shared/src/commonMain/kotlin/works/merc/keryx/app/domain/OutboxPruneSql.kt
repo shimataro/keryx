@@ -18,18 +18,16 @@ package works.merc.keryx.app.domain
  * 2. **Downgrade** (articles only) — an entry left with `heavy = 1` whose body group
  *    ([SyncLww.ARTICLE_BODY]) equals C's becomes `heavy = 0`, so the delta carries a light row.
  *
- * Only equality is tested; no winner is decided here. The one normalization is an article's `summary`,
- * compared against [SyncLww.normalizedSummary] of C, since the merge writes `summary` NULL once the article
- * has `content`.
+ * Only equality is tested; no winner is decided here. Bodies are compared by their names (`body_kind`, `body_hash`); an
+ * entry that would send a body goes only when C carries its text.
  *
  * **Why this is safe.** R equal to C means R carries nothing the cloud's versions do not already add up to: C
  * is what they add up to, folded onto canonical ids (or, for `feed_tags`, one of the versions). Merging and folding
  * are idempotent, commutative and associative — every field group's last-write-wins and every `RowFold`
  * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id`) picks a least upper bound
  * — and every cloud version reaches every receiver ("No change is ever unreachable"), so a receiver ends in
- * the same state whether R is sent or not. A downgraded light row can never erase C's body: the body rank
- * puts any body above none before the stamp ([SyncLww.ARTICLE_BODY]), and the body itself arrives in C's
- * file.
+ * the same state whether R is sent or not. A downgraded light row can never erase C's body: it names that
+ * body, and the text itself arrives in C's file.
  *
  * **Ordering.** The statements run after the identity steps have moved the outbox entries onto canonical
  * ids, and within the merge's write transaction, so no local write interleaves; a write after the commit
@@ -61,10 +59,6 @@ object OutboxPruneSql {
         local: (String) -> String = { "l.$it" },
         cloud: (String) -> String = { "c.$it" },
     ): String = columns.filterNot { it in keys }.joinToString(" AND ") { "${local(it)} IS ${cloud(it)}" }
-
-    /** An article column of C as compared with R: `summary` normalized as the merge writes it. */
-    private fun cloudArticleColumn(column: String): String =
-        if (column == "summary") "(${SyncLww.normalizedSummary("c")})" else "c.$column"
 
     /** The keys of [tbl]'s outbox entries, optionally only the heavy ones. */
     private fun outboxKeys(tbl: String, heavyOnly: Boolean = false): String =
@@ -124,21 +118,19 @@ object OutboxPruneSql {
     /** The keys of the heavy article entries. */
     private val heavyArticleKeys: String = outboxKeys("articles", heavyOnly = true)
 
-    /** Every article column a light row carries, equal; `summary` of the cloud side as the merge writes it. */
+    /** Every article column a light row carries, equal. */
     private val lightComparableEqual: String = equalOn(
         columnsOf("articles"),
         setOf("id") + DeltaExportSql.LIGHT_NULL_COLUMNS,
-        cloud = ::cloudArticleColumn,
     )
 
-    /** The body columns a heavy row adds, equal. */
-    private val bodyEqual: String = equalOn(DeltaExportSql.LIGHT_NULL_COLUMNS.toList(), emptySet(), cloud = ::cloudArticleColumn)
+    /** Given two rows that name the same body: whether a heavy row of this device would add nothing, since C has the text or R has not. */
+    private val bodyCarried: String = "(${RowFold.hasText("c")} OR NOT ${DeltaExportSql.holdsBody("l")})"
 
     /**
      * Articles are compared in the form a send would carry: with no heavy entry the key goes out as a
-     * light row, whose `content` and `summary` are NULL, so they are not compared — a light row equals a
-     * light C, and against a C with a body it ranks lower in the body group (no body below any body), so
-     * it changes nothing either way. With a heavy entry the body is compared too.
+     * light row, whose `content` and `summary` are NULL, so they are not compared: it names the same body as C.
+     * With a heavy entry C must carry the body's text too.
      *
      * The entry also stays unless the file holds a row under this very id. An article's canonical id is
      * the smallest id present for its key, so a row folded onto an id the cloud never held (this device's
@@ -153,7 +145,7 @@ object OutboxPruneSql {
         key = "id",
         condition = """
             $lightComparableEqual
-              AND (c.id NOT IN ($heavyArticleKeys) OR $bodyEqual)
+              AND (c.id NOT IN ($heavyArticleKeys) OR $bodyCarried)
               AND c.id IN (SELECT r.id FROM cloud.articles r)
               AND ${HiddenArticleSql.keptByCloud("l", folded)}
         """.trimIndent(),
@@ -168,7 +160,8 @@ object OutboxPruneSql {
             FROM ${FeedIdentitySql.cloudArticles} c
             JOIN main.articles l ON l.id = c.id
             WHERE c.id IN ($heavyArticleKeys)
-              AND ${equalOn(SyncLww.ARTICLE_BODY.columns, emptySet(), cloud = ::cloudArticleColumn)}
+              AND ${equalOn(SyncLww.ARTICLE_BODY.columns, emptySet())}
+              AND $bodyCarried
         )
         """.trimIndent()
 

@@ -51,7 +51,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
 
 ### Schema versioning
 
-- `PRAGMA user_version` (currently 3). Desktop's `DatabaseDriverFactory` drives create/migrate off it; Android's
+- `PRAGMA user_version` (currently 4). Desktop's `DatabaseDriverFactory` drives create/migrate off it; Android's
   `AndroidSqliteDriver` does so through its own `onCreate`/`onUpgrade`. SQLDelight derives the version from the
   highest migration file + 1, so a schema change adds `<from-version>.sqm`.
 - Version 2 (`1.sqm`) adds `articles.deleted_at` / `deleted_updated_at`.
@@ -66,6 +66,10 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   into every platform's driver and `DatabaseMerger`'s cloud-file migration) then re-keys every tag and folder onto
   the id its name derives from (`IdGenerator.tagId` / `folderId`), recording each move in `ks_id_remap` and the pair
   `(v2_id, id)` in `ks_v2_edge`. Idempotent: running again changes nothing.
+- Version 4 (`3.sqm`) names article bodies (`articles.body_kind`, `body_hash`, `held_body_hash`, see "articles"), has the
+  capture trigger of `articles` watch the names instead of the text, and adds the index `idx_articles_body_unhashed`. SQL cannot
+  compute the hash, so `data/local/ArticleBodyHashes` fills the columns of existing rows in batches before the next sync, recording
+  nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text.
 - A schema change updates `domain/MergeSchema.EXPECTED_SCHEMAS` (checked by `DatabaseMerger.validateSchema`),
   `domain/TransportSchema` (the delta file schema and its migrations) and the capture triggers' column lists in
   lockstep. A new synced table or column gets its merge field group and stamp in the same change: a column in
@@ -146,16 +150,24 @@ the sync bookkeeping tables / `articles_fts` (virtual).
 
 `id`(PK), `feed_id`(FK→feeds), `guid`, `url`, `title`, `summary`, `content`, `author`,
 `published_at`, `thumbnail_url`, `is_read`, `read_at`, `is_starred`, `starred_at`, `cached_at`,
-`search_text`, `updated_at`, `created_at`, `deleted_at`, `deleted_updated_at`, `body_updated_at`(nullable).
+`search_text`, `updated_at`, `created_at`, `deleted_at`, `deleted_updated_at`, `body_updated_at`(nullable),
+`body_kind`, `body_hash`, `held_body_hash`.
 `UNIQUE(feed_id, guid)`.
-Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC, created_at DESC, id DESC)` for list ordering.
+Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC, created_at DESC, id DESC)` for list ordering. A partial one, `idx_articles_body_unhashed`, finds the rows whose text has no hash yet.
 
 - `id` is deterministically generated from `(feed_id, guid)` as **UUIDv5** (`IdGenerator.articleId`). The same article gets the same ID on all devices, so sync merge (articles matched by `id`) can propagate read/star states via last-write-wins. Existing rows keep their id via `insert`'s `ON CONFLICT(feed_id, guid)` (`insertIfAbsent` leaves them as they are) — deterministic generation only applies to new rows.
 - **An article's id can move.** When a feed moves onto its identity's canonical id, each of its articles is keyed by `(canonical feed id, guid)` and moves onto the smallest id of that key; of several rows of one key the one with the largest rowid survives (the others are folded into it and deleted), keeping its rowid. The move is recorded in `ks_id_remap` (kind `article`). Resolving writes: `updateReadStatus`, `updateReadStatusByIds` (as a set), `updateStarStatus`; `insert` / `insertIfAbsent` resolve the feed id and leave the article id as given, since an id moved away belongs to an article whose key the moved row now has, so the insert hits the conflict target. `resolveId` / `getByIdResolved` resolve an id held across time, and `movedIdsIn` / `rekeysOnto` tell which of a set of ids moved, and which ids moves landed on (`HomeViewModel`, see "Id re-keys" in [app-architecture.md](app-architecture.md)).
 - Read conflict resolution is last-write-wins via `read_at`; the star is last-write-wins via `starred_at`, a group of its own, independent of the deletion (below). Both are stamped only when the state actually changes (`updateReadStatus` / `updateStarStatus` are guarded on it), so re-opening an already-read article does not move them.
+- **A body has a name.** `body_kind` (0 none, 1 `summary` only, 2 `content`) and `body_hash` (32 hex digits of the SHA-256 of the
+  kind and text, `core/ArticleBody`; NULL without a body) name the body the article **should** have, as synced.
+  `held_body_hash` is device-local: the body `content` / `summary` actually hold. The two differ after a merge took a row
+  that names a newer body without its text; the article then keeps showing the older text, or none, until a file brings the named
+  one. Every write of a text writes `held_body_hash` with it. `body_kind` / `body_hash` change only when the row comes to name
+  another body: storing the text of the body it already names (a refresh that fetches it, or an identity fold that takes it
+  from another row of the article) leaves them as they are.
 - `body_updated_at` is the body's own stamp — for `content`, `summary`, `title`, `url`, `author`, `published_at`
   and `thumbnail_url`, which the merge takes together from one version. `insert` / `insertIfAbsent` set it on a new
-  row and move it only when a body column actually changes; read, star and deletion writes never touch it, so a
+  row and move it only when a body column actually changes (the text fetched is compared with the body the row names, `body_hash`); read, star and deletion writes never touch it, so a
   device that merely opened an article cannot make its older body beat another device's newer one. `updated_at`
   stays the row's generic stamp (moved by every write) and is no merge group's key. The column is nullable only
   because `2.sqm` adds it; every write sets it.

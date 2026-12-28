@@ -42,6 +42,7 @@ import works.merc.keryx.app.core.encode
 import works.merc.keryx.app.data.cloud.CloudCredentials
 import works.merc.keryx.app.data.cloud.DropboxAuthManager
 import works.merc.keryx.app.data.cloud.OAuthTokens
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.presentation.settings.FakeManualSync
 import works.merc.keryx.app.presentation.ManualSync
 import works.merc.keryx.app.presentation.ManualSyncEdge

@@ -114,6 +114,14 @@ object SyncValidationSql {
         ),
     ) + closureChecks.filter { it.description != "feeds.folder_id" }
 
+    /**
+     * Check 7 for a transport file's bodies: returns a row when an article names no body and yet has a hash or a text, names
+     * one without a hash, or carries the text of the other kind.
+     */
+    val bodyNameViolationQuery: String =
+        "SELECT 1 FROM articles WHERE body_kind > 2 OR (body_kind = 0) <> (body_hash IS NULL) " +
+            "OR (content IS NOT NULL AND body_kind <> 2) OR (content IS NULL AND summary IS NOT NULL AND body_kind <> 1) LIMIT 1"
+
     private val DECIMAL = Regex("^(0|[1-9][0-9]{0,17})$")
 
     /**

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import works.merc.keryx.app.core.ArticleFilter
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.awaitCondition

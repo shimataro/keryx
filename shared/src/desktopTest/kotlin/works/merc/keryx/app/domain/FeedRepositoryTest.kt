@@ -42,7 +42,9 @@ import works.merc.keryx.app.CountingSqlDriver
 import works.merc.keryx.app.awaitConditionBlocking
 import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.insertIfAbsent
 import works.merc.keryx.app.putValidators
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.platform.DatabaseMerger

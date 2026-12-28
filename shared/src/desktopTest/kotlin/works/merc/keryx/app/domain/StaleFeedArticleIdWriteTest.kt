@@ -3,7 +3,9 @@ package works.merc.keryx.app.domain
 import app.cash.sqldelight.db.SqlDriver
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
+import works.merc.keryx.app.insertIfAbsent
 import works.merc.keryx.app.putValidators
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder

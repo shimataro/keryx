@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertTag
 import works.merc.keryx.app.presentation.home.folderOrdinals

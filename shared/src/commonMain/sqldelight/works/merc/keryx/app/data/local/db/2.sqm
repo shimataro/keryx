@@ -1,5 +1,5 @@
 -- Migration 2 -> 3 (schema version 3): local bookkeeping for delta sync.
--- See docs/db-schema.md and docs/sync-architecture.md "Local Bookkeeping (schema version 3)".
+-- See docs/db-schema.md and docs/sync-architecture.md "Local Bookkeeping".
 -- Every object created here must match what the .sq files create on a fresh DB (SchemaTest).
 
 -- 1. A feed's fetch state moves out of `feeds` into the device-local feed_fetch_state, one row per

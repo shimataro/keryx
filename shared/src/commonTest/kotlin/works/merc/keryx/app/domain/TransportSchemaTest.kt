@@ -131,9 +131,9 @@ class TransportSchemaTest {
     @Test
     fun transportArticlesHaveNoSearchTextButTheLocalSchemaDoes() {
         val transport = TransportSchema.SYNCED_TABLES.first { it.name == "articles" }.columnNames
-        val local = MergeSchema.EXPECTED_TABLES.getValue(3L).first { it.name == "articles" }.columnNames
+        val local = MergeSchema.EXPECTED_TABLES.getValue(4L).first { it.name == "articles" }.columnNames
         assertTrue("search_text" !in transport)
-        assertEquals(local - "search_text", transport)
+        assertEquals(local - "search_text" - "held_body_hash", transport)
     }
 
     @Test

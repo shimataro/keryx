@@ -4,6 +4,7 @@ import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.fileDb
 import works.merc.keryx.app.inMemoryDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.stampArticleDeleted
 import java.io.File
@@ -24,11 +25,12 @@ class SchemaTest {
         }
 
     @Test
-    fun schemaVersionIsThree() {
+    fun schemaVersionIsFour() {
         // Bumped to 2 by 1.sqm (adds articles.deleted_at / deleted_updated_at) and to 3 by 2.sqm
-        // (delta-sync bookkeeping, feed_fetch_state, tag/folder per-field stamps). SQLDelight derives
+        // (delta-sync bookkeeping, feed_fetch_state, tag/folder per-field stamps), and to 4 by 3.sqm
+        // (articles.body_kind / body_hash). SQLDelight derives
         // the version from the highest migration file (+1).
-        assertEquals(3L, KeryxDatabase.Schema.version)
+        assertEquals(4L, KeryxDatabase.Schema.version)
     }
 
     @Test

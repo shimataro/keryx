@@ -5,10 +5,12 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.createSchemaV2
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.insertFeedTag
 import works.merc.keryx.app.insertFolder
 import works.merc.keryx.app.insertGlobalSetting
+import works.merc.keryx.app.insertIfAbsent
 import works.merc.keryx.app.insertTag
 import works.merc.keryx.app.setFeedFetchState
 import works.merc.keryx.app.stampArticleDeleted
@@ -1010,7 +1012,8 @@ class SyncMergerTest {
                         "published_at INTEGER, thumbnail_url TEXT, is_read INTEGER NOT NULL DEFAULT 0, read_at INTEGER, " +
                         "is_starred INTEGER NOT NULL DEFAULT 0, starred_at INTEGER, cached_at INTEGER NOT NULL, " +
                         "search_text TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL, " +
-                        "deleted_at INTEGER, deleted_updated_at INTEGER, body_updated_at INTEGER, UNIQUE (feed_id, guid))",
+                        "deleted_at INTEGER, deleted_updated_at INTEGER, body_updated_at INTEGER, " +
+                        "body_kind INTEGER NOT NULL DEFAULT 0, body_hash TEXT, held_body_hash TEXT, UNIQUE (feed_id, guid))",
                 )
                 st.execute(
                     "CREATE TABLE feed_tags (feed_id TEXT NOT NULL, tag_id TEXT NOT NULL, deleted_at INTEGER, " +

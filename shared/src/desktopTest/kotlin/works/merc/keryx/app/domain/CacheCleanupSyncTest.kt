@@ -34,6 +34,7 @@ import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.LocalSettingsStore
 import works.merc.keryx.app.data.remote.FaviconResolver
 import works.merc.keryx.app.data.remote.FeedFetcher
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.singleProviderCloudSession
 import java.io.File
@@ -278,34 +279,41 @@ class CacheCleanupSyncTest {
 
     /**
      * No pointer names b's generation, so b receives from it before leaving it for a new one, and that receive misses a
-     * file (a gap in a's deltas): neither a sync that then finishes nor one whose send fails counts as a full receive.
+     * file (a gap in a's deltas): neither a sync that then finishes nor one whose send fails ([sendFails]) counts as a full
+     * receive.
      */
+    private suspend fun assertAReceiveBeforeLeavingThatMissesAFileSkipsTheCleanup(sendFails: Boolean) {
+        val (a, b) = twoSyncedDevices()
+        val before = cloud.names()
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        a.syncNow()
+        a.sync.db.insertFeed("f2", now = now)
+        a.syncNow()
+        val last = cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.fileName !in before }.maxBy { it.number }.fileName
+        val missed = cloud.names().filter { it !in before && it != last }.toSet()
+        assertTrue(missed.isNotEmpty())
+        cloud.listingHides = { it in missed }
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        if (sendFails) repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("too large"))) }
+
+        b.start()
+
+        assertEquals(sendFails, b.sync.repo.lastSyncError.value != null)
+        assertEquals(ARTICLES, b.alive())
+        assertNull(b.lastCleanup())
+    }
+
+    // Two tests rather than a loop: a device schedules a sync for a few seconds after its start, which on a slow machine
+    // would run against the cloud the next round uses.
     @Test
     fun aReceiveBeforeLeavingAGenerationThatMissesAFileSkipsTheCleanup(): Unit = runBlocking {
-        for (sendFails in listOf(false, true)) {
-            cloud.files.clear()
-            val (a, b) = twoSyncedDevices()
-            val before = cloud.names()
-            now += 35 * MILLIS_PER_DAY
-            a.seeAllArticlesAgain()
-            a.syncNow()
-            a.sync.db.insertFeed("f2", now = now)
-            a.syncNow()
-            val last = cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.fileName !in before }.maxBy { it.number }.fileName
-            val missed = cloud.names().filter { it !in before && it != last }.toSet()
-            assertTrue(missed.isNotEmpty())
-            cloud.listingHides = { it in missed }
-            cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
-            if (sendFails) repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("too large"))) }
+        assertAReceiveBeforeLeavingThatMissesAFileSkipsTheCleanup(sendFails = false)
+    }
 
-            b.start()
-
-            assertEquals(sendFails, b.sync.repo.lastSyncError.value != null)
-            assertEquals(ARTICLES, b.alive(), "send fails: $sendFails")
-            assertNull(b.lastCleanup())
-            cloud.clearQueues()
-            cloud.listingHides = { false }
-        }
+    @Test
+    fun aReceiveBeforeLeavingThatMissesAFileSkipsTheCleanupWhenTheSendFailsToo(): Unit = runBlocking {
+        assertAReceiveBeforeLeavingThatMissesAFileSkipsTheCleanup(sendFails = true)
     }
 
     /** A star may be in another file of the pre-delta name only, and nothing tells while those cannot be listed. */

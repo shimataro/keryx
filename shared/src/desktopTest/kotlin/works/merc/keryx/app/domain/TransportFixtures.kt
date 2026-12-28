@@ -1,7 +1,11 @@
 package works.merc.keryx.app.domain
 
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.platform.TransportBodyNames
+import works.merc.keryx.app.platform.TransportConnections
 import works.merc.keryx.app.platform.TransportFiles
+import works.merc.keryx.app.platform.TransportOpenMode
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
@@ -56,6 +60,8 @@ internal object TransportFixtures {
         "DROP TABLE ks_checkpoint",
         "ALTER TABLE ks_vector DROP COLUMN chain",
         "ALTER TABLE ks_covered DROP COLUMN fork",
+        "ALTER TABLE articles DROP COLUMN body_kind",
+        "ALTER TABLE articles DROP COLUMN body_hash",
         "UPDATE ks_meta SET value = '3' WHERE key = 'format'",
         "PRAGMA user_version = 3",
     )
@@ -73,6 +79,20 @@ internal object TransportFixtures {
 
     fun exec(file: File, vararg statements: String) {
         connect(file).use { conn -> conn.createStatement().use { st -> statements.forEach(st::execute) } }
+        nameBodies(file.absolutePath)
+    }
+
+    /** Names the bodies written without a name, as every production write names them; recorded in no outbox. */
+    fun nameBodies(path: String) = TransportConnections.open(path, TransportOpenMode.READ_WRITE).use { connection ->
+        val columns = connection.queryRows("PRAGMA table_info(articles)").map { it[1] }
+        if ("held_body_hash" in columns) {
+            connection.exec("INSERT INTO sync_merging (flag) VALUES (1)")
+            TransportBodyNames.nameMissing(connection)
+            connection.exec("UPDATE articles SET held_body_hash = body_hash WHERE held_body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL)")
+            connection.exec("DELETE FROM sync_merging")
+        } else if ("body_hash" in columns) {
+            TransportBodyNames.nameMissing(connection)
+        }
     }
 
     fun connect(file: File): Connection = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
@@ -103,7 +123,8 @@ internal object TransportFixtures {
     /**
      * Every synced column of every synced table (plus the coverage tables when [coverage]), ordered by
      * key. With [local] (a local database only), also the merge's own state that later merges read:
-     * `ks_feed_folder_raw`, each feed's raw folder assignment (what its resolved folder comes from).
+     * `ks_feed_folder_raw`, each feed's raw folder assignment (what its resolved folder comes from); and a text that is not
+     * the body its row names counts as none, since which older text a device still shows depends on what it received first.
      */
     fun dump(file: File, coverage: Boolean = false, local: Boolean = false): Map<String, List<String>> = connect(file).use { conn ->
         fun rows(sql: String, columnCount: Int): List<String> = conn.createStatement().use { st ->
@@ -115,7 +136,10 @@ internal object TransportFixtures {
         }
         val tables = TransportSchema.SYNCED_TABLES + if (coverage) TransportSchema.META_TABLES_V1.filter { it.name != "ks_meta" } else emptyList()
         val synced = tables.associate { table ->
-            val sql = "SELECT ${table.columnNames.joinToString(", ")} FROM ${table.name} ORDER BY ${table.primaryKey.joinToString(", ")}"
+            val columns = table.columnNames.joinToString(", ") {
+                if (local && it in DeltaExportSql.LIGHT_NULL_COLUMNS) "CASE WHEN ${DeltaExportSql.holdsBody("articles")} THEN $it END" else it
+            }
+            val sql = "SELECT $columns FROM ${table.name} ORDER BY ${table.primaryKey.joinToString(", ")}"
             table.name to rows(sql, table.columnNames.size)
         }
         if (!local) synced
@@ -197,11 +221,12 @@ internal object TransportFixtures {
         ),
     )
 
+    /** An article row; [namesContent] makes it a light one: it names that content without carrying it. */
     fun article(
         id: String, feedId: String, guid: String = "g-$id", title: String = "Article $id", updatedAt: Long = 100,
         createdAt: Long = 100, content: String? = null, summary: String? = null, isRead: Long = 0, readAt: Long? = null,
         isStarred: Long = 0, starredAt: Long? = null, cachedAt: Long = 100, deletedAt: Long? = null, deletedUpdatedAt: Long? = null,
-        bodyAt: Long? = updatedAt,
+        bodyAt: Long? = updatedAt, namesContent: String? = null,
     ) = insert(
         "articles",
         mapOf(
@@ -210,6 +235,7 @@ internal object TransportFixtures {
             "is_read" to isRead, "read_at" to readAt, "is_starred" to isStarred, "starred_at" to starredAt,
             "cached_at" to cachedAt, "updated_at" to updatedAt, "created_at" to createdAt,
             "deleted_at" to deletedAt, "deleted_updated_at" to deletedUpdatedAt, "body_updated_at" to bodyAt,
+            "body_kind" to ArticleBody.kindOf(content ?: namesContent, summary), "body_hash" to ArticleBody.hashOf(content ?: namesContent, summary),
         ),
     )
 

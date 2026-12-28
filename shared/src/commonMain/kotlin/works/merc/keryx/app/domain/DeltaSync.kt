@@ -73,6 +73,7 @@ import works.merc.keryx.app.data.cloud.CloudFileMeta
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.data.cloud.ReservedCreate
 import works.merc.keryx.app.data.cloud.cloudFileName
+import works.merc.keryx.app.data.local.ArticleBodyHashes
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.ContentDigest
@@ -291,6 +292,9 @@ internal class DeltaSync(
 
     /** Whether [queueMissedByEarlierBuildOnce] has run since this start. */
     private var checkedForEarlierBuild = false
+
+    /** Names the bodies stored without a hash, before anything of them is sent or compared. */
+    private val bodyHashes = ArticleBodyHashes(driver)
 
     /** The pre-delta `keryx.db.gz`: the migration from it and the legacy watch. */
     private val legacy = LegacyCloudFile(
@@ -524,6 +528,7 @@ internal class DeltaSync(
      */
     suspend fun sync(cloud: CloudStorage, bulkTransferAllowed: suspend () -> Boolean = { true }): Result<SyncOutcome> {
         recoverGenerationAnEarlierBuildLeft()
+        bodyHashes.fillMissing()
         missedElsewhere = false
         repeat(SYNC_MAX_RETRY) {
             val handoff = LegacyCloudFile.Handoff()
@@ -2067,6 +2072,7 @@ internal class DeltaSync(
     suspend fun reset(cloud: CloudStorage): Result<Unit> {
         setPhase(SyncPhase.CHECKING)
         recoverGenerationAnEarlierBuildLeft()
+        bodyHashes.fillMissing()
         val known = knownPointerRev()
         val own = ownGeneration()
         val lookup = when (val located = locatePointer(cloud, known).valueOrElse { return it }) {

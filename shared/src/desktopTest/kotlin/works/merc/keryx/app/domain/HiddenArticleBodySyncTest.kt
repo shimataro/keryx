@@ -211,7 +211,7 @@ class HiddenArticleBodySyncTest {
         a.delete()
         settle(listOf(a, b))
         // A refresh on a alone, while the article is hidden: its new body stays there.
-        a.exec("UPDATE articles SET content = 'newer', body_updated_at = body_updated_at + 1000 WHERE id = 'x'")
+        a.exec("UPDATE articles SET content = 'newer', body_kind = 0, body_hash = NULL, held_body_hash = NULL, body_updated_at = body_updated_at + 1000 WHERE id = 'x'")
         settle(listOf(a, b))
         assertEquals(BODY, b.body())
         val n = joined(a)

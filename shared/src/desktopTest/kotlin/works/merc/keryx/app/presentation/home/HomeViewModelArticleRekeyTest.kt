@@ -24,6 +24,7 @@ import works.merc.keryx.app.domain.FeedIdentitySql
 import works.merc.keryx.app.domain.IdRemaps
 import works.merc.keryx.app.awaitCondition
 import works.merc.keryx.app.fileDb
+import works.merc.keryx.app.insert
 import works.merc.keryx.app.insertFeed
 import works.merc.keryx.app.platform.AppDirs
 import works.merc.keryx.app.platform.FileIO
@@ -175,6 +176,8 @@ class HomeViewModelArticleRekeyTest {
     fun selectingARowReadBeforeAMergeTheViewModelAlreadyKnowsSelectsTheArticleByItsCurrentId() = runVmTest {
         val vm = newViewModel()
         val staleRow = vm.row("a1")
+        // a1 has the newer body, so its is the one kept.
+        driver.execute(null, "UPDATE articles SET body_updated_at = 1 WHERE id = 'a1'", 0)
         vm.selectArticle(staleRow)
         testScheduler.advanceUntilIdle()
         mergeF1IntoF0()
@@ -185,7 +188,6 @@ class HomeViewModelArticleRekeyTest {
 
         assertEquals("a0", vm.selectedArticleId.value)
         assertEquals("a0", vm.selectedArticle.value?.id)
-        // The survivor of the key is the row with the larger rowid (a1's), under the smaller id.
         assertEquals("Body a1", vm.selectedArticle.value?.content)
     }
 

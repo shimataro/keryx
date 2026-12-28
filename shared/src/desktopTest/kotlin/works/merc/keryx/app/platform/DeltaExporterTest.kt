@@ -135,6 +135,20 @@ class DeltaExporterTest {
     }
 
     @Test
+    fun aTextThatIsNotTheBodyTheRowNamesNeverLeavesTheDevice() {
+        val local = capturingDb(*seedRows)
+        val named = "0123456789abcdef0123456789abcdef"
+        exec(local, "DELETE FROM sync_outbox", "UPDATE articles SET body_hash = '$named', body_kind = 2 WHERE id = 'a2'") // heavy
+        val dest = newPath()
+        assertNotNull(DeltaExporter.exportDelta(local.absolutePath, dest, meta(2)))
+        assertEquals(TransportValidation.Valid, TransportFiles.validate(dest, ValidationTarget.Transport(deltaName(DEV_A, 2))))
+        assertEquals(
+            listOf(listOf(null, null, "2", named)),
+            query(File(dest), "SELECT content, summary, body_kind, body_hash FROM articles WHERE id = 'a2'"),
+        )
+    }
+
+    @Test
     fun aFeedTagEntryBringsItsFeedTagAndFolder() {
         val local = capturingDb(*seedRows)
         exec(local, "DELETE FROM sync_outbox", "UPDATE feed_tags SET deleted_at = 300, updated_at = 300 WHERE feed_id = 'f1'")

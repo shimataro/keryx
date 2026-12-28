@@ -81,14 +81,14 @@ class TransportFilesTest {
         val local = TransportFixtures.localDb()
         for (table in TransportSchema.SYNCED_TABLES) {
             val localInfo = tableInfo(local, table.name)
-            val expected = localInfo.filterKeys { it != "search_text" }
+            val expected = localInfo.filterKeys { it !in setOf("search_text", "held_body_hash") }
             // Same names, types and NOT NULL; the local primary keys match too.
             assertEquals(expected, expectedInfo(table), table.name)
         }
     }
 
     @Test
-    fun mergeSchemaVersion3MatchesAFreshDatabase() {
+    fun theCurrentMergeSchemaMatchesAFreshDatabase() {
         val local = TransportFixtures.localDb()
         for (table in MergeSchema.EXPECTED_TABLES.getValue(KeryxDatabase.Schema.version)) {
             assertEquals(tableInfo(local, table.name), expectedInfo(table), table.name)

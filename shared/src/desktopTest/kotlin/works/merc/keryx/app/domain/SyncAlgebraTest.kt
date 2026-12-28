@@ -51,6 +51,8 @@ class SyncAlgebraTest {
         feedTag("f1", "t1", updatedAt = 100),
         article("a1", "f1", updatedAt = 100, content = "body A", isRead = 1, readAt = 200, cachedAt = 100),
         article("a2", "f1", updatedAt = 100, content = "a2 body", isRead = 1, readAt = 300),
+        article("a4", "f1", updatedAt = 100, content = "a4 old"),
+        article("a5", "f1", updatedAt = 100, content = "a5 old"),
         setting("k1", "a", updatedAt = 100),
     )
 
@@ -66,6 +68,9 @@ class SyncAlgebraTest {
         // A light row: newer updated_at, body withheld, newer read and star.
         article("a1", "f1", updatedAt = 300, isRead = 0, readAt = 250, isStarred = 1, starredAt = 260, cachedAt = 400),
         article("a2", "f1", updatedAt = 100, content = "a2 body", isRead = 0, readAt = 300),
+        // Light rows that name a newer body: a4's text is in fileC, a5's in none of them.
+        article("a4", "f1", updatedAt = 200, namesContent = "a4 new"),
+        article("a5", "f1", updatedAt = 200, namesContent = "a5 new"),
         setting("k1", "b", updatedAt = 100),
     )
 
@@ -75,6 +80,7 @@ class SyncAlgebraTest {
         feed("f1", title = "Title C", updatedAt = 50, createdAt = 95, deletedAt = 170, deletedUpdatedAt = 170),
         article("a1", "f1", updatedAt = 150, content = "body C", summary = "stale", cachedAt = 50, deletedAt = 180, deletedUpdatedAt = 180),
         article("a3", "f1", updatedAt = 100, summary = "only a summary"),
+        article("a4", "f1", updatedAt = 150, content = "a4 new"),
         setting("k2", "c", updatedAt = 10),
     )
 
@@ -82,6 +88,8 @@ class SyncAlgebraTest {
         folder("d1", "Work", updatedAt = 50),
         feed("f1", title = "Local", updatedAt = 60, createdAt = 85, sortOrder = 3, sortAt = 120),
         article("a1", "f1", updatedAt = 60, content = "local body", isRead = 1, readAt = 210),
+        article("a4", "f1", updatedAt = 60, content = "a4 local"),
+        article("a5", "f1", updatedAt = 60, content = "a5 local"),
         setting("k1", "local", updatedAt = 100),
     )
 
@@ -153,6 +161,14 @@ class SyncAlgebraTest {
                     assertEquals(180L, rs.getLong(7))
                     assertEquals(400L, rs.getLong(8)) // the latest cached_at
                     assertEquals(300L, rs.getLong(9)) // updated_at is no group's key: the latest
+                }
+                st.executeQuery("SELECT content FROM articles WHERE id = 'a4' AND held_body_hash = body_hash").use { rs ->
+                    rs.next()
+                    assertEquals("a4 new", rs.getString(1)) // fileB's name (200), with the text fileC has
+                }
+                st.executeQuery("SELECT content FROM articles WHERE id = 'a5' AND held_body_hash <> body_hash").use { rs ->
+                    rs.next()
+                    assertEquals("a5 old", rs.getString(1)) // still shown while the named text is missing
                 }
                 st.executeQuery("SELECT is_read FROM articles WHERE id = 'a2'").use { rs ->
                     rs.next()

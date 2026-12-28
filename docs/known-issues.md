@@ -2057,6 +2057,41 @@ that has it syncs with an updated build, or if the feed still carries the articl
 Bodies stored in the cloud apart from the rows (one file per article or per batch, fetched on demand), so that keeping
 one costs nothing to the devices that do not need it — a new transport format.
 
+## Sync: a body that comes back without its text can stay without it
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs an article whose body went from X to Y on one device while another device, which knew X by its name
+only, made the later change.
+
+### Symptom
+
+An article is shown without its text, or with an older one, on a device that never held X, although X is the body every device
+agrees on. Its title, link, star and read state are right.
+
+### Cause
+
+A row can name a body whose text the device does not hold yet (`held_body_hash`; "Merge" in
+[sync-architecture.md](sync-architecture.md)). If that device then refreshes the feed and gets a new title but no `content`, the
+row keeps the name X and takes a new `body_updated_at`, and is sent without the text. When another device had replaced X by Y in
+between, three versions meet: X with its text, Y with its text, and the later X without one. X wins, but merging or folding
+in Y dropped the text of X, as last-write-wins does with a value that lost, and the last row brings only the name. In another order —
+the two rows naming X first — the text is kept. `ArticleBodyNameMergeTest.aBodyThatComesBackWithoutItsTextIsNeverGivenAnotherOne`
+shows both. The text of Y is never put under the name X.
+
+### Why it is not closed
+
+Going through the inputs of one fold a second time would find the text only while the file with it is among them. Once a base has been
+folded from X and Y and the file with X deleted, the text is in no file, whatever a later fold does. The text comes back when a
+device that still holds it, and whose own row names X, sends the article (in a full send, say), or when a refresh on any device
+fetches it: storing the named text is recorded and sent. A reset alone does not bring it back: a device whose row names Y sends
+the name Y without the text of X it still holds, since a text is sent only under its own name.
+
+### What a real fix would need
+
+Texts kept in the cloud by the body's name, apart from the rows, including those no row names at the moment, with a rule for
+when one can no longer be named again and may go.
+
 ## Sync: a feed subscribed at another feed's former URL is merged with it
 
 **Triage**: `Fixable with a redesign`

@@ -29,6 +29,12 @@
 -- article never makes its older body beat a newer one from another device. updated_at stays the
 -- row's generic stamp and is no merge group's key. Nullable only because migration 2 -> 3 adds it
 -- (initialized to updated_at there); every write here sets it.
+--
+-- body_kind / body_hash name the article's body without its text (core/ArticleBody.kt): 0 none, 1 the summary, 2 the
+-- content, and the hash of that kind and text (NULL for none). They are what a merge compares, and can name a body
+-- another device has whose text has not arrived yet. held_body_hash is the hash of the text actually stored here (NULL for
+-- none): while it differs from body_hash, content / summary are an older body, still shown but never sent. A row with a
+-- text and no held_body_hash was stored before version 4; ArticleBodyHashes fills it in before the next sync.
 
 CREATE TABLE articles (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -52,6 +58,9 @@ CREATE TABLE articles (
     deleted_at         INTEGER,
     deleted_updated_at INTEGER,
     body_updated_at    INTEGER,
+    body_kind          INTEGER NOT NULL DEFAULT 0,
+    body_hash          TEXT,
+    held_body_hash     TEXT,
     FOREIGN KEY (feed_id) REFERENCES feeds(id),
     UNIQUE (feed_id, guid)
 );
@@ -60,6 +69,9 @@ CREATE INDEX idx_articles_feed_id    ON articles(feed_id);
 CREATE INDEX idx_articles_is_read    ON articles(is_read);
 CREATE INDEX idx_articles_is_starred ON articles(is_starred);
 CREATE INDEX idx_articles_published  ON articles(published_at DESC, created_at DESC, id DESC);
+-- The rows whose text has no hash yet, in rowid order (every key is NULL): normally none.
+CREATE INDEX idx_articles_body_unhashed ON articles(held_body_hash)
+    WHERE held_body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL);
 
 -- The five list queries below deliberately project only the eight columns the article list renders
 -- (plus created_at, the sort tie-break) instead of `*`. `content` / `summary` / `search_text` hold
@@ -225,12 +237,14 @@ GROUP BY f.folder_id;
 -- (MAX(now, previous + 1), like the other stamps) only when a body column actually changes, so a
 -- refresh that rewrites an unchanged article leaves it where it was. Every SET expression is
 -- evaluated against the row as it was, so the comparison sees the old body.
--- content / summary: a stored content is kept when the fetched one is NULL (a feed that went from full
--- text to excerpts), and a stored summary when the fetch has no body at all; summary is NULL once there
--- is content. This is the merge's own precedence (SyncLww.ARTICLE_BODY ranks content, then any body,
--- before the stamp): replacing content here would leave this device with a body every other device's
--- merge refuses, for good. search_text stays with the body that is kept; the comparison is against the
--- values actually stored, so a fetch that changes nothing does not move the stamp.
+-- The body is replaced only by one of the same kind or a higher one: a stored content is kept when the fetched one is
+-- NULL (a feed that went from full text to excerpts), and a stored summary when the fetch has no body at all. This is the
+-- merge's own precedence (SyncLww.ARTICLE_BODY ranks body_kind before the stamp): replacing content here would leave this
+-- device with a body every other device's merge refuses, for good. A body named here whose text has not arrived
+-- (held_body_hash) is stored when it is the one fetched, without moving the stamp, and otherwise ranked by its name alike.
+-- search_text stays with the text that is kept. :body_hash must be the hash of the body given. A stored text
+-- that has no hash yet and is the one fetched is left without: naming it is ArticleBodyHashes' work, which records
+-- nothing in the outbox, while here it would send every article again after the update to version 4.
 -- :feed_id is resolved through ks_id_remap like every feed id a write takes (see feeds.sq): a refresh
 -- holds the feed id across its network I/O, so a re-key that lands meanwhile must not make its
 -- articles fail the FOREIGN KEY or form a second (feed_id, guid) key beside the row the re-key
@@ -241,32 +255,64 @@ insert:
 INSERT INTO articles (
     id, feed_id, guid, url, title, summary, content, author, published_at,
     thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at,
-    search_text, updated_at, created_at, body_updated_at
-) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at)
+    search_text, updated_at, created_at, body_updated_at, body_kind, body_hash, held_body_hash
+) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, CASE WHEN :summary IS NOT NULL AND :content IS NULL THEN :summary END, :content, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at,
+    CASE WHEN :content IS NOT NULL THEN 2 WHEN :summary IS NOT NULL THEN 1 ELSE 0 END, :body_hash, :body_hash)
 ON CONFLICT(feed_id, guid) DO UPDATE SET
     url = excluded.url,
     title = excluded.title,
-    summary = CASE WHEN COALESCE(excluded.content, content) IS NULL THEN COALESCE(excluded.summary, summary) END,
-    content = COALESCE(excluded.content, content),
+    summary = CASE
+        WHEN excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.summary
+        ELSE summary
+    END,
+    content = CASE
+        WHEN excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.content
+        ELSE content
+    END,
     author = excluded.author,
     published_at = excluded.published_at,
     thumbnail_url = excluded.thumbnail_url,
     cached_at = excluded.cached_at,
     search_text = CASE
-        WHEN excluded.content IS NOT NULL OR (content IS NULL AND excluded.summary IS NOT NULL) THEN excluded.search_text
+        WHEN excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.search_text
         ELSE search_text
     END,
     updated_at = excluded.updated_at,
     body_updated_at = CASE
         WHEN url IS NOT excluded.url
             OR title IS NOT excluded.title
-            OR summary IS NOT (CASE WHEN COALESCE(excluded.content, content) IS NULL THEN COALESCE(excluded.summary, summary) END)
-            OR content IS NOT COALESCE(excluded.content, content)
+            OR (body_hash IS NOT excluded.body_hash AND excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary))
             OR author IS NOT excluded.author
             OR published_at IS NOT excluded.published_at
             OR thumbnail_url IS NOT excluded.thumbnail_url
         THEN MAX(excluded.body_updated_at, COALESCE(body_updated_at, 0) + 1)
         ELSE body_updated_at
+    END,
+    body_kind = CASE
+        WHEN excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.body_kind
+        ELSE body_kind
+    END,
+    body_hash = CASE
+        WHEN excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.body_hash
+        ELSE body_hash
+    END,
+    held_body_hash = CASE
+        WHEN excluded.body_kind > 0
+            AND excluded.body_kind >= MAX(body_kind, CASE WHEN held_body_hash IS NOT NULL THEN 0 WHEN content IS NOT NULL THEN 2 WHEN summary IS NOT NULL THEN 1 ELSE 0 END)
+            AND (held_body_hash IS NOT NULL OR body_hash IS NOT NULL OR content IS NOT excluded.content OR summary IS NOT excluded.summary) THEN excluded.held_body_hash
+        ELSE held_body_hash
     END;
 
 -- As insert, but leaves an article already stored for the feed (tombstoned or not) exactly as it
@@ -277,8 +323,9 @@ insertIfAbsent:
 INSERT INTO articles (
     id, feed_id, guid, url, title, summary, content, author, published_at,
     thumbnail_url, is_read, read_at, is_starred, starred_at, cached_at,
-    search_text, updated_at, created_at, body_updated_at
-) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at)
+    search_text, updated_at, created_at, body_updated_at, body_kind, body_hash, held_body_hash
+) VALUES (?, COALESCE((SELECT id FROM feeds WHERE id = :feed_id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :feed_id), :feed_id), ?, ?, ?, CASE WHEN :summary IS NOT NULL AND :content IS NULL THEN :summary END, :content, ?, ?, ?, ?, ?, ?, ?, ?, ?, :updated_at, ?, :updated_at,
+    CASE WHEN :content IS NOT NULL THEN 2 WHEN :summary IS NOT NULL THEN 1 ELSE 0 END, :body_hash, :body_hash)
 ON CONFLICT(feed_id, guid) DO NOTHING;
 
 -- Only writes when the state actually changes, so re-opening an already-read article neither
