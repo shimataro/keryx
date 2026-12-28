@@ -658,13 +658,15 @@ class SyncRepository(
      * sync always gets a real attempt.
      * @param hiddenBodiesToo Fetches the texts of deleted articles as well, which otherwise stay in the cloud until the
      * article is visible again: for a user about to leave this cloud storage ([countMissingTexts]).
+     * @param onlyOver The connection ([CompletedReceives.connection]) this sync was asked for, when it is meant for no other:
+     * the sync may have to wait, and another account may be connected once it can run. Then it does nothing, returning [Result.Ok].
      * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
      * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
      * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
      * name, or its lookup fails — until it is merged or gone, or the app is updated; also while this device is back in that
      * generation (the pointer naming it again), and the self-repair of a retired generation whose sync replaced it.
      */
-    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL, hiddenBodiesToo: Boolean = false): Result<Unit> {
+    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL, hiddenBodiesToo: Boolean = false, onlyOver: Int? = null): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
         val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
@@ -697,6 +699,11 @@ class SyncRepository(
         // after a later sync (a manual one, say) had already settled everything this one left.
         return activityCenter.trackSync {
             mutex.withLock {
+                // Under the lock a change of the connection takes too, so it cannot change after this.
+                if (onlyOver != null && completedReceives.value.connection != onlyOver) {
+                    Log.info(TAG, "Sync skipped: the connection it was asked for is no longer the current one")
+                    return@withLock Result.Ok(Unit)
+                }
                 // Read inside the lock: a deferral recorded by the sync ahead of this one belongs to
                 // what this sync is about to do, so it clears it; one raised while this runs does not.
                 val deferralAtStart = deferralMutex.withLock { deferralGeneration }

@@ -1693,7 +1693,7 @@ again" in [known-issues.md](known-issues.md).
   does not hold is not carried over: rows naming it go to a new storage without it, and their articles get it only by connecting again to one that
   has it, or once a device that holds it syncs with the new one. That can be a storage connected before the old one, so the number says only that the bodies are not on this device. So the question whether to leave (`CloudSyncController.askToLeave`) tells how many
   articles that concerns and offers to download the bodies first ("Bodies"). It is about one connection: it goes away when another is made, to the same provider
-  too, and agreeing to it never leaves a later one (`LeaveConfirmation.connection`), which may be another account's. As a
+  too, and agreeing to it never leaves a later one (`LeaveConfirmation.connection`), which may be another account's; nor does "Download first" fetch from a later one, even when it changes while the download waits to start (`sync(onlyOver = …)`). As a
   safeguard, `completeConnect` tears down another provider still selected then before it saves the new credentials. A
   teardown tries to delete the stored credentials and to revoke the grant, both best-effort: a store or file that
   cannot be written can keep the credentials, and the grant can stay active at the provider (when the credentials

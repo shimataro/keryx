@@ -141,9 +141,9 @@ private class GatedCloudStorage(
  * one inline. Holding the body of `withContext(dispatcher)` keeps a sync from reaching
  * [works.merc.keryx.app.domain.ActivityCenter.trackSync], so the controller's `idle` stays true.
  */
-private class HoldingDispatcher : CoroutineDispatcher() {
+private class HoldingDispatcher(holding: Boolean = true) : CoroutineDispatcher() {
     private val held = ArrayDeque<Runnable>()
-    private var released = false
+    private var released = !holding
 
     override fun dispatch(context: CoroutineContext, block: Runnable) {
         synchronized(this) {
@@ -154,6 +154,9 @@ private class HoldingDispatcher : CoroutineDispatcher() {
         }
         block.run()
     }
+
+    /** Holds every block dispatched from now on. */
+    fun hold() = synchronized(this) { released = false }
 
     fun release() {
         val pending = synchronized(this) {
@@ -1141,7 +1144,7 @@ class CloudSyncControllerTest {
         controller.askToLeave()
         val asked = checkNotNull(controller.leaveConfirmation.value)
         assertEquals(false to MissingTextsAdvice.NOT_NOW, asked.canDownload to asked.advice)
-        controller.downloadMissingTexts()
+        controller.downloadMissingTexts(asked)
         assertEquals(asked, controller.leaveConfirmation.value, "still open")
 
         driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
@@ -1200,7 +1203,7 @@ class CloudSyncControllerTest {
         val controller = connectedController(syncCloudProvider = { asked++; null })
         insertAwaiting("a")
         controller.askToLeave()
-        controller.downloadMissingTexts()
+        controller.downloadMissingTexts(checkNotNull(controller.leaveConfirmation.value))
         testScheduler.advanceUntilIdle()
         assertTrue(asked > 0, "a sync ran")
         assertNull(controller.leaveConfirmation.value)
@@ -1212,29 +1215,59 @@ class CloudSyncControllerTest {
 
         driver.execute(null, "UPDATE articles SET held_body_hash = body_hash", 0)
         controller.askToLeave()
-        controller.downloadMissingTexts()
+        controller.downloadMissingTexts(checkNotNull(controller.leaveConfirmation.value))
         testScheduler.advanceUntilIdle()
         insertAwaiting("b")
         controller.askToLeave()
         assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice, "the last download got them all")
     }
 
-    /** The user leaves while the download's outcome is still being counted: it says nothing about the next connection. */
+    /**
+     * The connection is replaced while the download waits to start: it was asked for that account's storage, so it takes
+     * nothing from the next one's, and says nothing about it either.
+     */
     @Test
-    fun aDownloadThatEndsAfterItsConnectionTellsNothingAboutTheNextOne() = runTest {
-        val dispatcher = HoldingDispatcher()
-        val controller = connectedController(dispatcher = dispatcher)
+    fun aDownloadStillWaitingWhenItsConnectionChangesDoesNotRunOverTheNextOne() = runTest {
+        var asked = 0
+        val dispatcher = HoldingDispatcher(holding = false)
+        val controller = connectedController(dispatcher = dispatcher, syncCloudProvider = { asked++; null })
+        insertAwaiting("a")
+        controller.askToLeave()
+        val question = checkNotNull(controller.leaveConfirmation.value)
+        asked = 0
+        dispatcher.hold()
         try {
-            insertAwaiting("a")
-            controller.downloadMissingTexts()
+            controller.downloadMissingTexts(question)
             // The connection is replaced by code that does not wait for the held dispatcher.
             createdSyncRepository.clearSyncFailureState()
         } finally {
             dispatcher.release()
         }
         testScheduler.advanceUntilIdle()
+        assertEquals(0, asked, "no sync ran")
+        assertTrue(controller.canSyncNow.value, "the next one can start")
         controller.askToLeave()
         assertEquals(MissingTextsAdvice.DOWNLOAD_FIRST, controller.leaveConfirmation.value?.advice)
+    }
+
+    /** Pressed in the dialog still on screen, over a connection that has since been replaced: nothing is fetched from that one. */
+    @Test
+    fun aDownloadAskedForOverAConnectionThatChangedAsksAgain() = runTest {
+        var asked = 0
+        val controller = connectedController(syncCloudProvider = { asked++; null })
+        insertAwaiting("a")
+        controller.askToLeave(CloudStorageType.ONEDRIVE)
+        val question = checkNotNull(controller.leaveConfirmation.value)
+        createdSyncRepository.clearSyncFailureState()
+        testScheduler.advanceUntilIdle()
+        asked = 0
+
+        controller.downloadMissingTexts(question)
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, asked, "no sync ran")
+        val again = checkNotNull(controller.leaveConfirmation.value) { "asked again" }
+        assertEquals(CloudStorageType.DROPBOX to CloudStorageType.ONEDRIVE, again.from to again.to)
+        assertTrue(again.connection != question.connection, "about the connection there is now")
     }
 
     /** The user was asked about one connection, perhaps of another account: the question does not outlive it. */

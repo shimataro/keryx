@@ -191,6 +191,28 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals("hidden", d.content("hidden"))
     }
 
+    /** The user asked for the texts of the account connected then; what they chose must not reach the next one's. */
+    @Test
+    fun aSyncForAllTextsOfOneConnectionDoesNothingOverTheNext() = runTest {
+        val cloud = newCloud()
+        val hidden = storedBody("hidden")
+        val file = cloud.plantBodies(1, hidden to null)
+        cloud.base(article("hidden", "fx", namesContent = "hidden", deletedAt = 9, deletedUpdatedAt = 9), placeRow(hidden, file))
+        val c = plainDevice("c", cloud)
+        c.syncOk()
+        val before = c.repo.completedReceives.value.connection
+        c.repo.clearSyncFailureState()
+        c.syncOk()
+
+        val received = c.repo.completedReceives.value
+        assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true, onlyOver = before))
+        assertEquals(1L, c.repo.countMissingTexts())
+        assertEquals(received, c.repo.completedReceives.value, "no sync ran")
+
+        assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true, onlyOver = received.connection))
+        assertEquals("hidden", c.content("hidden"))
+    }
+
     /** Replacing the generation the pointer names ends an ordinary sync, before it fetches any text. */
     @Test
     fun aSyncForAllTextsFetchesThemThoughItReplacesTheGenerationFirst() = runTest {

@@ -91,7 +91,7 @@ class SettingsViewModel(
     fun confirmLeaving(leaving: LeaveConfirmation): Boolean = cloudSyncController.confirmLeaving(leaving)
     fun switchAsAgreed(to: CloudStorageType, request: CloudConnectRequest) = cloudSyncController.switchAsAgreed(to, request)
     fun closeLeaveConfirmation() = cloudSyncController.closeLeaveConfirmation()
-    fun downloadMissingTexts() = cloudSyncController.downloadMissingTexts()
+    fun downloadMissingTexts(leaving: LeaveConfirmation) = cloudSyncController.downloadMissingTexts(leaving)
     fun reconnect(request: CloudConnectRequest = CloudConnectRequest.NONE) = cloudSyncController.reconnect(request)
     suspend fun reconnectServerUrl(): String? = cloudSyncController.reconnectServerUrl()
     fun resetCloudData() = cloudSyncController.resetCloudData()

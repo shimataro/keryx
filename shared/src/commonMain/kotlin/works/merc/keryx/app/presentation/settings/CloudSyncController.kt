@@ -346,14 +346,17 @@ class CloudSyncController(
         runManualSync()
     }
 
-    /** [syncNow]'s work, followed by [then] while no other manual sync can start; false when a sync cannot be started now. */
-    private fun runManualSync(hiddenBodiesToo: Boolean = false, then: suspend () -> Unit = {}): Boolean {
+    /**
+     * [syncNow]'s work, followed by [then] while no other manual sync can start; false when a sync cannot be started now.
+     * [allTextsOver] is [syncLoggingFailure]'s.
+     */
+    private fun runManualSync(allTextsOver: Int? = null, then: suspend () -> Unit = {}): Boolean {
         if (!canSyncNowNow()) return false
         _manualSyncInFlight.value = true
         viewModelScope.launch {
             try {
                 _runs.tryEmit(ManualSyncEdge.Started)
-                syncLoggingFailure("Manual sync", hiddenBodiesToo)
+                syncLoggingFailure("Manual sync", allTextsOver)
                 then()
             } finally {
                 _manualSyncInFlight.value = false
@@ -365,10 +368,13 @@ class CloudSyncController(
 
     /**
      * Runs one sync on [dispatcher], logging (rather than propagating) any failure other than
-     * cancellation as "[what] failed".
+     * cancellation as "[what] failed". With [allTextsOver], it fetches the texts of deleted articles too, and runs over that
+     * connection only ([connectionNumber]).
      */
-    private suspend fun syncLoggingFailure(what: String, hiddenBodiesToo: Boolean = false) {
-        runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.sync(hiddenBodiesToo = hiddenBodiesToo) } }
+    private suspend fun syncLoggingFailure(what: String, allTextsOver: Int? = null) {
+        runCatchingUnlessCancelled {
+            withContext(dispatcher) { syncRepository.sync(hiddenBodiesToo = allTextsOver != null, onlyOver = allTextsOver) }
+        }
             .onFailure { e -> Log.error(TAG, "$what failed", e) }
     }
 
@@ -632,11 +638,17 @@ class CloudSyncController(
     /**
      * "Download first" in [leaveConfirmation]: closes it and runs a manual sync that also fetches the texts of deleted
      * articles. It never leaves the provider by itself: the user asks again when it is done. Does nothing, and leaves the
-     * question open, while a sync cannot be started ([LeaveConfirmation.canDownload]).
+     * question open, while a sync cannot be started ([LeaveConfirmation.canDownload]). Like [confirmLeaving], it holds only for
+     * the connection [leaving] asks about: the user is asked again when that has changed, and a download still waiting to start
+     * then does nothing.
      */
-    fun downloadMissingTexts() {
-        val connection = connectionNumber()
-        val started = runManualSync(hiddenBodiesToo = true) {
+    fun downloadMissingTexts(leaving: LeaveConfirmation) {
+        if (!isAboutCurrentConnection(leaving)) {
+            askToLeave(leaving.to)
+            return
+        }
+        val connection = leaving.connection
+        val started = runManualSync(allTextsOver = connection) {
             downloadLeftSomeOver.value = connection.takeIf { countMissingTexts() > 0 }
         }
         if (started) closeLeaveConfirmation()

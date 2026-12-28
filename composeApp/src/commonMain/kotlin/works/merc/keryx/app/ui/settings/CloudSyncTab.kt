@@ -335,7 +335,7 @@ private fun CloudSyncDialogs(
             } else {
                 stringResource(Res.string.settings_cloud_switch_confirm_title, to.brandLabel())
             },
-            text = { LeaveConfirmationText(leaving, onDownload = vm::downloadMissingTexts) },
+            text = { LeaveConfirmationText(leaving, onDownload = { vm.downloadMissingTexts(leaving) }) },
             confirmText = stringResource(
                 if (to == null) leaving.from.disconnectLabel() else Res.string.settings_cloud_switch_confirm_action,
             ),

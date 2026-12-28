@@ -96,7 +96,7 @@ struct CloudSyncSettingsTab: View {
         ) {
             if let leaving = cloudSync.leaveConfirmation {
                 if leaving.advice != nil {
-                    Button(L("settings_cloud_missing_texts_download")) { cloudSync.controller.downloadMissingTexts() }
+                    Button(L("settings_cloud_missing_texts_download")) { cloudSync.controller.downloadMissingTexts(leaving: leaving) }
                         .disabled(!leaving.canDownload)
                 }
                 if leaving.to != nil {
