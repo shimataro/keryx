@@ -58,3 +58,10 @@ CREATE TABLE ks_body_location (
     pack  TEXT    NOT NULL,
     PRIMARY KEY (hash, seq, count, pack)
 ) WITHOUT ROWID;
+
+-- Articles the search index holds with the given title and no text, since their body was not here yet when it was built
+-- (data/local/FtsManager): what taking them out again, once the body is here, has to name.
+CREATE TABLE ks_search_title_only (
+    rowid INTEGER NOT NULL PRIMARY KEY,
+    title TEXT    NOT NULL
+);

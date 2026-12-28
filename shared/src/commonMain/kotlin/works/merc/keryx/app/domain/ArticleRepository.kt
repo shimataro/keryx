@@ -3,10 +3,12 @@ package works.merc.keryx.app.domain
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOne
+import app.cash.sqldelight.coroutines.mapToOneOrNull
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlin.coroutines.CoroutineContext
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
@@ -197,6 +199,10 @@ class ArticleRepository(
      * from [id]. For an id held from before such a merge (`articles.getByIdResolved`).
      */
     fun getArticleByIdResolved(id: String): Articles? = articles.getByIdResolved(id).executeAsOneOrNull()
+
+    /** [getArticleByIdResolved], again after every write to an article; `null` while there is no such article. */
+    fun watchArticleByIdResolved(id: String, context: CoroutineContext): Flow<Articles?> =
+        articles.getByIdResolved(id).asFlow().mapToOneOrNull(context)
 
     /** The id the article [id] has now: [id] itself unless a feed merge moved it (`articles.resolveId`). */
     fun resolveArticleId(id: String): String = articles.resolveId(id).executeAsOne()

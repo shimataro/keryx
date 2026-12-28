@@ -71,6 +71,52 @@ class ArticleContentCacheTest {
         assertTrue(cache.rows.value.isEmpty())
     }
 
+    /** Nothing is held of an article whose text is not on this device, until it has been fetched. */
+    @Test
+    fun anArticleWithoutItsTextIsHeldOnceTheTextArrives() = runTest(UnconfinedTestDispatcher()) {
+        val missing = articleRow("a1", "").copy(content = null, body_hash = "h")
+        val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { missing })
+        cache.request("a1")
+        assertTrue(cache.rows.value.isEmpty())
+        assertEquals(setOf("a1"), cache.unavailable.value)
+
+        cache.arrived(articleRow("a1", "text"))
+        cache.arrived(articleRow("a2", "nobody asked for it"))
+
+        assertEquals("text", cache.rows.value.getValue("a1").content)
+        assertEquals(setOf("a1"), cache.rows.value.keys)
+        assertTrue(cache.unavailable.value.isEmpty())
+    }
+
+    /** A copy held from before the article got its text gives way to it. */
+    @Test
+    fun anArrivingTextReplacesAHeldCopyWithoutIt() = runTest(UnconfinedTestDispatcher()) {
+        val cache = cacheReturning(articleRow("a1", "").copy(content = null))
+        cache.request("a1")
+        assertEquals(null, cache.rows.value.getValue("a1").content)
+
+        cache.arrived(articleRow("a1", "text"))
+
+        assertEquals("text", cache.rows.value.getValue("a1").content)
+    }
+
+    /** A lookup may have read the row before its text arrived: whatever it ends with, the text stays, and nothing waits for it. */
+    @Test
+    fun aLookupEndingAfterTheTextArrivedChangesNothing() = runTest(UnconfinedTestDispatcher()) {
+        val textless = articleRow("a1", "").copy(content = null)
+        for (read in listOf(textless, textless.copy(body_hash = "h"), null)) {
+            val pending = CompletableDeferred<Articles?>()
+            val cache = ArticleContentCache(scope = this, dispatcher = UnconfinedTestDispatcher(), load = { pending.await() })
+            cache.request("a1")
+            cache.arrived(articleRow("a1", "text"))
+            pending.complete(read)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals("text", cache.rows.value.getValue("a1").content)
+            assertTrue(cache.unavailable.value.isEmpty())
+        }
+    }
+
     @Test
     fun aRequestAfterClearIsNotBlockedByTheDisownedLookupItReplaced() = runTest(UnconfinedTestDispatcher()) {
         val firstLoad = CompletableDeferred<Articles?>()

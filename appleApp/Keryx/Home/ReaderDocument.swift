@@ -31,8 +31,9 @@ struct ReaderDocumentInputs: Sendable {
         /// No article selected.
         case placeholder
         /// An article whose body is still loading: its header alone, over an empty body. `bodyPending` is
-        /// whether that body is still on its way (`ReaderContent.Header.bodyPending`).
-        case header(Header, bodyPending: Bool)
+        /// whether that body is still on its way (`ReaderContent.Header.bodyPending`); `problemMessage`
+        /// says why it cannot be shown, if so, and is shown in its place.
+        case header(Header, bodyPending: Bool, problemMessage: String?)
         /// An article; `build` renders `noContentMessage` in place of the body when the feed
         /// supplied neither `content` nor `summary` (or only whitespace — whose links still count,
         /// as they always have).
@@ -59,6 +60,8 @@ struct ReaderDocumentKey: Hashable {
     /// Whether the header's body is still on its way: `article` is the header's row instance, which
     /// stays the same when only this changes (its lookup failed, or it is chosen again).
     let bodyPending: Bool
+    /// Why the header's text could not be fetched; `article` stays the same when this changes, too.
+    let problem: BodyProblem?
 }
 
 /// A reader document ready to load.
@@ -76,6 +79,8 @@ struct ReaderDocument: Sendable {
     /// indicator stays up after it has parsed (`ReaderLoadingIndicator`, `:shared`). False for every
     /// other document.
     var bodyPending = false
+    /// Whether this says why the article's text could not be fetched.
+    var showsProblem = false
 
     /// Held only until the first build lands (a few milliseconds after the reader appears);
     /// `ArticleWebView` loads nothing for it.
@@ -104,10 +109,23 @@ struct ReaderDocument: Sendable {
                 metaIconUrl: header.metaIconUrl
             )
         }
+        func notice(_ header: ReaderDocumentInputs.Header, message: String) -> String {
+            ArticleWebViewHtmlKt.articleNoContentHtml(
+                theme: theme,
+                title: header.title,
+                meta: header.meta,
+                message: message,
+                titleUrl: header.url,
+                titleTooltip: header.openInBrowserTooltip,
+                metaIconUrl: header.metaIconUrl
+            )
+        }
         switch inputs.content {
         case .placeholder:
             return ReaderDocument(html: ArticleWebViewHtmlKt.articlePlaceholderHtml(theme: theme, message: ""))
-        case let .header(header, bodyPending):
+        case let .header(header, _, problemMessage?):
+            return ReaderDocument(html: notice(header, message: problemMessage), articleId: header.articleId, showsProblem: true)
+        case let .header(header, bodyPending, nil):
             return ReaderDocument(html: wrap(header, body: ""), articleId: header.articleId, bodyPending: bodyPending)
         case let .article(header, row, noContentMessage):
             let body = row.readerBody()
@@ -118,15 +136,7 @@ struct ReaderDocument: Sendable {
                     headerHtml: wrap(header, body: "")
                 )
             }
-            return ReaderDocument(html: ArticleWebViewHtmlKt.articleNoContentHtml(
-                theme: theme,
-                title: header.title,
-                meta: header.meta,
-                message: noContentMessage,
-                titleUrl: header.url,
-                titleTooltip: header.openInBrowserTooltip,
-                metaIconUrl: header.metaIconUrl
-            ), articleId: header.articleId)
+            return ReaderDocument(html: notice(header, message: noContentMessage), articleId: header.articleId)
         }
     }
 }

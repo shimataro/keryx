@@ -1460,26 +1460,6 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * A file awaiting an update keeps the cache cleanup from running, which a device with too much to send needs: it is
-     * asked to update first, whether or not it had to leave its generation in the same sync.
-     */
-    @Test
-    fun aFileAwaitingAnUpdateIsReportedBeforeTooMuchToSend() = runTest {
-        for (pointerGone in listOf(false, true)) {
-            val cloud = FakeCloudStorage()
-            val (a, _, _) = leftGenerationWithANewerFile(cloud)
-            a.db.insertFeed("faNew", now = 5)
-            if (pointerGone) cloud.files.remove(pointerName)
-            a.repo.maxSendBytes = 1
-            val receives = a.repo.completedReceives.value.count
-            now += 60_000
-            a.syncAsksForUpdate("pointer gone: $pointerGone")
-            assertEquals(ErrorKind.SCHEMA_VERSION, a.repo.lastSyncError.value)
-            assertEquals(receives, a.repo.completedReceives.value.count)
-        }
-    }
-
-    /**
      * A file of the rejoined g1 the record held as a known copy — never met as a newer transport schema — comes back as a
      * known copy, and the self-repair's sync completes without asking for an update.
      */

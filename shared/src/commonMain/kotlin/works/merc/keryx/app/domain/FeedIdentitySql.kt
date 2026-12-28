@@ -450,6 +450,8 @@ internal object FeedIdentitySql {
         """.trimIndent().takeIf { cloud },
         "DELETE FROM main.ks_search_pending WHERE rowid IN (SELECT a.rowid FROM $ARTICLE_SURVIVOR sv " +
             "JOIN main.articles a ON a.id = sv.id WHERE sv.id <> sv.survivor_id)",
+        "DELETE FROM main.ks_search_title_only WHERE rowid IN (SELECT a.rowid FROM $ARTICLE_SURVIVOR sv " +
+            "JOIN main.articles a ON a.id = sv.id WHERE sv.id <> sv.survivor_id)",
         "DELETE FROM main.articles WHERE id IN (SELECT id FROM $ARTICLE_SURVIVOR WHERE id <> survivor_id)",
         "INSERT OR IGNORE INTO main.ks_search_pending (rowid) SELECT a.rowid FROM $ARTICLE_MAIN_FOLD f " +
             "JOIN main.articles a ON a.id = f.id WHERE f.content IS NOT a.content OR f.summary IS NOT a.summary",

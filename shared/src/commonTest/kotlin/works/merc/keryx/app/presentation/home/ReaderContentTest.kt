@@ -2,6 +2,7 @@ package works.merc.keryx.app.presentation.home
 
 import works.merc.keryx.app.data.local.db.Articles
 import works.merc.keryx.app.domain.ArticleListRow
+import works.merc.keryx.app.domain.BodyProblem
 import works.merc.keryx.app.domain.toListRow
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -50,6 +51,38 @@ class ReaderContentTest {
     fun theReaderShowsTheHeaderOnceAskedForAndTheBodyIsStillMissing() {
         val pending = row("a2")
         assertEquals(ReaderContent.Header(pending), resolveReaderContent("a2", article("a1"), pending, headerId = "a2"))
+    }
+
+    /** Loaded, but its text is not on this device: the header stands in while it is fetched, and says why it could not be. */
+    @Test
+    fun anArticleWhoseTextIsNotHereShowsItsHeaderAndWhyItCouldNotBeFetched() {
+        val missing = article("a2").copy(content = null, body_kind = 2L, body_hash = "h")
+        assertEquals(ReaderContent.Header(missing.toListRow()), resolveReaderContent("a2", missing, null, headerId = null))
+        assertEquals(
+            ReaderContent.Header(missing.toListRow(), bodyPending = false, problem = BodyProblem.UNREACHABLE),
+            resolveReaderContent("a2", missing, null, headerId = null, bodyProblem = "a2" to BodyProblem.UNREACHABLE),
+        )
+        assertEquals(
+            ReaderContent.Header(missing.toListRow()),
+            resolveReaderContent("a2", missing, null, headerId = null, bodyProblem = "a1" to BodyProblem.UNREACHABLE),
+            "another article's problem",
+        )
+    }
+
+    /** An article whose feed gave no text, and one holding an earlier text than it names, are shown as they are. */
+    @Test
+    fun onlyATextThatIsNotHereAtAllIsMissing() {
+        for (shown in listOf(article("a1").copy(content = null), article("a1").copy(body_hash = "new", held_body_hash = "old"))) {
+            assertEquals(ReaderContent.Full(shown), resolveReaderContent("a1", shown, null, headerId = null))
+        }
+    }
+
+    @Test
+    fun thePagersPageShowsOnlyItsOwnArticlesProblem() {
+        val content = ReaderContent.Header(row("a1"), bodyPending = false, problem = BodyProblem.NOT_FOUND)
+        assertEquals(BodyProblem.NOT_FOUND, readerPageProblem("a1", content))
+        assertNull(readerPageProblem("a2", content))
+        assertNull(readerPageProblem("a1", ReaderContent.Full(article("a1"))))
     }
 
     @Test

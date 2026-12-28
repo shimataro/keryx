@@ -156,6 +156,11 @@
     <string name="article_unstar">Unstar</string>
     <string name="article_loading">Loading article</string>
     <string name="article_no_content">No content</string>
+    <!-- Shown in the reader in place of the text of an article whose text is only in the cloud storage and could not be fetched. -->
+    <string name="article_body_not_connected">This article\'s text is not on this device. Connect your cloud storage in Settings ▸ Cloud Sync to get it, or open the article in the browser.</string>
+    <string name="article_body_sign_in_needed">Couldn\'t get this article\'s text because the sign-in to your cloud storage has expired. Reconnect in Settings ▸ Cloud Sync, then choose the article again.</string>
+    <string name="article_body_unreachable">Couldn\'t get this article\'s text because your cloud storage did not respond. Check your internet connection, then choose the article again.</string>
+    <string name="article_body_not_found">This article\'s text was not found in your cloud storage. Run "Sync Now" and it appears here if another device still has it, or open the article in the browser.</string>
     <string name="article_no_title">Untitled</string>
     <!-- Article states announced by screen readers on an article-list row. -->
     <string name="article_state_unread">Unread</string>
@@ -262,6 +267,7 @@
     <string name="settings_cloud_phase_checking">Checking the cloud…</string>
     <string name="settings_cloud_phase_downloading">Downloading…</string>
     <string name="settings_cloud_phase_merging">Merging data…</string>
+    <string name="settings_cloud_phase_fetching_bodies">Downloading article text…</string>
     <string name="settings_cloud_phase_indexing">Updating the search index…</string>
     <string name="settings_cloud_phase_preparing">Preparing the upload…</string>
     <string name="settings_cloud_phase_uploading">Uploading…</string>
@@ -421,8 +427,7 @@
     <string name="error_feed_parse">Couldn’t parse the feed format</string>
     <string name="error_cloud_auth">Cloud storage authentication failed</string>
     <string name="error_cloud_storage">Sync failed. Please try again later</string>
-    <string name="error_cloud_storage_full">Your cloud storage is full. Free up space there, then sync again</string>
-    <string name="error_cloud_data_too_large">There are too many articles to sync. Shorten “Article cache retention” in Settings ▸ Data and unstar articles you no longer need, then restart the app (on a phone or tablet, on Wi-Fi). If you see this again, shorten it further or unstar more</string>
+    <string name="error_cloud_storage_full">Your cloud storage is full. Free up space there, then sync again. If you can make room for another copy of the sync data, “Reset sync data” also removes what is no longer needed, after about 30 days</string>
     <string name="error_sync_conflict">Couldn’t resolve a sync conflict</string>
     <string name="error_schema_version">The cloud sync data is an unsupported version. Update the app, or delete the cloud sync data.</string>
     <string name="error_cloud_data_incompatible">The cloud sync data is corrupted or in an unsupported format. Automatic sync is suspended until you reset it. Reset the sync data to rebuild it (the original data will be kept as a backup for about 30 days).</string>

@@ -46,6 +46,16 @@ private func localWriteFailedMessage(_ kind: LocalWriteFailureKind) -> String {
     }
 }
 
+/// What the reader says in place of an article's text it could not fetch: why, and what to do.
+func bodyProblemMessage(_ problem: BodyProblem) -> String {
+    switch problem {
+    case .notConnected: return L("article_body_not_connected")
+    case .signInNeeded: return L("article_body_sign_in_needed")
+    case .unreachable: return L("article_body_unreachable")
+    case .notFound: return L("article_body_not_found")
+    }
+}
+
 /// Localizes an `ErrorKind` — shared between the notification center and the Cloud Sync settings
 /// tab (`CloudSyncSettingsTab`'s own `lastSyncError` display), so the mapping lives once here.
 func errorKindMessage(_ kind: ErrorKind) -> String {
@@ -59,7 +69,6 @@ func errorKindMessage(_ kind: ErrorKind) -> String {
     case .cloudDataIncompatible: return L("error_cloud_data_incompatible")
     case .cloudStorage: return L("error_cloud_storage")
     case .cloudStorageFull: return L("error_cloud_storage_full")
-    case .cloudDataTooLarge: return L("error_cloud_data_too_large")
     case .syncConflict: return L("error_sync_conflict")
     case .schemaVersion: return L("error_schema_version")
     case .update: return L("error_update")

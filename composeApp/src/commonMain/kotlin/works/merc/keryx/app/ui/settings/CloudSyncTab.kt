@@ -60,6 +60,7 @@ import works.merc.keryx.app.resources.settings_cloud_disconnecting
 import works.merc.keryx.app.resources.settings_cloud_phase_archiving
 import works.merc.keryx.app.resources.settings_cloud_phase_checking
 import works.merc.keryx.app.resources.settings_cloud_phase_downloading
+import works.merc.keryx.app.resources.settings_cloud_phase_fetching_bodies
 import works.merc.keryx.app.resources.settings_cloud_phase_indexing
 import works.merc.keryx.app.resources.settings_cloud_phase_merging
 import works.merc.keryx.app.resources.settings_cloud_phase_preparing
@@ -521,6 +522,7 @@ private fun SyncPhase.statusText(): String = when (this) {
     SyncPhase.CHECKING -> stringResource(Res.string.settings_cloud_phase_checking)
     SyncPhase.DOWNLOADING -> stringResource(Res.string.settings_cloud_phase_downloading)
     SyncPhase.MERGING -> stringResource(Res.string.settings_cloud_phase_merging)
+    SyncPhase.FETCHING_BODIES -> stringResource(Res.string.settings_cloud_phase_fetching_bodies)
     SyncPhase.INDEXING -> stringResource(Res.string.settings_cloud_phase_indexing)
     SyncPhase.PREPARING -> stringResource(Res.string.settings_cloud_phase_preparing)
     SyncPhase.UPLOADING -> stringResource(Res.string.settings_cloud_phase_uploading)

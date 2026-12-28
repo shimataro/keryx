@@ -208,7 +208,7 @@ struct ReaderPageSourceTests {
     func aHeaderIsShownAloneKeyedByItsRow() {
         let row = listRow("a")
 
-        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row, bodyPending: true))
+        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row, bodyPending: true, problem: nil))
 
         #expect(inputs.row == nil)
         #expect(inputs.header === row)
@@ -222,10 +222,18 @@ struct ReaderPageSourceTests {
     func aHeaderWhoseLookupFailedNoLongerWaitsForItsBody() {
         let row = listRow("a")
 
-        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row, bodyPending: false))
+        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: row, bodyPending: false, problem: nil))
 
         #expect(!inputs.bodyPending)
         #expect(inputs.revision == ObjectIdentifier(row))
+    }
+
+    @Test
+    func aHeaderWhoseTextCouldNotBeFetchedSaysWhy() {
+        let inputs = ReaderPageInputs.resolve(ReaderContentHeader(row: listRow("a"), bodyPending: false, problem: .unreachable))
+
+        #expect(inputs.problem == .unreachable)
+        #expect(ReaderPageInputs.none.problem == nil)
     }
 
     @Test

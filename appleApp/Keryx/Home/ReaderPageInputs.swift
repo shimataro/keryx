@@ -10,6 +10,8 @@ struct ReaderPageInputs {
     /// Whether `header`'s body is still on its way (`ReaderContent.Header.bodyPending`): false once its
     /// lookup has failed, so the loading indicator goes.
     var bodyPending = false
+    /// Why `header`'s text could not be fetched (`ReaderContent.Header.problem`), shown in its place.
+    var problem: BodyProblem?
     /// Identifies the instance the content came from, so the document is rebuilt only when a new one
     /// is published (a star or read toggle publishes a new article instance; an unchanged re-read
     /// does not).
@@ -22,7 +24,8 @@ struct ReaderPageInputs {
         case .none: return .none
         case .header(let header):
             return ReaderPageInputs(
-                row: nil, header: header.row, bodyPending: header.bodyPending, revision: ObjectIdentifier(header.row)
+                row: nil, header: header.row, bodyPending: header.bodyPending, problem: header.problem,
+                revision: ObjectIdentifier(header.row)
             )
         case .full(let full): return ReaderPageInputs(row: full.article.toReaderRow(), header: nil, revision: ObjectIdentifier(full.article))
         }

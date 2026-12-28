@@ -607,6 +607,86 @@ class MeteredDeltaSyncTest {
         assertEquals(listOf(second.fileName), retryDownloads.filter(::isBase), "the cached base is not downloaded again")
     }
 
+    // ---- A send of many files, the network turning metered in the middle of it ----
+
+    private val smallFiles = SendLimits(packed = 120_000, unpacked = 300_000, inlineBody = 50_000)
+
+    private fun SyncDevice.library(articles: Int) {
+        db.insertFeed("fl", now = 1)
+        repeat(articles) {
+            val text = Random(it).let { r -> String(CharArray(8_000) { 'a' + r.nextInt(26) }) }
+            driver.execute(null, TransportFixtures.article("a${it + 100}", "fl", content = text), 0)
+        }
+    }
+
+    private fun FakeCloudStorage.bodiesSent() = names().filter { BodyFileName.parse(it) != null }
+        .flatMap { SyncFiles.query(checkNotNull(bytesOf(it)), "SELECT hash, seq FROM bodies") }.map { it.joinToString("|") }
+
+    /** A first base stops before its next file, naming nothing in the pointer, and goes on from the body files it sent. */
+    @Test
+    fun aFirstBaseStopsBetweenItsFilesOnceTheNetworkTurnsMetered() = slowTest {
+        for (stopAfter in listOf(SyncHookPoint.AFTER_BODY_UPLOAD, SyncHookPoint.AFTER_SEGMENT_UPLOAD)) {
+            val cloud = FakeCloudStorage()
+            val net = Net()
+            val a = gated("a-$stopAfter", cloud, net).also { it.sendLimits = smallFiles }
+            a.library(60)
+            var sent = 0
+            a.repo.testHook = { point, _ ->
+                if (point == stopAfter) net.set(METERED)
+                if (point == SyncHookPoint.AFTER_BODY_UPLOAD || point == SyncHookPoint.AFTER_SEGMENT_UPLOAD) sent++
+            }
+
+            val result = a.repo.sync(SyncTrigger.AUTOMATIC)
+            a.repo.testHook = null
+
+            assertIs<Result.Ok<Unit>>(result, "$stopAfter: $result")
+            assertNull(a.repo.lastSyncError.value)
+            assertTrue(a.repo.syncDeferredForNetwork.value)
+            assertEquals(sent, cloud.names().size, "$stopAfter: nothing after the file being sent: ${cloud.names()}")
+            assertNull(cloud.bytesOf(SYNC_POINTER_PATH))
+            assertNull(a.state(SYNC_STATE_LAST_SYNCED_AT))
+
+            goUnmeteredAndLetTheWaiterSync(net)
+
+            assertCompletedByTheWaiter(a)
+            val bodies = cloud.bodiesSent()
+            assertEquals(60, bodies.toSet().size, "$stopAfter")
+            assertEquals(bodies.toSet().size, bodies.size, "$stopAfter: no body is sent twice")
+        }
+    }
+
+    /** What a join queued stops between two deltas; those sent stay sent, and the rest follows. */
+    @Test
+    fun aFullSendStopsBetweenItsDeltasOnceTheNetworkTurnsMetered() = slowTest {
+        val cloud = FakeCloudStorage()
+        val net = Net()
+        writer("w", cloud).syncOk()
+        val a = gated("a", cloud, net).also { it.sendLimits = smallFiles }
+        a.library(60)
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.AFTER_SEND_COMMIT) net.set(METERED) }
+
+        val result = a.repo.sync(SyncTrigger.AUTOMATIC)
+        a.repo.testHook = null
+
+        assertIs<Result.Ok<Unit>>(result, "$result")
+        assertNull(a.repo.lastSyncError.value)
+        assertTrue(a.repo.syncDeferredForNetwork.value)
+        fun deltas() = cloud.names().mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA && it.device == a.deviceId() }
+        assertEquals(1, deltas().size)
+        assertEquals(1L, a.capture().full_pending)
+        val left = a.outbox().size
+        assertTrue(left in 1..60, "$left")
+
+        goUnmeteredAndLetTheWaiterSync(net)
+
+        assertCompletedByTheWaiter(a)
+        assertTrue(deltas().size > 1)
+        assertEquals(0L, a.capture().full_pending)
+        val b = writer("b", cloud)
+        b.syncOk()
+        assertEquals(60, TransportFixtures.rows(b.file, "SELECT id FROM articles WHERE content IS NOT NULL").size)
+    }
+
     /** The files in this device's download cache (`syncCacheDir`'s default, under its temp dir). */
     private fun SyncDevice.cachedNames(): List<String> =
         File(tempDir, SYNC_CACHE_DIR_NAME).list().orEmpty().sorted()

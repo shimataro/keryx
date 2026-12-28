@@ -22,6 +22,10 @@
 --                    another file carries — kept out of the search index until a body arrives, so
 --                    they are never indexed with '' (FtsManager.indexMissing). The daily rebuild
 --                    indexes them anyway and clears the table.
+-- ks_search_title_only
+--                    articles the daily rebuild indexed by their title alone, since the body they name
+--                    was not here yet, with the title indexed: once the body is here they are taken
+--                    out of the index, which takes exactly those values, and indexed anew.
 -- ks_feed_folder_raw per feed, its raw folder assignment — folder_id and folder_updated_at as the
 --                    winning version wrote them, whether or not that folder is alive here. It is the
 --                    source of truth: feeds.folder_id / folder_updated_at are a cache derived from it
@@ -140,6 +144,11 @@ CREATE TABLE ks_search_pending (
 
 CREATE TABLE ks_search_awaiting_body (
     id TEXT NOT NULL PRIMARY KEY
+);
+
+CREATE TABLE ks_search_title_only (
+    rowid INTEGER NOT NULL PRIMARY KEY,
+    title TEXT    NOT NULL
 );
 
 CREATE TABLE ks_feed_folder_raw (

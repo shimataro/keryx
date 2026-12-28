@@ -55,6 +55,7 @@ class ReaderDocumentTest {
         feedName: String? = null,
         feedFaviconUrl: String? = null,
         bodyPending: Boolean = false,
+        problemText: String? = null,
     ) = readerDocument(
         theme = theme,
         row = row,
@@ -65,7 +66,21 @@ class ReaderDocumentTest {
         noContentText = "NO-CONTENT-TEXT",
         openInBrowserTooltip = "OPEN-TOOLTIP",
         bodyPending = bodyPending,
+        problemText = problemText,
     )
+
+    @Test
+    fun aBodyThatCouldNotBeFetchedIsReplacedByWhy() {
+        val doc = build(full = null, problemText = "WHY-NOT")
+
+        assertTrue(doc.html.contains("WHY-NOT"))
+        assertTrue(doc.html.contains("ROW-TITLE"))
+        assertFalse(doc.html.contains("NO-CONTENT-TEXT"))
+        assertFalse(doc.bodyPending)
+        assertEquals("a1", doc.articleId)
+        // Not once the body is there after all.
+        assertFalse(build(full = full(), problemText = "WHY-NOT").html.contains("WHY-NOT"))
+    }
 
     @Test
     fun notLoadedFull_waitsForItsBodyAsTold() {

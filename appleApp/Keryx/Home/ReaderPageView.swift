@@ -15,7 +15,8 @@ import UIKit
 struct ReaderPageView: View {
     /// The article to render, or `nil` for the blank state.
     let row: ArticleReaderRow?
-    /// The article whose header alone to show while `row` is `nil`; only the macOS reader passes one.
+    /// The article whose header alone to show while `row` is `nil`. iOS shows it only with a `problem`
+    /// (`rebuildDocument`), and for the retry after one.
     var header: ArticleListRow?
     /// The article this page is for (the iOS pager's page id), named to the web view while the page has
     /// no document yet, so the loading indicator knows whose body it waits for.
@@ -25,6 +26,9 @@ struct ReaderPageView: View {
     /// (`readerPageBodyPending`). Keeps the loading indicator up over a document shown without the body
     /// — or, in the iOS pager, over the page's background while it has no document at all.
     var bodyPending = false
+    /// Why `header`'s text could not be fetched, shown under it with what to do
+    /// (`ReaderContent.Header.problem`).
+    var problem: BodyProblem?
     /// Identifies the instance `row` came from, so the document is rebuilt only when a new one is
     /// actually published — see `rebuildDocument()`.
     let revision: ObjectIdentifier?
@@ -117,7 +121,8 @@ struct ReaderPageView: View {
             feedFaviconUrl: feedFaviconUrl,
             colorScheme: colorScheme,
             fontScale: readerFontScale,
-            bodyPending: bodyPending
+            bodyPending: bodyPending,
+            problem: problem
         )
     }
 
@@ -129,7 +134,8 @@ struct ReaderPageView: View {
         // A pager page whose body is still loading shows only the reader's background rather than
         // loading a blank document first: the WebView then loads once, when the body arrives. (Each
         // iOS page is one article, so there is never a previous article's media to stop.)
-        if row == nil && header == nil { return }
+        // Its header is shown only with why the text cannot be, and over that while it is tried again.
+        if row == nil && (header == nil || (problem == nil && !document.showsProblem)) { return }
         #endif
         // Keyed by article, so the full article replacing its own header rebuilds at once.
         if let wait = rebuildThrottle.delay(for: row?.id ?? header?.id, now: .now) {
@@ -159,7 +165,7 @@ struct ReaderPageView: View {
             guard let header else { return ReaderDocumentInputs(theme: theme, content: .placeholder) }
             return ReaderDocumentInputs(theme: theme, content: .header(documentHeader(
                 articleId: header.id, title: header.title, author: nil, publishedAt: header.published_at, url: header.url
-            ), bodyPending: bodyPending))
+            ), bodyPending: bodyPending, problemMessage: problem.map(bodyProblemMessage)))
         }
         let header = documentHeader(
             articleId: row.id, title: row.title, author: row.author, publishedAt: row.published_at, url: row.url

@@ -4,6 +4,7 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import kotlinx.coroutines.runBlocking
+import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.data.local.FtsManager
 import works.merc.keryx.app.data.local.FtsSearch
@@ -81,6 +82,32 @@ class SearchIndexAfterMergeTest {
 
         assertEquals(listOf("a1"), FtsSearch(driver).search("Quokka", ArticleFilter.All).map { it.id })
         assertFalse(driver.isAwaitingBody("a1"))
+        driver.execute(null, "INSERT INTO articles_fts(articles_fts, rank) VALUES('integrity-check', 1);", 0)
+    }
+
+    /**
+     * One the daily rebuild indexed while the body it names was not here is indexed with it once it is, also when its
+     * title changed meanwhile: taking it out of the index needs the title that was indexed.
+     */
+    @Test
+    fun aBodyArrivingAfterTheDailyRebuildIsIndexed() = withLocal { local, driver, fts ->
+        merge(local, lightStar())
+        val text = "<p>Body pangolin</p>"
+        driver.execute(null, "UPDATE articles SET body_kind = 2, body_hash = '${ArticleBody.hashOf(text, null)}' WHERE id = 'a1';", 0)
+        runBlocking { fts.rebuildIndex() }
+        assertEquals(listOf("a1"), FtsSearch(driver).search("Quokka", ArticleFilter.All).map { it.id })
+        driver.execute(null, "UPDATE articles SET title = 'Numbat title' WHERE id = 'a1';", 0)
+        runBlocking { fts.indexMissing() }
+        assertEquals(1, driver.countOf("SELECT COUNT(*) FROM ks_search_title_only"), "still no body")
+
+        driver.execute(null, "INSERT INTO ks_search_pending (rowid) SELECT rowid FROM articles WHERE id = 'a1';", 0)
+        driver.execute(null, "UPDATE articles SET content = '$text', held_body_hash = body_hash WHERE id = 'a1';", 0)
+        runBlocking { fts.indexMissing() }
+
+        assertEquals(listOf("a1"), FtsSearch(driver).search("pangolin", ArticleFilter.All).map { it.id })
+        assertEquals(listOf("a1"), FtsSearch(driver).search("Numbat", ArticleFilter.All).map { it.id })
+        assertEquals(emptyList(), FtsSearch(driver).search("Quokka", ArticleFilter.All).map { it.id })
+        assertEquals(0, driver.countOf("SELECT COUNT(*) FROM ks_search_title_only"))
         driver.execute(null, "INSERT INTO articles_fts(articles_fts, rank) VALUES('integrity-check', 1);", 0)
     }
 

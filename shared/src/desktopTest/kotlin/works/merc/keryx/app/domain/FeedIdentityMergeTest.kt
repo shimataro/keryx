@@ -258,6 +258,7 @@ class FeedIdentityMergeTest {
             article("ap1", "fp", guid = "g1", content = "p body", updatedAt = 300, bodyAt = 300, isRead = 1, readAt = 300),
             article("aq1", "fq", guid = "g1", content = "q body", updatedAt = 100, bodyAt = 100, isRead = 0, readAt = 100),
             "INSERT INTO ks_search_pending (rowid) VALUES (1)",
+            "INSERT INTO ks_search_title_only (rowid, title) VALUES (1, 'folded'), (2, 'kept')",
         )
         assertEquals(listOf("1|ap1", "2|aq1"), rows(local, "SELECT rowid, id FROM articles ORDER BY rowid"))
 
@@ -267,6 +268,7 @@ class FeedIdentityMergeTest {
         // rowid 1 is gone, and the new body is registered for indexing under the survivor's rowid.
         assertEquals(listOf("2|ap1|fp|p body|1"), rows(local, "SELECT rowid, id, feed_id, content, is_read FROM articles"))
         assertEquals(listOf("2"), rows(local, "SELECT rowid FROM ks_search_pending"))
+        assertEquals(listOf("2"), rows(local, "SELECT rowid FROM ks_search_title_only"))
         // The canonical feed took the URL of the newer content version, which the other row had held.
         assertEquals(listOf("fp|https://two/feed"), rows(local, "SELECT id, url FROM feeds"))
         // A new article does not reuse the vanished rowid.
