@@ -634,7 +634,8 @@ internal class DeltaSync(
      * followed by another in the new one, whose result is returned — unless the replaced generation asked to update the app
      * and the second one failed with nothing more to tell than to try again: then the sync has failed with that request, not
      * completed, so that whatever waits for a completed sync goes on waiting. Both are one sync: what the first missed, the
-     * sync has missed ([missedElsewhere]), and only the second tells that everything is received ([replacingEndsSync]).
+     * sync has missed ([missedElsewhere]), and only the second tells that everything is received and
+     * records `last_synced_at` ([replacingEndsSync]).
      */
     suspend fun sync(
         cloud: CloudStorage,
@@ -2282,7 +2283,7 @@ internal class DeltaSync(
                 endedByReplacing = true
                 // Nothing was received from the generations left earlier: the next sync tells whether anything is missed.
                 if (replacingEndsSync && !missedElsewhere && (trailingRecord().keys - generation).isEmpty()) onReceived()
-                setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
+                if (replacingEndsSync) setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 // A file of a newer transport schema [generation] holds that its receive did not meet but that the join
                 // leaving it recorded as awaiting an update again (no listing is passed: none was made of the record's
                 // generations in this sync, so every such file is asked after by its recorded revisions and name; the

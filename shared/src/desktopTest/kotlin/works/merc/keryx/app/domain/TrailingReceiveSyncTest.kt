@@ -1394,6 +1394,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             network.value = AutoSyncScope.NONE
             assertIs<Result.Ok<Unit>>(setup.c.repo.sync(SyncTrigger.AUTOMATIC))
             assertTrue(setup.c.repo.syncDeferredForNetwork.value)
+            val lastSynced = checkNotNull(setup.c.repo.lastSyncedAt())
             var failed = 0
             cloud.metadataHook = { name ->
                 if (name == SYNC_POINTER_PATH && generationOf(cloud) !in setOf(setup.g1, setup.g2)) {
@@ -1406,6 +1407,11 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             assertIs<Result.Err>(result, "$result")
             assertEquals(if (failure in withNextStep) failure::class else SchemaVersionException::class, result.exception::class)
             assertTrue(setup.c.repo.syncDeferredForNetwork.value, "still waiting: $failure")
+            assertEquals(lastSynced, setup.c.repo.lastSyncedAt(), "not told as completed: $failure")
+
+            cloud.metadataHook = null
+            setup.c.repo.syncForAllTexts()
+            assertEquals(now, setup.c.repo.lastSyncedAt())
         }
     }
 
