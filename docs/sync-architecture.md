@@ -395,7 +395,7 @@ Each file carries `PRAGMA user_version` and:
 
 `articles` carries from version 4 `body_kind` (0 none, 1 `summary` only, 2 `content`) and `body_hash`, the name of the
 article's body (`core/ArticleBody`: the first 32 hex digits of the SHA-256 of its kind and text), whether or not the
-text itself, `content` / `summary`, is in the file. A **body file** has a schema of its own (`domain/BodyFileSchema`):
+text itself, `content` / `summary`, is in the file. A **body file** has a schema and a version of its own (`domain/BodyFileSchema`, currently 4):
 `ks_meta` and `bodies(hash, kind, size, seq, count, data)`. It says nothing of articles or feeds, so a body stays right
 whatever id or feed its article moves to, and it names no generation, so it is used on across generations.
 
@@ -417,7 +417,13 @@ The 3→4 transport migration adds `ks_vector.chain` (empty: unknown), `ks_cover
 every article's body from its text (`platform/TransportBodyNames`, since SQL cannot compute the hash), and
 leaves `ks_meta.format` at 3, so validation holds a migrated file to version 3's coverage (no chain, fork, `ks_seen`
 or `ks_checkpoint` row). Such a base is received from — a generation of an earlier build, or one this device left —
-but never folded into a version-4 base: its vector says nothing of which copies it folded.
+but never folded into a base of version 4 or later: its vector says nothing of which copies it folded.
+
+The 4→5 transport migration adds `articles.deleted_cached_at`, NULL: an earlier version's deletion does not say what it was
+judged by ("Merge"). The coverage tables are the same, so a version-4 base, whose `ks_meta.format` stays 4, is held to the
+current version's coverage and folded like one (`TransportSchema.FIRST_CHAINED_VERSION`), and both versions share a
+generation: the pointer's format stays 4. A build that reads up to version 4 stops at the first version-5 file ("update the
+app").
 
 `TransportSchema` holds the DDL, the expected tables/columns/types per version, and the transport migrations.
 `KeryxDatabase.Schema.migrate` is never run on a transport file (it would add the device-local tables and triggers).
@@ -2396,14 +2402,15 @@ How each `actual` knows the merge transaction is still open differs, since the o
 
 Two versions are in play:
 
-- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 4). Version 3 (`2.sqm`) adds the sync
+- **The local schema** (`PRAGMA user_version` of `keryx.db`, currently 5). Version 3 (`2.sqm`) adds the sync
   bookkeeping tables and triggers, moves `feeds`' fetch state into `feed_fetch_state`, rebuilds `tags` / `folders`
   (adding their per-field stamps and dropping `UNIQUE(name)`, with the children evacuated and restored around the
   swap and foreign keys left on), adds `articles.body_updated_at` (all initialized from `updated_at`), and registers every article whose `search_text` still equals its raw
   `content`/`summary` (rows written before HTML stripping) in `ks_search_pending`. Version 4 (`3.sqm`) names article
   bodies (`articles.body_kind`, `body_hash`, `held_body_hash`; filled in batches before the next sync, not by the migration)
-  and adds `ks_body_location` and `ks_search_title_only`.
-- **The transport schema** (`user_version` of each delta, base, segment and body file, currently 4). A delta, base or segment older than this build is migrated up with
+  and adds `ks_body_location` and `ks_search_title_only`. Version 5 (`4.sqm`) adds `articles.deleted_cached_at`.
+- **The transport schema** (`user_version` of each delta, base and segment, currently 5; a body file has a version of its own, currently 4, which
+  changes only when its own schema does). A delta, base or segment older than this build is migrated up with
   `TransportSchema`'s migrations before use; a newer one raises `SchemaVersionException`, which stops the sync
   without advancing any cursor, so nothing is skipped once the app is updated. In a generation this device has left
   it does not stop the sync: the trailing receive leaves that file unseen, receives the rest, and the sync completes

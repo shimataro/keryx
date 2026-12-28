@@ -326,17 +326,32 @@ class ChainedVectorSyncTest {
  * generation.
      */
     private fun downgradeToFormatThree(cloud: FakeCloudStorage, devices: List<SyncDevice>): String {
+        val generation = downgradeFiles(cloud, devices, TransportFixtures.DOWN_TO_VERSION_THREE, hashDigits = 12)
+        cloud.put(SYNC_POINTER_PATH, """{"format":3,"generation":"$generation"}""".encodeToByteArray())
+        for (d in devices) {
+            // An earlier build holds the pointer's revision under its own key, and no record of this build's.
+            d.pointerRev()?.let { d.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_REV_EARLIER, it) }
+            d.db.sync_stateQueries.delete(SYNC_STATE_KS_POINTER)
+            d.db.sync_stateQueries.delete(SYNC_STATE_KS_BASES)
+        }
+        return generation
+    }
+
+    /**
+     * Rewrites every transport file of the current generation by [downgrade], named by its new contents' hash of
+     * [hashDigits] digits, in [cloud] and in the [devices]' records of it. Returns the generation.
+     */
+    private fun downgradeFiles(cloud: FakeCloudStorage, devices: List<SyncDevice>, downgrade: Array<String>, hashDigits: Int): String {
         val generation = generationOf(cloud)
         val renames = mutableMapOf<String, String>()
         for (name in cloud.transportNames().filter { it.generation == generation }) {
             val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName))).also(tempFiles::add)
-            TransportFixtures.exec(plain, *TransportFixtures.DOWN_TO_VERSION_THREE)
-            val renamed = name.copy(hash = SyncFiles.sha256Hex(plain).take(12))
+            TransportFixtures.exec(plain, *downgrade)
+            val renamed = name.copy(hash = SyncFiles.sha256Hex(plain).take(hashDigits))
             cloud.files.remove(name.fileName)
             cloud.put(renamed.fileName, SyncFiles.gzip(plain))
             renames[name.fileName] = renamed.fileName
         }
-        cloud.put(SYNC_POINTER_PATH, """{"format":3,"generation":"$generation"}""".encodeToByteArray())
         for (d in devices) {
             assertEquals(null, d.state(SYNC_STATE_KS_ATTEMPT), "${d.label}: nothing pending before the downgrade")
             for ((old, new) in renames) {
@@ -345,10 +360,6 @@ class ChainedVectorSyncTest {
                     d.db.sync_stateQueries.upsert(SYNC_STATE_KS_OWN_LISTED, listed.replace(old, new))
                 }
             }
-            // An earlier build holds the pointer's revision under its own key, and no record of this build's.
-            d.pointerRev()?.let { d.db.sync_stateQueries.upsert(SYNC_STATE_KS_POINTER_REV_EARLIER, it) }
-            d.db.sync_stateQueries.delete(SYNC_STATE_KS_POINTER)
-            d.db.sync_stateQueries.delete(SYNC_STATE_KS_BASES)
         }
         return generation
     }
@@ -414,6 +425,38 @@ class ChainedVectorSyncTest {
             assertTrue(listOf("a-late", "b-late", "old1", "b0", "b1").all { d.db.hasFeed(it) }, d.label)
         }
         assertTrue(cloud.transportNames().filter { it.generation == current }.all { it.hash.length == 32 })
+    }
+
+    /**
+     * Version 5 of the transport files leaves the chained vectors as they are, so a generation holding version-4 files is
+     * gone on with: they are received, unsent changes still go out, and a new device starts from the version-4 base.
+     */
+    @Test
+    fun aGenerationOfVersionFourFilesIsGoneOnWith() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud)
+        val b = device("b", cloud)
+        a.syncOk()
+        b.syncOk()
+        // What b sent and a has not received is of version 4 too.
+        b.churn("b", 2)
+        val generation = downgradeFiles(cloud, listOf(a, b), TransportFixtures.DOWN_TO_VERSION_FOUR, hashDigits = 32)
+
+        now += 1_000
+        a.db.insertFeed("a-late", now = now)
+        a.syncOk()
+        b.syncOk()
+        val c = device("c", cloud)
+        c.syncOk()
+
+        for (d in listOf(a, b, c)) {
+            assertTrue(listOf("a-late", "b0", "b1").all { d.db.hasFeed(it) }, d.label)
+            assertEquals(generation, d.state(SYNC_STATE_KS_GENERATION), "${d.label}: the generation is not replaced")
+        }
+        val folded = a.foldWithBulk(cloud, "bulk")
+        assertFalse(coverageOf(cloud, folded).earlierFormat)
+        assertEquals(generation, generationOf(cloud))
     }
 
     /** Another device moves first while this one's full send for the same move is failing. */

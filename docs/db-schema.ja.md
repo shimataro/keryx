@@ -49,7 +49,7 @@
 
 ### スキーマのバージョン
 
-- `PRAGMA user_version`（現在 4）。desktop では `DatabaseDriverFactory` がこれを見て create/migrate を駆動し、Android では
+- `PRAGMA user_version`（現在 5）。desktop では `DatabaseDriverFactory` がこれを見て create/migrate を駆動し、Android では
   `AndroidSqliteDriver` が自身の `onCreate`/`onUpgrade` で駆動する。SQLDelight は最大のマイグレーションファイル + 1 で
   バージョンを導出するので、スキーマを変える場合は `<移行元バージョン>.sqm` を追加する。
 - バージョン 2（`1.sqm`）は `articles.deleted_at` / `deleted_updated_at` を追加する。
@@ -68,8 +68,9 @@
   `articles` の記録用トリガーが文章の代わりに名前を見るようにし、`ks_body_location`・`ks_search_title_only` と、索引
   `idx_articles_body_unhashed`・`idx_articles_body_wanted`・`idx_sync_outbox_key` を追加する。SQL ではハッシュを
   計算できないので、既存の行の列は `data/local/ArticleBodyHashes` が次の同期の前に小分けで埋め、何も送信待ちに記録しない。
-  まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。`articles.deleted_cached_at` も追加し、既存の
-  削除では NULL になる。
+  まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。
+- バージョン 5（`4.sqm`）は `articles.deleted_cached_at`（「articles」参照。既存の削除では NULL）を追加し、`articles` の
+  記録用トリガーがこの列も見るようにする。
 - スキーマを変えるときは `domain/MergeSchema.EXPECTED_SCHEMAS`（`DatabaseMerger.validateSchema` が参照する）、
   `domain/TransportSchema`（差分ファイルのスキーマとそのマイグレーション）、記録用トリガーが比較する列の一覧を一緒に
   更新する。同期対象のテーブルや列を新しく足すときは、同じ変更でそのマージのフィールドグループとスタンプも定める:
@@ -222,7 +223,7 @@
   一覧・未読数・検索・`aliveFlagsIn` / `idsByFeeds` の照会・すべて既読にする、のすべてがちょうどこの判定を使う
   （`articles.sq`。生の SQL と Kotlin には `data/local/ArticleVisibility.kt`）ので、スターがキャッシュ削除に負けることはない。
 - `deleted_cached_at` ＝ 最後のキャッシュ削除が記事の判断に使った `cached_at`。ローカルでもマージでも増えるだけで、
-  バージョン 4 以降のキャッシュ削除が削除していない間は NULL である: NULL の間は、より後の `cached_at` で削除が取り消される
+  バージョン 5 以降のキャッシュ削除が削除していない間は NULL である: NULL の間は、より後の `cached_at` で削除が取り消される
   ことはない。キャッシュ削除が値を記録した後は、値を持たない以前のバージョンの削除のほうが打刻が新しくても、その値で決まる。`insert` は `cached_at` を前にしか進めず、この端末で隠れている記事ではまったく動かさない
   （[sync-architecture.ja.md](sync-architecture.ja.md#同期対象の記事範囲) の「同期対象の記事範囲」）。
 - `deleted_at`（NULL = 削除されていない）で論理削除し、`deleted_updated_at` をその専用の後勝ちスタンプとする。コンテンツ

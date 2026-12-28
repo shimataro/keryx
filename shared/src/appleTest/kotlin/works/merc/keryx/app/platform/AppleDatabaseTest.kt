@@ -316,7 +316,7 @@ class AppleDatabaseTest {
     }
 
     /**
-     * A schema-version-1 cloud file: the current schema with `3.sqm` and `2.sqm` undone and `1.sqm`'s two
+     * A schema-version-1 cloud file: the current schema with `4.sqm`, `3.sqm` and `2.sqm` undone and `1.sqm`'s two
      * columns dropped, `user_version` set back to 1, holding one feed and one article.
      */
     private fun writeVersion1CloudFile(name: String) {

@@ -154,7 +154,7 @@ class DatabaseMergerDeviceTest {
     }
 
     /**
-     * Rolls [cloudFile] back to a genuinely v1-shaped schema (undoing db/3.sqm and db/2.sqm, then db/1.sqm's
+     * Rolls [cloudFile] back to a genuinely v1-shaped schema (undoing db/4.sqm, db/3.sqm and db/2.sqm, then db/1.sqm's
      * `articles` columns) so migrateCloudIfOlder's real KeryxDatabase.Schema.migrate from version 1
      * call has actual work to do, rather than re-creating objects that already exist (which
      * would fail).

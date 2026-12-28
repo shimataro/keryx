@@ -2017,7 +2017,7 @@ these cases:
 - **The retention period differed.** The device cleaned up by a shorter `cache_retention_days` than the one the other devices
   use, and none of them saw the article on a later day: they would have kept it, but it disappears there too.
 - **The deleting device's clock was ahead**, so its retention period ended early: the same happens.
-- **An earlier version made the deletion** (up to schema version 3). It does not say what it was judged by, so nothing undoes it
+- **An earlier version made the deletion** (up to schema version 4). It does not say what it was judged by, so nothing undoes it
   while the row has no `deleted_cached_at` from another cleanup. Where it has one, that value decides.
 
 Starred articles stay visible, and the latest 10 per feed as the deleting device knew them are not deleted. The rows and

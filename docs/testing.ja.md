@@ -594,6 +594,8 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     取り消し、スター付きの行と見えない行の統合、離れた世代から受け取ったスター。
   - 本文の名前（`ArticleBodyTest`、`ArticleBodyHashesTest`、`ArticleBodyNameMergeTest`、`TransportBodyNamesTest`、
     `SchemaV4MigrationTest`）と、ファイルのスキーマと検査（`BodyFilesTest`、`SegmentFilesTest`）。
+- スキーマのバージョン 5: `SchemaV5MigrationTest`（既存の削除は判断の基を持たない）と、形式 4 の転送ファイルを持つ世代を
+  置き換えずに使い続けること（`ChainedVectorSyncTest`、`TransportFilesTest`）。
 - 複数端末のシミュレーション（`SyncSimulationTest`。時計のずれ、複製、ファイルが漏れる一覧は
   `SyncSimulationFaultTest`）: 自分の DB を持つ 3 台が、一覧が遅れ、名前が重複し、削除済み
   ファイルが出続ける 1 つの `FakeCloudStorage` を共有する。シード付きの乱数による操作（`MockEngine` のフィードに対する

@@ -53,6 +53,13 @@ internal object TransportFixtures {
         listOf("INSERT INTO ks_vector (device, seq, chain) VALUES ('$device', ${sorted.size}, '$chain')") + seen
     }.toTypedArray()
 
+    /** Turns a file of the current version into one of version 4, whose articles do not say what a deletion was judged by. */
+    val DOWN_TO_VERSION_FOUR: Array<String> = arrayOf(
+        "ALTER TABLE articles DROP COLUMN deleted_cached_at",
+        "UPDATE ks_meta SET value = '4' WHERE key = 'format'",
+        "PRAGMA user_version = 4",
+    )
+
     /**
      * Turns a file of the current version into one of version 3, as an earlier build wrote it: no chained vector
      * (`ks_vector.chain`), no `ks_covered.fork`, no `ks_seen` / `ks_checkpoint`, and format 3 in `ks_meta`. A fixture

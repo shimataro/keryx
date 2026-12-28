@@ -105,8 +105,8 @@ data class BaseCoverage(
      */
     @Transient val nameOnly: Boolean = false,
 ) {
-    /** Whether the file is of a transport format before [TransportSchema.VERSION] (its vector has no chain). */
-    val earlierFormat: Boolean get() = format != null && format < TransportSchema.VERSION
+    /** Whether the file is of a transport format before [TransportSchema.FIRST_CHAINED_VERSION] (its vector has no chain). */
+    val earlierFormat: Boolean get() = format != null && format < TransportSchema.FIRST_CHAINED_VERSION
 
     /**
      * This base as one met in a generation of the current transport format while being of an earlier one ([nameOnly]):

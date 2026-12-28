@@ -24,7 +24,7 @@
 -- undoes a deletion made on outdated information: some device saw the article on a later day. No group keys the column: the
 -- merge keeps the greatest non-NULL value, since a later stamp can come with an older basis, which would bring expired
 -- articles back. Whole days are compared, since cached_at is sent only when its day changes (sync_bookkeeping.sq): by
--- milliseconds, two devices could show different things. NULL = no basis known (deleted before version 4 only), and
+-- milliseconds, two devices could show different things. NULL = no basis known (deleted before version 5 only), and
 -- nothing is undone this way while it is; COALESCE keeps the predicate from being NULL, as it is negated too.
 --
 -- Every query below that lists, counts or acts on articles as the user sees them uses exactly that

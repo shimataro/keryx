@@ -725,7 +725,7 @@ internal fun partRow(segment: Pair<TransportFileName, ByteArray>): String =
 internal fun FakeCloudStorage.plantBodies(
     createdAt: Long,
     vararg bodies: Pair<StoredBody, LongRange?>,
-    version: Long = TransportSchema.VERSION,
+    version: Long = BodyFileSchema.VERSION,
 ): BodyFileName {
     val plain = File.createTempFile("keryx-planted-", ".db")
     try {

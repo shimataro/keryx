@@ -615,6 +615,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     order: a star unaware of the deletion, an undelete, a fold of a starred and a hidden row, a star received from a left generation.
   - Names of bodies (`ArticleBodyTest`, `ArticleBodyHashesTest`, `ArticleBodyNameMergeTest`, `TransportBodyNamesTest`,
     `SchemaV4MigrationTest`) and the files' schemas and checks (`BodyFilesTest`, `SegmentFilesTest`).
+- Schema version 5: `SchemaV5MigrationTest` (a deletion already there gets no basis), and a generation of version-4 transport files gone on
+  with rather than replaced (`ChainedVectorSyncTest`, `TransportFilesTest`).
 - the multi-device simulation (`SyncSimulationTest`, and `SyncSimulationFaultTest` for clocks apart, clones and listings
   that miss files): three devices with their own databases share one
   `FakeCloudStorage` whose listing lags, repeats names and shows deleted files; seeded random operations (subscribing

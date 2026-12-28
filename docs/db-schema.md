@@ -51,7 +51,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
 
 ### Schema versioning
 
-- `PRAGMA user_version` (currently 4). Desktop's `DatabaseDriverFactory` drives create/migrate off it; Android's
+- `PRAGMA user_version` (currently 5). Desktop's `DatabaseDriverFactory` drives create/migrate off it; Android's
   `AndroidSqliteDriver` does so through its own `onCreate`/`onUpgrade`. SQLDelight derives the version from the
   highest migration file + 1, so a schema change adds `<from-version>.sqm`.
 - Version 2 (`1.sqm`) adds `articles.deleted_at` / `deleted_updated_at`.
@@ -70,8 +70,9 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   capture trigger of `articles` watch the names instead of the text, and adds `ks_body_location`, `ks_search_title_only` and the
   indexes `idx_articles_body_unhashed`, `idx_articles_body_wanted` and `idx_sync_outbox_key`. SQL cannot
   compute the hash, so `data/local/ArticleBodyHashes` fills the columns of existing rows in batches before the next sync, recording
-  nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text. It also adds
-  `articles.deleted_cached_at`, NULL for the deletions already there.
+  nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text.
+- Version 5 (`4.sqm`) adds `articles.deleted_cached_at` (see "articles"), NULL for the deletions already there, and has the capture
+  trigger of `articles` watch it.
 - A schema change updates `domain/MergeSchema.EXPECTED_SCHEMAS` (checked by `DatabaseMerger.validateSchema`),
   `domain/TransportSchema` (the delta file schema and its migrations) and the capture triggers' column lists in
   lockstep. A new synced table or column gets its merge field group and stamp in the same change: a column in
@@ -189,7 +190,7 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   uses exactly that predicate (`articles.sq`; `data/local/ArticleVisibility.kt` for raw SQL and Kotlin), so a star is
   never lost to a cleanup.
 - `deleted_cached_at` = the `cached_at` the latest cleanup judged the article by. It only grows, here and in the merge, and is NULL while no
-  cleanup of version 4 or later deleted the article: while it is NULL, no later `cached_at` undoes a deletion. Once a cleanup has recorded a value, that value decides,
+  cleanup of version 5 or later deleted the article: while it is NULL, no later `cached_at` undoes a deletion. Once a cleanup has recorded a value, that value decides,
   even where an earlier version's deletion, which brings none, has the later stamp. `insert` moves
   `cached_at` only forward, and not at all on an article hidden here ("Sync Target Article Range" in
   [sync-architecture.md](sync-architecture.md#sync-target-article-range)).

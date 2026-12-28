@@ -8,9 +8,16 @@ import works.merc.keryx.app.domain.ColumnKind.TEXT
 /**
  * The schema of a body file ([BodyFileName]): the text of article bodies, each under its name (`articles.body_hash`) and
  * nothing about the articles — which article a body belongs to is what the rows say, so a body stays right whatever id or
- * feed its article moves to. Its version is the transport format's ([TransportSchema.VERSION]).
+ * feed its article moves to.
  */
 object BodyFileSchema {
+    /**
+     * The version of a body file (its `user_version` and `ks_meta.format`). Its own, not [TransportSchema.VERSION]: a body
+     * file is never migrated, so one stays readable when only the other files' schema changes. It starts at 4, the transport
+     * version body files came with.
+     */
+    const val VERSION: Long = 4L
+
     /** The value of `ks_meta.kind` in a body file. */
     const val META_KIND = "bodies"
 
