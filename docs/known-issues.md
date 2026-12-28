@@ -2019,7 +2019,8 @@ these cases:
 - **The devices saw the article last at different times of one day.** The cleanup compares `cached_at` with the end of the retention
   period by the millisecond, but sync carries it only when its day changes, and the undoing compares days. The device with the
   earlier time deletes the article everywhere, up to a day before the others would have.
-- **An earlier version made the deletion** (up to schema version 3). It does not say what it was judged by, so nothing undoes it.
+- **An earlier version made the deletion** (up to schema version 3). It does not say what it was judged by, so nothing undoes it
+  while the row has no `deleted_cached_at` from another cleanup. Where it has one, that value decides.
 
 Starred articles stay visible, and the latest 10 per feed as the deleting device knew them are not deleted. The rows and
 their bodies stay in each device's database.

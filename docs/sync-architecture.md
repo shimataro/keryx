@@ -2320,7 +2320,8 @@ Merge SQL (`MergeSql`) key points:
   cleanup that went by older information would replace the basis of one that went by newer, bringing an article
   that has expired everywhere back. The comparison is by day, since a delta carries `cached_at` only when its day changes: by the
   millisecond, devices holding different values of one day would show different articles. A deletion by an
-  earlier version has no `deleted_cached_at` and is never undone this way. "Sync Target Article Range" has what this is for.
+  earlier version brings no `deleted_cached_at`, so it is not undone this way while the row has none. A value another cleanup recorded,
+  before or after, stays in the row and then decides, whichever deletion has the later stamp. "Sync Target Article Range" has what this is for.
 
   Locally a star touches only its own group; an unstar of an article already deleted here also stamps an undelete, so
   the article stays on screen until the next cache cleanup deletes it again. An unstar of an article not deleted
