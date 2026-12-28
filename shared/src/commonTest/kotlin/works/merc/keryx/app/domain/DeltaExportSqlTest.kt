@@ -9,11 +9,11 @@ import kotlin.test.assertTrue
 /** [DeltaExportSql]: the statements' shape. Their effect is covered by desktopTest's `DeltaExporterTest`. */
 class DeltaExportSqlTest {
 
-    private val delta = DeltaExportSql.deltaStatements(42, CUTOFF)
+    private val delta = DeltaExportSql.deltaStatements(42)
 
     @Test
     fun everyKindCopiesOnlyTheTransportColumns() {
-        for (statement in delta + DeltaExportSql.fullStatements(withExcept = true, bodyCutoff = CUTOFF)) {
+        for (statement in delta + BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements) {
             assertFalse("search_text" in statement, statement)
             assertFalse("etag" in statement || "error_count" in statement, statement)
         }
@@ -35,9 +35,8 @@ class DeltaExportSqlTest {
     @Test
     fun aDeltaWithholdsTheBodyOfAnArticleWithoutAHeavyEntry() {
         val articles = delta.single { it.startsWith("INSERT INTO main.articles") }
-        val carried = "${HiddenArticleSql.exposed("a")} OR (k.heavy = 1 AND NOT ${HiddenArticleSql.bodyLeftOut(CUTOFF, "a")})"
-        assertTrue("CASE WHEN $carried THEN a.content ELSE NULL END AS content" in articles, articles)
-        assertTrue("CASE WHEN $carried THEN a.summary ELSE NULL END AS summary" in articles, articles)
+        assertTrue("CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM ks_located), 0) THEN a.content ELSE NULL END AS content" in articles, articles)
+        assertTrue("CASE WHEN k.heavy = 1 AND NOT COALESCE(a.body_hash IN (SELECT hash FROM ks_located), 0) THEN a.summary ELSE NULL END AS summary" in articles, articles)
         assertTrue("MAX(heavy) AS heavy" in articles && "GROUP BY pk" in articles, articles)
         // Every other column, the body's stamp included, is copied as stored.
         assertTrue("a.body_updated_at" in articles, articles)
@@ -46,16 +45,12 @@ class DeltaExportSqlTest {
     @Test
     fun bothKindsEndWithTheClosureFeedsAndTagsBeforeFolders() {
         val closure = DeltaExportSql.closureStatements
-        assertEquals(closure, delta.dropLast(3).takeLast(closure.size))
-        // then the identity edges recorded in the outbox
-        assertTrue(delta.takeLast(3).all { "sync_outbox" in it && "_edges" in it })
-        // A full send then writes the identity edges, which reference nothing.
-        for (withExcept in listOf(false, true)) {
-            assertEquals(
-                closure + DeltaExportSql.edgeStatements(withExcept),
-                DeltaExportSql.fullStatements(withExcept, CUTOFF).takeLast(closure.size + 3),
-            )
-        }
+        assertEquals(closure, delta.dropLast(4).takeLast(closure.size))
+        // then the identity edges recorded in the outbox, and where the bodies not carried are
+        assertTrue("INTO main.body_locations" in delta.last(), delta.last())
+        assertTrue(delta.dropLast(1).takeLast(3).all { "sync_outbox" in it && "_edges" in it })
+        // A first base then writes the identity edges, which reference nothing.
+        assertEquals(closure + DeltaExportSql.edgeStatements, BaseExportSql.snapshotStatements(emptySet()).takeLast(closure.size + 3))
         assertTrue(closure[0].startsWith("INSERT INTO main.feeds"))
         assertTrue(closure[1].startsWith("INSERT INTO main.tags"))
         assertTrue(closure[2].startsWith("INSERT INTO main.folders"))
@@ -68,7 +63,7 @@ class DeltaExportSqlTest {
     }
 
     @Test
-    fun onlyAFullSendCarriesEveryIdentityEdge() {
+    fun onlyAFirstBaseCarriesEveryIdentityEdge() {
         // A delta reads ks_v2_edge only in its closure (the folder edges its references need, and the
         // rows of those identities), never the whole table; besides that it carries the edges recorded
         // in the outbox up to its high-water mark.
@@ -80,7 +75,7 @@ class DeltaExportSqlTest {
                 "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT pk, pk2 FROM src.sync_outbox WHERE tbl = 'tag_v2_edges' AND seq <= 42",
                 "INSERT OR IGNORE INTO main.feed_edges (a, b) SELECT pk, pk2 FROM src.sync_outbox WHERE tbl = 'feed_edges' AND seq <= 42",
             ),
-            delta.takeLast(3),
+            delta.dropLast(1).takeLast(3),
         )
         assertEquals(
             listOf(
@@ -88,28 +83,13 @@ class DeltaExportSqlTest {
                 "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'tag'",
                 "INSERT INTO main.feed_edges (a, b) SELECT a, b FROM src.ks_feed_edge",
             ),
-            DeltaExportSql.edgeStatements(withExcept = false),
-        )
-        // With an except file, the tag and folder edges it carries are left out, as its identical rows are.
-        assertEquals(
-            listOf(
-                "INSERT OR IGNORE INTO main.folder_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'folder' " +
-                    "EXCEPT SELECT v2_id, id FROM ex.folder_v2_edges",
-                "INSERT OR IGNORE INTO main.tag_v2_edges (v2_id, id) SELECT v2_id, id FROM src.ks_v2_edge WHERE kind = 'tag' " +
-                    "EXCEPT SELECT v2_id, id FROM ex.tag_v2_edges",
-                "INSERT INTO main.feed_edges (a, b) SELECT a, b FROM src.ks_feed_edge",
-            ),
-            DeltaExportSql.edgeStatements(withExcept = true),
+            DeltaExportSql.edgeStatements,
         )
     }
 
     @Test
-    fun aFullSendExceptsOnlyWhenAskedTo() {
-        val plain = DeltaExportSql.fullStatements(withExcept = false, bodyCutoff = CUTOFF)
-        val except = DeltaExportSql.fullStatements(withExcept = true, bodyCutoff = CUTOFF)
-        assertTrue(plain.none { " EXCEPT " in it })
-        assertEquals(8, except.count { " EXCEPT SELECT " in it && "FROM ex." in it })
-        assertTrue(plain.none { "sync_outbox" in it })
+    fun aFirstBaseDoesNotDependOnTheOutbox() {
+        assertTrue((BaseExportSql.snapshotStatements(emptySet()) + BaseExportSql.snapshotBodyStatements).none { "sync_outbox" in it })
     }
 
     @Test
@@ -124,13 +104,7 @@ class DeltaExportSqlTest {
     @Test
     fun pathsAreQuotedAndTablesChecked() {
         assertEquals("ATTACH DATABASE '/tmp/it''s.db' AS src", DeltaExportSql.attach("/tmp/it's.db", DeltaExportSql.SOURCE))
-        assertEquals("VACUUM INTO '/tmp/it''s.db'", DeltaExportSql.vacuumInto("/tmp/it's.db"))
-        assertEquals("VACUUM INTO '/tmp/copy.db'", DeltaExportSql.vacuumInto("/tmp/copy.db"))
         assertFailsWith<IllegalArgumentException> { DeltaExportSql.countQuery("sync_outbox") }
-        assertFailsWith<IllegalArgumentException> { DeltaExportSql.deltaStatements(-1, CUTOFF) }
-    }
-
-    private companion object {
-        const val CUTOFF = 1_000L
+        assertFailsWith<IllegalArgumentException> { DeltaExportSql.deltaStatements(-1) }
     }
 }

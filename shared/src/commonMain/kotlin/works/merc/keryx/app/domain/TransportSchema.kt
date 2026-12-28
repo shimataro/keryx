@@ -143,7 +143,7 @@ object TransportSchema {
     /**
      * `feed_edges(a, b)` (version 3): feed identity edges — two feed ids that shared a `url` at some
      * point, normalized `a < b` — the sender's `ks_feed_edge`. Filled in full by full sends and bases
-     * (whatever the except file carries, [DeltaExportSql.edgeStatements]), in a delta with the edges recorded in the outbox
+     * ([DeltaExportSql.edgeStatements]), in a delta with the edges recorded in the outbox
      * (`ks_capture_feed_edge_insert`), folded by union plus the URL collisions a fold sees ([ReduceSql]),
      * and merged into the receiver's `ks_feed_edge`. No reference check: an edge means something
      * without its rows.
@@ -455,6 +455,9 @@ data class TransportFileName(
 
         /** Parses [name], or returns `null` for anything that is not exactly a segment's name. */
         fun parseSegment(name: String): TransportFileName? = parse(name, SyncFileNames.SEGMENT)
+
+        /** Parses [name] as that of any file of a generation: a delta, a base or a segment. */
+        fun parseAny(name: String): TransportFileName? = parse(name) ?: parseSegment(name)
 
         private fun parse(name: String, pattern: Regex): TransportFileName? {
             val match = pattern.matchEntire(name) ?: return null

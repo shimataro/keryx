@@ -3,7 +3,7 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.Clock
-import works.merc.keryx.app.core.KS_HIDDEN_BODY_GRACE_MS
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
@@ -16,13 +16,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * [HiddenArticleSql] across devices: the body of an article nobody can see leaves the cloud, and once the article is seen
- * again — by a star another device made, or an undelete — every device ends with its body, whatever the order the changes
- * arrive in. Each scenario has a device that joined from files without the body ([joined]).
+ * The body of an article nobody can see (deleted, not starred) stays in the cloud, so that once the article is seen again —
+ * by a star another device made, or an undelete — every device ends with its body, whatever the order the changes arrive in
+ * and even if no device that had it syncs again (issue #413). Each scenario has a device that joined from a base folded
+ * after the deletion ([joined]).
  */
 class HiddenArticleBodySyncTest {
     private var now = 1_700_000_000_000L
@@ -49,8 +49,8 @@ class HiddenArticleBodySyncTest {
         ArticleRepository(db, FtsSearch(driver), SyncScheduler {}, clock, Dispatchers.Unconfined).setStarred(id, starred)
     }
 
-    /** A cache cleanup of the article alone, dated [age] ago: by default so long that its body leaves the cloud. */
-    private fun SyncDevice.delete(id: String = "x", age: Long = KS_HIDDEN_BODY_GRACE_MS) {
+    /** A cache cleanup of the article alone, dated [age] ago. */
+    private fun SyncDevice.delete(id: String = "x", age: Long = 60 * MILLIS_PER_DAY) {
         now += 1_000
         exec("UPDATE articles SET deleted_at = ${now - age}, deleted_updated_at = $now, updated_at = $now WHERE id = '$id'")
     }
@@ -85,11 +85,11 @@ class HiddenArticleBodySyncTest {
         others.forEach { cloud.files.remove(it.fileName) }
     }
 
-    /** A new device, which joins once only a base folded by [from] is left, without the body of `x`. */
+    /** A new device, which joins once only a base folded by [from] is left. */
     private suspend fun TestScope.joined(from: SyncDevice, label: String = "new"): SyncDevice = device(label).also {
         keepOnlyANewBase(from)
         it.syncOk()
-        assertNull(it.body(), "precondition: the cloud no longer holds the body")
+        assertTrue(!it.shows(), "precondition: hidden")
         assertEquals(1, TransportFixtures.rows(it.file, "SELECT 1 FROM articles WHERE id = 'x' AND deleted_at IS NOT NULL").size)
     }
 
@@ -112,41 +112,14 @@ class HiddenArticleBodySyncTest {
     }
 
     @Test
-    fun aHiddenBodyLeavesTheCloudAndStaysOnTheDevices() = slowTest {
+    fun aHiddenBodyStaysInTheCloudHoweverLongAgoItWasDeleted() = slowTest {
         val (a, b) = holders()
         a.delete()
         settle(listOf(a, b))
         val n = joined(a)
-        settle(listOf(a, b, n))
-        assertEquals(BODY, a.body())
-        assertEquals(BODY, b.body())
-        assertNull(n.body())
-    }
-
-    /** Within the 30 days a device that joins gets the body from the cloud, so it needs nobody to send it again. */
-    @Test
-    fun aRecentlyHiddenBodyStaysInTheCloudForADeviceThatJoins() = slowTest {
-        val (a, b) = holders()
-        a.delete(age = 0)
-        settle(listOf(a, b))
-        keepOnlyANewBase(a)
-        val n = device("new")
-        n.syncOk()
-        assertTrue(!n.shows())
-        assertEquals(BODY, n.body())
         plantLightStar(b)
         n.syncOk() // no holder syncs again
         assertAllShow(listOf(n))
-    }
-
-    @Test
-    fun aHiddenBodyLeavesTheCloudWithTheFirstBaseMadeAfterThirtyDays() = slowTest {
-        val (a, b) = holders()
-        a.delete(age = 0)
-        settle(listOf(a, b))
-        now += KS_HIDDEN_BODY_GRACE_MS
-        joined(a)
-        assertEquals(BODY, a.body())
     }
 
     /** b stars the article without knowing a deleted it. The star is sent before or after b hears of the deletion. */
@@ -210,10 +183,10 @@ class HiddenArticleBodySyncTest {
         val (a, b) = holders()
         a.delete()
         settle(listOf(a, b))
-        // A refresh on a alone, while the article is hidden: its new body stays there.
+        // A refresh on a alone, while the article is hidden: its new body reaches b all the same.
         a.exec("UPDATE articles SET content = 'newer', body_kind = 0, body_hash = NULL, held_body_hash = NULL, body_updated_at = body_updated_at + 1000 WHERE id = 'x'")
         settle(listOf(a, b))
-        assertEquals(BODY, b.body())
+        assertEquals("newer", b.body())
         val n = joined(a)
         plantLightStar(b)
         settle(listOf(b, n, a))
@@ -264,8 +237,6 @@ class HiddenArticleBodySyncTest {
         a.syncOk()
         val n = device("new")
         n.syncOk()
-        assertNull(n.body("x"))
-        assertNull(n.body("y"))
         // A redirect on another device finds that the two feeds are one.
         n.db.transaction { FeedIdentitySql.mergeLocally(n.driver, "f1", "f2") }
         settle(listOf(n, a))
@@ -326,53 +297,6 @@ class HiddenArticleBodySyncTest {
         assertAllShow(listOf(a, n))
     }
 
-    /** The article was seen again under an earlier build, which did not send its body; no later merge changes it. */
-    @Test
-    fun anArticleSeenAgainBeforeTheUpdateIsSentOnceAfterIt() = slowTest {
-        val (a, b) = holders()
-        a.delete()
-        settle(listOf(a, b))
-        val n = joined(a)
-        a.star(true)
-        a.exec("DELETE FROM sync_outbox")
-        a.exec("DELETE FROM sync_state WHERE key = 'ks_catch_up_queued'")
-        val stamp = TransportFixtures.rows(a.file, "SELECT starred_at, updated_at FROM articles WHERE id = 'x'").single().split("|")
-        plantLightStar(b, starredAt = stamp[0].toLong(), updatedAt = stamp[1].toLong())
-        settle(listOf(a, n))
-        assertAllShow(listOf(a, n))
-    }
-
-    /**
-     * The device with the body went back to an earlier build, which took in the star without sending the body, and is
-     * updated again: this build had caught up in this generation before, yet sends that body, and only once.
-     */
-    @Test
-    fun anArticleSeenAgainUnderAnEarlierBuildInBetweenIsSentAfterTheUpdate() = slowTest {
-        for (foldFirst in listOf(false, true)) {
-            val (a, b) = holders()
-            a.delete()
-            settle(listOf(a, b))
-            val n = joined(a)
-            plantLightStar(b)
-            n.syncOk()
-            assertNull(n.body(), "precondition: no holder synced since the star")
-            val stamp = TransportFixtures.rows(n.file, "SELECT starred_at, updated_at FROM articles WHERE id = 'x'").single().split("|")
-            a.asAnEarlierBuild("UPDATE articles SET is_starred = 1, starred_at = ${stamp[0]}, updated_at = ${stamp[1]} WHERE id = 'x'")
-            a.restart()
-            if (foldFirst) {
-                // A refresh's redirect folds the article's feed before the first sync, which must not hide what is unsent.
-                a.exec(TransportFixtures.feed("g", url = "https://other"))
-                a.db.transaction { FeedIdentitySql.mergeLocally(a.driver, "f", "g") }
-            }
-            settle(listOf(a, n))
-            assertAllShow(listOf(a, n))
-            assertRestartsSendNothing(listOf(a, n))
-            devices.forEach { it.close() }
-            devices.clear()
-            cloud.files.clear()
-        }
-    }
-
     /** What this build itself received, starred or sent is not taken for an earlier build's work at the next start. */
     @Test
     fun aRestartSendsNoBodyAgain() = slowTest {
@@ -396,13 +320,6 @@ class HiddenArticleBodySyncTest {
         assertEquals(written, cloud.written.size, "sent again: ${cloud.written.drop(written)}")
     }
 
-    /** A change an earlier build merged: it records nothing to send. */
-    private fun SyncDevice.asAnEarlierBuild(sql: String) {
-        exec("UPDATE sync_capture SET enabled = 0")
-        exec(sql)
-        exec("UPDATE sync_capture SET enabled = 1")
-    }
-
     /** As above, but the starred row has a body too: an older one than the hidden row's, which no file carries. */
     @Test
     fun aFoldThatReplacesTheBodyOfAStarredRowByAHiddenOnesSendsIt() = slowTest {
@@ -414,8 +331,7 @@ class HiddenArticleBodySyncTest {
         a.syncOk()
         val n = device("new")
         n.syncOk()
-        assertEquals("older", n.body("x"))
-        assertNull(n.body("y"))
+        assertEquals("older" to BODY, n.body("x") to n.body("y"))
         n.db.transaction { FeedIdentitySql.mergeLocally(n.driver, "f1", "f2") }
         settle(listOf(n, a))
         for (d in listOf(a, n)) {
@@ -443,104 +359,12 @@ class HiddenArticleBodySyncTest {
         )
         settle(listOf(a))
         assertEquals(BODY, a.body())
-        now += KS_HIDDEN_BODY_GRACE_MS
+        now += 60 * MILLIS_PER_DAY
         keepOnlyANewBase(a)
         val n = device("new")
         n.syncOk()
         assertAllShow(listOf(a, n))
         settle(listOf(a, n))
-    }
-
-    /**
-     * [a] receives the body, on a hidden row, and the star in two files at once. Then b, whose listing does not show the
-     * star yet, folds a base after the 30 days and never syncs again: the body is in no file any more.
-     */
-    private suspend fun TestScope.receiveBodyAndStarApart(away: Boolean) {
-        val b = device("b")
-        b.db.insertFeed("f", now = 1)
-        b.syncOk()
-        val c = device("c")
-        c.syncOk()
-        val a = device("a")
-        if (away) settle(listOf(b, c, a)) // has joined, and is away from here on
-        b.exec(TransportFixtures.article("x", "f", content = BODY))
-        b.syncOk()
-        b.delete(age = 0)
-        b.syncOk()
-        c.syncOk()
-        val known = cloud.names().toSet()
-        plantLightStar(c)
-        val star = cloud.names().single { it !in known }
-        a.syncOk()
-        assertAllShow(listOf(a))
-        // As if a had not folded, which it does only when that is worth it and the network allows it.
-        val self = checkNotNull(a.state(SYNC_STATE_KS_DEVICE_ID))
-        cloud.transportNames().filter { it.kind == TransportFileKind.BASE && it.device == self }.forEach { cloud.files.remove(it.fileName) }
-        // What a sent is as late for b as the star is.
-        val unseen = (cloud.transportNames().filter { it.device == self }.map { it.fileName } + star).associateWith { cloud.files.remove(it)!! }
-        now += KS_HIDDEN_BODY_GRACE_MS
-        keepOnlyANewBase(b)
-        val base = cloud.transportNames().single { it.kind == TransportFileKind.BASE }.fileName
-        assertEquals(listOf(listOf(null)), SyncFiles.query(cloud.bytesOf(base)!!, "SELECT content FROM articles WHERE id = 'x'"), "precondition")
-        cloud.files.putAll(unseen)
-        val n = device("new")
-        n.syncOk()
-        assertAllShow(listOf(a, n))
-        settle(listOf(a, n))
-    }
-
-    @Test
-    fun aBodyAndAStarReceivedAtOnceFromTwoFilesAreSentAgainInOne() = slowTest { receiveBodyAndStarApart(away = true) }
-
-    /** As above, but a joins with that receive, so that its full send has to carry the body. */
-    @Test
-    fun aBodyAndAStarReceivedFromTwoFilesByAJoiningDeviceAreSentInOne() = slowTest { receiveBodyAndStarApart(away = false) }
-
-    /** The body arrives on a hidden row, after the star: that row loses it once its 30 days are over. */
-    @Test
-    fun aBodyReceivedOnAHiddenRowAfterTheStarIsSentWithTheStar() = slowTest {
-        val (a, b) = holders()
-        a.delete(age = 0)
-        settle(listOf(a, b))
-        val hidden = TransportFixtures.rows(a.file, "SELECT deleted_at, deleted_updated_at FROM articles WHERE id = 'x'").single().split("|").map { it.toLong() }
-        now += KS_HIDDEN_BODY_GRACE_MS
-        val n = joined(a)
-        plantLightStar(b)
-        n.syncOk()
-        assertNull(n.body())
-        cloud.plantDelta(
-            generationOf(cloud), "11111111-1111-4111-8111-111111111111", 1, feedRow("f"),
-            TransportFixtures.article("x", "f", content = BODY, bodyAt = 100, deletedAt = hidden[0], deletedUpdatedAt = hidden[1]),
-        )
-        n.syncOk()
-        assertAllShow(listOf(n))
-        assertEquals(listOf(listOf("1", BODY)), lastSentBy(n))
-    }
-
-    /** A star that has the body in its own file needs nobody to send it again, however many files arrive with it. */
-    @Test
-    fun aBodyReceivedInOneFileWithTheStarIsNotSentAgain() = slowTest {
-        val (a, b, c) = holders(3)
-        a.delete()
-        settle(listOf(a, b, c))
-        b.star(true)
-        b.syncOk()
-        assertEquals(listOf(listOf("1", BODY)), lastSentBy(b))
-        a.exec(TransportFixtures.feed("other"))
-        a.exec("DELETE FROM sync_outbox WHERE tbl = 'articles'")
-        a.syncOk()
-        val before = cloud.transportNames().map { it.fileName }.toSet()
-        c.syncOk()
-        assertAllShow(listOf(c))
-        assertTrue(cloud.transportNames().none { it.fileName !in before && it.kind == TransportFileKind.DELTA }, "nothing is sent")
-        assertTrue(c.outbox().isEmpty())
-    }
-
-    /** The star and the body of `x` in the last delta [device] sent. */
-    private fun lastSentBy(device: SyncDevice): List<List<String?>> {
-        val self = checkNotNull(device.state(SYNC_STATE_KS_DEVICE_ID))
-        val last = cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.device == self }.maxBy { it.number }.fileName
-        return SyncFiles.query(cloud.bytesOf(last)!!, "SELECT is_starred, content FROM articles WHERE id = 'x'")
     }
 
     /** What an earlier build sends for a star: a row without a body. As [b]'s next delta, unless told otherwise. */

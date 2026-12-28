@@ -24,6 +24,7 @@ import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
+import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_BODY_PLACES_READ_UNLISTED_MAX
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
@@ -52,6 +53,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_LEFT_OUT
+import works.merc.keryx.app.core.SYNC_STATE_KS_RESET_SINCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
@@ -78,10 +80,15 @@ import works.merc.keryx.app.data.cloud.ReservedCreate
 import works.merc.keryx.app.data.cloud.cloudFileName
 import works.merc.keryx.app.data.local.ArticleBodyHashes
 import works.merc.keryx.app.data.local.FtsManager
+import works.merc.keryx.app.data.local.articleVisibleSql
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.platform.ContentDigest
 import works.merc.keryx.app.platform.DatabaseMerger
+import works.merc.keryx.app.platform.DeltaExport
+import works.merc.keryx.app.platform.BaseExporter
 import works.merc.keryx.app.platform.DeltaExporter
+import works.merc.keryx.app.platform.NeededBody
+import works.merc.keryx.app.platform.DeltaScope
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.Gzip
 import works.merc.keryx.app.platform.GzipFormatException
@@ -172,6 +179,18 @@ internal enum class SyncHookPoint {
     /** Bodies read from the named body file are to be stored next. */
     BEFORE_BODY_STORE,
 
+    /** The named body file is built; its upload is next. */
+    BEFORE_BODY_UPLOAD,
+
+    /** The named body file is in the cloud; recording which bodies it holds is next. */
+    AFTER_BODY_UPLOAD,
+
+    /** The named segment of a new generation's first base is built; its upload is next. */
+    BEFORE_SEGMENT_UPLOAD,
+
+    /** The named segment of a new generation's first base is in the cloud; the next one, or the base itself, is next. */
+    AFTER_SEGMENT_UPLOAD,
+
     /** A receive is done; its fold file (the path, or empty when it folded none) is handed to its caller next. */
     AFTER_RECEIVE,
 
@@ -205,6 +224,13 @@ internal sealed interface SyncOutcome {
      * to update the app, as for a [SchemaVersionException] the sync failed with, without the sync having failed.
      */
     data class CompletedNeedingUpdate(val cause: SchemaVersionException) : SyncOutcome
+
+    /**
+     * The sync received all there was, but sent only part of the outbox: a body kept changing while it was uploaded. Nothing
+     * that relies on everything received being sent on is done — the pre-delta file stays, no receipt is placed — and
+     * `last_synced_at` is not recorded; the next sync sends the rest. [needsUpdate] as [CompletedNeedingUpdate.cause].
+     */
+    data class LeftRowsToSend(val needsUpdate: SchemaVersionException?) : SyncOutcome
 
     /**
      * The sync stopped before a bulk transfer — a base download, a full send, the pre-delta
@@ -283,6 +309,12 @@ internal class DeltaSync(
      */
     var maxSendBytes: Long = MAX_SYNC_DB_SIZE_BYTES
 
+    /** The largest segment this device sends, unpacked: what every device still accepts. For tests to lower. */
+    var maxSegmentBytes: Long = SyncFileLimits.PART.unpacked
+
+    /** The size the files this device sends are split at. For tests to lower. */
+    var sendLimits: SendLimits = SendLimits()
+
     /**
      * The generation whose fold came out larger than [maxSendBytes] in this process: not folded again until the app
      * restarts (which is also when its cache cleanup can make it smaller), rather than downloading and folding every
@@ -299,8 +331,8 @@ internal class DeltaSync(
      */
     private var missedElsewhere = false
 
-    /** Whether [queueMissedByEarlierBuildOnce] has run since this start. */
-    private var checkedForEarlierBuild = false
+
+    private val bodyUploader = BodyUploader(db, driver, tempDir, clock, testHook = { testHook })
 
     private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
 
@@ -421,6 +453,10 @@ internal class DeltaSync(
         val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
+
+        /** Whether every segment [base] names is listed as it was uploaded, so that the base holds what it covers. */
+        fun isWhole(base: BaseCoverage): Boolean =
+            base.parts.all { (name, size) -> TransportFileName.parseSegment(name)?.let { segments[it]?.size } == size }
 
         /**
          * What this listing shows of the delta [name], for [BaseCoverage.covers]: its listed copies' server-side
@@ -599,7 +635,6 @@ internal class DeltaSync(
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<SyncOutcome>? {
         setPhase(SyncPhase.CHECKING)
-        queueMissedByEarlierBuildOnce()
         val generation: String
         var joining = false
         // This device's generation it leaves in this attempt after receiving from it, with what that receive settled and
@@ -647,7 +682,7 @@ internal class DeltaSync(
                 if (!bulkTransferAllowed()) return deferred("creating a generation")
                 val fresh = newId()
                 join(fresh, pointerRev = null, leaving = leaving)
-                sendFull(cloud, fresh, exceptPath = null, asBase = true).valueOrElse {
+                sendFirstBase(cloud, fresh).valueOrElse {
                     // Nothing else to receive in a current generation: no pointer names one. Not done when the send
                     // succeeds: the pointer may still be lost to another device, whose data the next attempt receives.
                     return receiveAfterFailedReplacement(cloud, it, pointerRev = null, bulkTransferAllowed)
@@ -783,30 +818,26 @@ internal class DeltaSync(
             }
         }
         val downloads = Downloads(tempDir)
-        var exceptPath: String? = null
         // A left generation's file only a newer build can merge, which this sync completing still reports.
         var needsUpdate: SchemaVersionException? = null
         var receivedAll = false
+        var sentAll = false
         try {
-            exceptPath = receivedPath(
-                receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
-                    .valueOrElse { return it }.also { receivedAll = it.isComplete() },
-            ) { return it }
+            val received = receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
+                .valueOrElse { return it }
+            if (received !is Received.Done) return deferred("downloading a base")
+            receivedAll = received.complete
             if (!joining && cloneDetectedInBases(listing)) {
-                // Best effort ([deleteDbBestEffort]): the deferral or the rejoin below stands. The rejoin's receive deletes
-                // what is left at the path first ([TransportFiles.createEmpty]), and fails its fold if it cannot.
-                exceptPath?.let(::deleteDbBestEffort)
-                exceptPath = null
                 if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
                 Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
                 rejoin(generation)
                 // The rejoin cleared `sync_applied`: every listed delta is unmerged again.
                 applied = appliedNames()
                 recordUnmerged()
-                exceptPath = receivedPath(
-                    receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
-                        .valueOrElse { return it }.also { receivedAll = it.isComplete() },
-                ) { return it }
+                val again = receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
+                    .valueOrElse { return it }
+                if (again !is Received.Done) return deferred("downloading a base")
+                receivedAll = again.complete
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
@@ -823,24 +854,25 @@ internal class DeltaSync(
                 if (countAfterLegacy) onReceived()
                 return deferred("a full send", DeferralStage.FULL_SEND)
             }
-            val sent = send(cloud, generation, exceptPath).valueOrElse {
+            val sent = sendDeltas(cloud, generation, listing).valueOrElse {
                 if (countAfterLegacy) onReceived()
                 return it.orUpdateFirst(needsUpdate)
             }
-            // Best effort ([deleteDbBestEffort]): the committed send's sync goes on. The next fold's creation deletes what
-            // is left at the path first ([TransportFiles.createEmpty]).
-            exceptPath?.let(::deleteDbBestEffort)
-            exceptPath = null
-            if (sent != null) listing.deltaNames += sent
-            // Only now that what was merged from the pre-delta files has gone out with a send, or before with a first base:
-            // until then they are the only copy another device can find.
-            val finished = legacy.finish(cloud, handoff, bulkTransferAllowed)
-            if (countAfterLegacy && handoff.complete) onReceived()
-            if (finished.valueOrElse { return it } == LegacyCloudFile.Settled.DEFERRED) {
-                return deferred("archiving the pre-delta file")
+            listing.deltaNames += sent.files
+            sentAll = sent.all
+            if (sentAll) {
+                // Only now that what was merged from the pre-delta files has gone out with a send, or before with a first base:
+                // until then they are the only copy another device can find.
+                val finished = legacy.finish(cloud, handoff, bulkTransferAllowed)
+                if (countAfterLegacy && handoff.complete) onReceived()
+                if (finished.valueOrElse { return it } == LegacyCloudFile.Settled.DEFERRED) {
+                    return deferred("archiving the pre-delta file")
+                }
+                // Only now that what the trailing receive merged has gone out with the send.
+                markReceivedGenerations(cloud, generation, listing)
+            } else if (countAfterLegacy) {
+                onReceived()
             }
-            // Only now that what the trailing receive merged has gone out with the send.
-            markReceivedGenerations(cloud, generation, listing)
             // What this sync's receive merged is not recorded again, and the record as the receive's prune left it
             // ([dropUnlisted]) decides which bases compaction's downloads record.
             applied = appliedNames()
@@ -854,10 +886,10 @@ internal class DeltaSync(
         } finally {
             // Best effort ([downloadAndValidate]): a temporary file left behind must neither replace a failure unwinding
             // through here (a failure to record a copy compaction reached, say) nor fail a sync that completed.
-            exceptPath?.let(::deleteDbBestEffort)
             downloads.deleteAllBestEffort()
             pruneMergedFromCache(listing)
         }
+        if (!sentAll) return Result.Ok(SyncOutcome.LeftRowsToSend(needsUpdate))
         setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
         return Result.Ok(needsUpdate?.let(SyncOutcome::CompletedNeedingUpdate) ?: SyncOutcome.Completed)
     }
@@ -871,8 +903,7 @@ internal class DeltaSync(
      * the new generation in its base, which is this device's full state. The merge is idempotent, and a gap — a delta
      * garbage-collected, a base gone — only keeps that device's cursor below it while everything else is merged, so a
      * generation whose files are partly gone never holds the replacement up. No clone detection runs here: whichever
-     * copy wrote a file, the full send carries what was merged. The merged copy a receive leaves as a full send's
-     * except-file is discarded, since the new generation's base is sent whole.
+     * copy wrote a file, the full send carries what was merged.
      *
      * The receive is exhaustive ([receive]'s `exhaustive`): every listed base this device does not know, or knows to
      * cover something it lacks, is fetched, however recently this device received — what a base alone holds (its
@@ -986,10 +1017,6 @@ internal class DeltaSync(
             return when (val received = outcome) {
                 Received.Deferred -> Result.Ok(null)
                 is Received.Done -> {
-                    // Best effort ([deleteDbBestEffort]): what the receive merged and recorded stands. The next fold's
-                    // creation deletes what is left at the path first ([TransportFiles.createEmpty]), and fails its fold
-                    // if it cannot.
-                    received.path?.let(::deleteDbBestEffort)
                     val left = leftFiles(listing, received.settled, departureCopies(generation))
                     // A generation no pointer ever named holds no base until this device's full send makes one, and one
                     // retired long ago has lost its files: neither shows a base, and nothing is missed. For any other, no
@@ -2243,17 +2270,6 @@ internal class DeltaSync(
         }
     }
 
-    private fun Received.isComplete(): Boolean = this is Received.Done && complete
-
-    /**
-     * The merged copy a finished [receive] left (see [Received.Done]), or — through [stop], which
-     * ends the attempt — the deferral for a receive that stopped before a base download.
-     */
-    private inline fun receivedPath(received: Received, stop: (Result<SyncOutcome>) -> Nothing): String? = when (received) {
-        Received.Deferred -> stop(deferred("downloading a base"))
-        is Received.Done -> received.path
-    }
-
     /** Ends a sync attempt before [what], a bulk transfer the network does not allow now. */
     private fun deferred(what: String, stage: DeferralStage = DeferralStage.RECEIVE): Result<SyncOutcome> {
         Log.info(TAG, "Sync: stopped before $what; it waits for a network that allows bulk transfers")
@@ -2375,6 +2391,7 @@ internal class DeltaSync(
             leaving = own to left
             testHook?.invoke(SyncHookPoint.BEFORE_LEAVING_JOIN, own)
         }
+        val bodiesSince = resetSince()
         val written = if (expectedRev != null) {
             val named = replaced?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
             // A pointer found but unusable (or changed): the generation it named is unknown, but this device's own is left by the
@@ -2383,7 +2400,7 @@ internal class DeltaSync(
             replaceGeneration(
                 cloud, expectedRev = expectedRev, retire = replaced ?: own, named = named, leaving = leaving, discarded = carried,
                 liveGenerations = setOfNotNull(readGeneration, replaced, own),
-                finishOnWin = { legacy.replaceOnReset(cloud) },
+                finishOnWin = { legacy.replaceOnReset(cloud) }, bodiesSince = bodiesSince,
             )
         } else {
             // Marked once a later sync reads the pointer naming the new generation, not on this creation's success.
@@ -2394,10 +2411,12 @@ internal class DeltaSync(
             val named = retire?.let(SyncPointer.Replaced::Generation) ?: SyncPointer.Replaced.Unknown
             replaceGeneration(
                 cloud, expectedRev = null, retire = retire, named = named, leaving = leaving, confirmOnWin = false,
-                finishOnWin = { legacy.replaceOnReset(cloud) },
+                finishOnWin = { legacy.replaceOnReset(cloud) }, bodiesSince = bodiesSince,
             )
         }
-        return when (written.valueOrElse { return it }) {
+        val outcome = written.valueOrElse { return it }
+        deleteState(SYNC_STATE_KS_RESET_SINCE)
+        return when (outcome) {
             Replaced.Won -> {
                 setState(SYNC_STATE_LAST_SYNCED_AT, clock.nowMillis().toString())
                 Result.Ok(Unit)
@@ -2411,6 +2430,14 @@ internal class DeltaSync(
                 }
             }
         }
+    }
+
+    /** When the reset under way was first tried ([SYNC_STATE_KS_RESET_SINCE]): now, unless a recent try did not succeed. */
+    private fun resetSince(): Long {
+        val now = clock.nowMillis()
+        state(SYNC_STATE_KS_RESET_SINCE)?.toLongOrNull()?.takeIf { now - it in 0..KS_BODY_FILE_REUSE_MS }?.let { return it }
+        setState(SYNC_STATE_KS_RESET_SINCE, now.toString())
+        return now
     }
 
     /** How [replaceGeneration]'s revision-checked pointer write ended. */
@@ -2458,11 +2485,12 @@ internal class DeltaSync(
         retireAfterReceive: Boolean = false,
         liveGenerations: Set<String> = emptySet(),
         finishOnWin: (suspend () -> Result<Unit>)? = null,
+        bodiesSince: Long? = null,
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
         join(generation, pointerRev = null, leaving = leaving)
-        sendFull(cloud, generation, exceptPath = null, asBase = true).valueOrElse { return it }
+        sendFirstBase(cloud, generation, bodiesSince).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)
         if (retire != null) stale.recordRetirePending(old = retire, new = generation, afterReceive = retireAfterReceive)
         testHook?.invoke(SyncHookPoint.BEFORE_POINTER_REPLACE, SYNC_POINTER_PATH)
@@ -3092,8 +3120,9 @@ internal class DeltaSync(
     /**
      * Joins [generation] ("Joining"): a new sync identity, and — in the same transaction — the cursors,
      * `sync_applied` (with its own names' listed times, [SYNC_STATE_KS_OWN_LISTED]), the outbox, the base cache and a
-     * pending send cleared, recording on and a full send
-     * due, so every write from then on is recorded and everything before it is in the full send. Every
+     * pending send cleared, recording on, and everything this device holds queued to be sent ([JoinQueueSql]), so every
+     * write from then on is recorded and everything before it is in the outbox. The receive that follows drops from it what
+     * the cloud has already ([OutboxPruneSql]); a new generation's first base ([sendFirstBase]) carries all of it. Every
      * saved send file goes afterwards ([sweepPendingFiles]), orphans included.
      *
      * [leaving] — the generation this device leaves after receiving from it, with the names that receive settled and the
@@ -3177,6 +3206,7 @@ internal class DeltaSync(
             db.sync_bookkeepingQueries.clearCursors()
             db.sync_bookkeepingQueries.clearApplied()
             db.sync_bookkeepingQueries.clearOutbox()
+            JoinQueueSql.statements.forEach { driver.execute(null, it, 0) }
             db.sync_bookkeepingQueries.setCapture(enabled = 1, fullPending = 1)
         }
         sweepPendingFiles()
@@ -3322,7 +3352,7 @@ internal class DeltaSync(
         val baseCopies = mutableMapOf<TransportFileName, MutableList<CloudFileEntry>>()
         for (entry in entries) {
             // Anything that does not match the pattern is not ours, and is ignored.
-            val name = (TransportFileName.parse(entry.name) ?: TransportFileName.parseSegment(entry.name))
+            val name = TransportFileName.parseAny(entry.name)
                 ?.takeIf { it.generation == generation || it.generation in trailingGenerations } ?: continue
             val target = when (name.kind) {
                 TransportFileKind.DELTA -> deltas
@@ -3401,7 +3431,7 @@ internal class DeltaSync(
         val pointerTime = pointers.map { it.serverModifiedMillis ?: return emptySet() }.min()
         return entries.mapNotNullTo(mutableSetOf()) { entry ->
             val modified = entry.serverModifiedMillis ?: return@mapNotNullTo null
-            TransportFileName.parse(entry.name)?.generation?.takeIf { modified < pointerTime }
+            TransportFileName.parseAny(entry.name)?.generation?.takeIf { modified < pointerTime }
         }
     }
 
@@ -3432,7 +3462,7 @@ internal class DeltaSync(
         if (predating.isEmpty()) return emptySet()
         val marked = excluded
         return entries.mapNotNullTo(mutableSetOf()) { entry ->
-            TransportFileName.parse(entry.name)
+            TransportFileName.parseAny(entry.name)
                 ?.takeIf { it.hash.length == TRANSPORT_HASH_HEX_DIGITS }
                 ?.generation
                 ?.takeIf { it != generation && it !in marked && it in predating }
@@ -3478,7 +3508,7 @@ internal class DeltaSync(
         val pairs = replaced.discarded + listOfNotNull(replaced.generation?.let { SyncPointer.Discard(it, pointer.generation) })
         for ((discarded, replacedBy) in pairs.distinct()) {
             if (discarded == pointer.generation) continue
-            if (entries.none { TransportFileName.parse(it.name)?.generation == discarded }) continue
+            if (entries.none { TransportFileName.parseAny(it.name)?.generation == discarded }) continue
             if (entries.any { it.name == StaleCloudFiles.markerName(discarded, replacedBy) }) continue
             Log.info(TAG, "Sync: generation $discarded, which a reset discarded for $replacedBy, has no marker of that reset; placing it")
             stale.markRetiredBestEffort(cloud, discarded, replacedBy = replacedBy)
@@ -3599,8 +3629,9 @@ internal class DeltaSync(
         for ((left, files) in listing.trailing.entries.sortedBy { it.key }) {
             val retiring = left in own
             // A receipt names only what this device received, so one placed while a listing shows none of the
-            // generation's files — a lagging listing hiding them — covers nothing a later listing shows.
-            if (!retiring && (!files.markable || files.names.isEmpty())) continue
+            // generation's files — a lagging listing hiding them — covers nothing a later listing shows. Segments alone,
+            // whose base was never sent, hold nothing to receive: the receipt lets them go.
+            if (!retiring && (!files.markable || files.names.isEmpty() && files.segments.isEmpty())) continue
             if (files.covered) {
                 // The receipts that count already name every listed file, and this sync's send has carried what this
                 // device received: its own retirement needs no receipt of its own.
@@ -3686,13 +3717,13 @@ internal class DeltaSync(
     /** What [receive] did. */
     private sealed interface Received {
         /**
-         * Merged what there was; [path] is the folded file when anything was fetched. [settled] names the listed files
+         * Merged what there was. [settled] names the listed files
          * the receive has accounted for — merged now or before, covered by a base merged now or a known one that lacks
          * nothing, or gone by the time they were downloaded — which is what a receive before leaving reports as seen
          * ([receiveBeforeLeaving]). [missed] is whether it knows of something it missed: a gap in a device's deltas, or a
          * listed file gone before its download. [sawBase] is whether the listing showed a base.
          */
-        class Done(val path: String?, val settled: Set<String>, val missed: Boolean, val sawBase: Boolean) : Received {
+        class Done(val settled: Set<String>, val missed: Boolean, val sawBase: Boolean) : Received {
             /** A generation the pointer names holds a base, so seeing none means a listing that does not show it yet. */
             val complete: Boolean get() = !missed && sawBase
         }
@@ -3718,8 +3749,7 @@ internal class DeltaSync(
 
     /**
      * "Receiving": decides what to fetch, validates and folds it into one temporary transport file,
-     * and merges that once. Returns the folded file's path when anything was fetched (the caller keeps
-     * it as a full send's except-file, then deletes it), or `null`.
+     * and merges that once.
      *
      * Right before each base it would download, and before each few of its segments, [bulkTransferAllowed] is asked; once
      * it says no, the receive stops with [Received.Deferred], discarding what it folded so far — that merge runs only at the
@@ -3765,7 +3795,6 @@ internal class DeltaSync(
         val fetchedBases = mutableListOf<BaseCoverage>()
         val accumulator = FileIO.join(tempDir, "ks-receive.db")
         var accumulatorCreated = false
-        var succeeded = false
 
         // A listed file that is gone by the time it is downloaded (garbage-collected, and the listing
         // not caught up yet) counts as not listed: the cursor stops below it unless a base this receive
@@ -3775,7 +3804,6 @@ internal class DeltaSync(
         // Bases there while a segment of theirs is not: taken as not listed too, but never as accounted for.
         val incomplete = mutableSetOf<TransportFileName>()
         // The files folded in, where they are.
-        val foldedPaths = mutableListOf<String>()
         // What this device knew of the listed bases before this receive, for [Received.Done.settled].
         val knownBefore = cache.values.toList()
 
@@ -3787,7 +3815,6 @@ internal class DeltaSync(
             setPhase(SyncPhase.MERGING)
             val path = checkNotNull(downloads.pathFor(name))
             TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false)
-            foldedPaths += path
         }
 
         // A base already downloaded in this sync (before a rejoin) costs no transfer.
@@ -3897,7 +3924,6 @@ internal class DeltaSync(
                     }
                     seq
                 }.filter { (device, seq) -> seq > (cursor[device] ?: 0L) }
-                TransportFiles.recordHeld(accumulator, foldedPaths)
                 mergeFolded(accumulator, merged, cursorUpdates).valueOrElse { return it }
             } else if (state(SYNC_STATE_INDEX_PENDING) != null) {
                 // An earlier merge committed but its indexing failed: retry it now.
@@ -3917,7 +3943,7 @@ internal class DeltaSync(
                 listing.bases.keys.filter { name -> knownBefore.any { it.name == name.fileName && !lacks(it) } }.mapTo(this) { it.fileName }
             }
             // The listing's time, not the receive's end: what appeared since the listing was not seen.
-            val done = Received.Done(if (accumulatorCreated) accumulator else null, settled, missed = gapsRemain || gone.isNotEmpty() || incomplete.isNotEmpty(), sawBase)
+            val done = Received.Done(settled, missed = gapsRemain || gone.isNotEmpty() || incomplete.isNotEmpty(), sawBase)
             if (done.complete && listing.serverNow != null) {
                 db.transaction {
                     setState(SYNC_STATE_KS_RECEIVED_SERVER_AT, "$receivedPrefix${listing.serverNow}")
@@ -3925,12 +3951,11 @@ internal class DeltaSync(
                 }
             }
             testHook?.invoke(SyncHookPoint.AFTER_RECEIVE, if (accumulatorCreated) accumulator else "")
-            succeeded = true
             return Result.Ok(done)
         } finally {
             // Best effort, as in [syncAttempt]: a failure unwinding through here (a failure to record a copy a download
             // reached, say) reaches the caller as itself. The next fold file's creation deletes what is left first.
-            if (!succeeded && accumulatorCreated) deleteDbBestEffort(accumulator)
+            if (accumulatorCreated) deleteDbBestEffort(accumulator)
         }
     }
 
@@ -4380,9 +4405,9 @@ internal class DeltaSync(
      */
     private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>): Result<Unit> {
         val statements = buildList {
-            addAll(MergeSql.transportFolded)
+            addAll(MergeSql.transport)
             // Local changes the merge has overwritten or matched are not sent again.
-            addAll(OutboxPruneSql.foldedStatements)
+            addAll(OutboxPruneSql.statements)
             for (name in merged.distinct()) {
                 // Only names that parsed (lowercase hex, digits, '-' and '.') reach SQL.
                 checkNotNull(TransportFileName.parse(name)) { "Malformed name" }
@@ -4598,32 +4623,94 @@ internal class DeltaSync(
 
     // ---- Step 4: sending ----
 
-    /** Whether [send] would make the full send (one is due) rather than an ordinary delta. */
+    /**
+     * Whether what is to be sent includes what this device held when it joined, all of which is in the outbox
+     * ([JoinQueueSql]), and so may be large.
+     */
     private fun sendIsFull(): Boolean = db.sync_bookkeepingQueries.captureState().executeAsOne().full_pending == 1L
 
-    /** "Sending": the full send while one is due, otherwise an ordinary delta. Returns what was sent. */
-    private suspend fun send(cloud: CloudStorage, generation: String, exceptPath: String?): Result<TransportFileName?> {
-        return if (sendIsFull()) {
-            sendFull(cloud, generation, exceptPath, asBase = false)
-        } else {
-            sendDelta(cloud, generation)
+    /** The [files] a send uploaded, and whether they hold [all] there was to send. */
+    private class Sent(val files: List<TransportFileName>, val all: Boolean)
+
+    /**
+     * "Sending": sends the outbox as it is now, in as many deltas as [sendLimits] makes of it — one, nearly always — each committed
+     * before the next is built, so what an interruption leaves is only what has not been sent. A body too large for a delta
+     * goes into a body file first ([BodyUploader]). Once all of it is sent, so is what a join queued. Returns what was sent: not [Sent.all]
+     * when a body kept changing while it was uploaded, so that it and the rows after it are left to the next sync.
+     */
+    private suspend fun sendDeltas(cloud: CloudStorage, generation: String, listing: Listing): Result<Sent> {
+        val sent = mutableListOf<TransportFileName>()
+        val full = sendIsFull()
+        val until = db.sync_bookkeepingQueries.lastOutboxSeq().executeAsOne().seq ?: 0L
+        val usable = listing.bodyFiles.values.filter(::isReusable).mapNotNullTo(mutableSetOf()) { BodyFileName.parse(it.name) }
+        var uploads = 0
+        while (db.sync_bookkeepingQueries.outboxNonEmptyUpTo(until).executeAsOne()) {
+            currentCoroutineContext().ensureActive()
+            setPhase(SyncPhase.PREPARING)
+            val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), lastSeq() + 1, clock.nowMillis())
+            val plain = FileIO.join(tempDir, "ks-send.db")
+            val export = buildDelta(plain, meta, usable).valueOrElse { return it } ?: break
+            if (export.bodiesNeeded.isNotEmpty()) {
+                deleteDbBestEffort(plain)
+                // More than once in a row only when a body changed while it was uploaded.
+                if (uploads++ == MAX_BODY_UPLOADS_PER_DELTA) {
+                    Log.warn(TAG, "Sync: the bodies to send keep changing; the next sync sends them")
+                    return Result.Ok(Sent(sent, all = false))
+                }
+                setPhase(SyncPhase.UPLOADING)
+                usable += bodyUploader.upload(cloud, export.bodiesNeeded, usable, sendLimits).valueOrElse { return it }
+                continue
+            }
+            uploads = 0
+            val name = recordAndUpload(
+                cloud, plain, meta, export.highWaterSeq, full,
+                empty = export.rowCounts.values.all { it == 0L }, leftOut = export.leftOut,
+            ).valueOrElse { return it }
+            if (name != null) sent += name
+        }
+        if (full) db.sync_bookkeepingQueries.clearFullPending()
+        return Result.Ok(Sent(sent, all = true))
+    }
+
+    /**
+     * Writes the next delta to [plain], of as much of the outbox as fits [sendLimits]; `null` for an empty outbox. How much
+     * that is, is estimated from the rows and then judged by the file: one that came out too large is built again of less.
+     */
+    private fun buildDelta(plain: String, meta: TransportMeta, usable: Set<BodyFileName>): Result<DeltaExport?> {
+        val limits = sendLimits
+        // The file is larger than its rows: pages are not full, and the feeds and tags have indexes.
+        var target = limits.unpacked / 4 * 3
+        try {
+            while (true) {
+                val export = DeltaExporter.exportDelta(localDbPath, plain, meta, DeltaScope(target, limits.inlineBody, usable)) ?: return Result.Ok(null)
+                if (export.bodiesNeeded.isNotEmpty() || export.keys <= 1) return Result.Ok(export)
+                val excess = limits.excessOf(plain)
+                if (excess <= 1.0) return Result.Ok(export)
+                target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.error(TAG, "Building the delta failed", e)
+            // Best effort ([deleteDbBestEffort]): the delta's own failure is returned. The next export deletes what is
+            // left at [plain] first ([TransportFiles.createEmpty]).
+            deleteDbBestEffort(plain)
+            return Result.Err(CloudStorageException("Building the delta failed: ${e.message}"))
         }
     }
 
     /**
-     * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every exposed
-     * article with its body ([HiddenArticleSql.queueAllStatement]), since one exposed back then changes in no later merge,
-     * and every feed identity edge, since a joining device's full send left out those only its own fold had found. A
-     * receiver that has an edge records nothing. A full send carries all of it by itself.
+     * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every feed
+     * identity edge, since a joining device's full send left out those only its own fold had found. A receiver that has an
+     * edge records nothing. A join of this build queues all of them by itself ([JoinQueueSql]).
      */
     private fun queueCatchUpOnce(generation: String) {
         if (state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(generation)) return
         db.transaction {
             if (!sendIsFull()) {
-                driver.execute(null, HiddenArticleSql.queueAllStatement, 0)
                 driver.execute(null, "INSERT INTO sync_outbox (tbl, pk, pk2) SELECT 'feed_edges', a, b FROM ks_feed_edge", 0)
             }
-            setCaughtUp(generation)
+            setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
         }
     }
 
@@ -4676,125 +4763,165 @@ internal class DeltaSync(
     /** What `ks_catch_up_queued` holds once this device has caught up in [generation]: not after an earlier build joined it again. */
     private fun caughtUp(generation: String): String = "$generation|${state(SYNC_STATE_KS_DEVICE_ID)}"
 
-    private fun setCaughtUp(generation: String) {
-        setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
-        HiddenArticleSql.noteAllStatements.forEach { driver.execute(null, it, 0) }
-    }
+    /** Whether the body file [entry] is young enough for something new to rely on it: far from being deleted as unused. */
+    private fun isReusable(entry: CloudFileEntry): Boolean = entry.serverAgeMillis.let { it != null && it <= KS_BODY_FILE_REUSE_MS }
 
     /**
-     * Queues the bodies of the articles an earlier build, run since this one last caught up in this generation, exposed
-     * without sending them ([HiddenArticleSql.queueUnnotedStatement]). Once per start, since no other build runs while this
-     * one does, and before anything is merged. An article exposed here between two syncs is queued again, which costs one more send.
+     * The body files a new generation may name for the bodies held here: those listed and young enough, made no earlier than
+     * [since] if given (a reset's first try). Nothing is listed while this device knows of no place.
      */
-    private fun queueMissedByEarlierBuildOnce() {
-        if (checkedForEarlierBuild) return
-        val generation = ownGeneration()
-        // Otherwise a full send or [queueCatchUpOnce] is due, which carry them all.
-        if (generation != null && !sendIsFull() && state(SYNC_STATE_KS_CATCH_UP_QUEUED) == caughtUp(generation)) {
-            db.transaction {
-                driver.execute(null, HiddenArticleSql.queueUnnotedStatement, 0)
-                HiddenArticleSql.noteAllStatements.forEach { driver.execute(null, it, 0) }
-            }
-        }
-        checkedForEarlierBuild = true
-    }
-
-    private suspend fun sendDelta(cloud: CloudStorage, generation: String): Result<TransportFileName?> =
-        sendFitting { withoutHiddenBodies -> sendDelta(cloud, generation, withoutHiddenBodies) }
-
-    /**
-     * [send], and once more without any hidden body ([HiddenArticleSql.ALL]) when its file is too large: the way out the
-     * user is told, a shorter retention, only just deleted the articles in the way.
-     */
-    private inline fun sendFitting(send: (withoutHiddenBodies: Boolean) -> Result<TransportFileName?>): Result<TransportFileName?> {
-        val sent = send(false)
-        if ((sent as? Result.Err)?.exception !is CloudDataTooLargeException) return sent
-        Log.warn(TAG, "Sync: building the file to send again without the bodies of deleted articles")
-        return send(true)
-    }
-
-    private suspend fun sendDelta(cloud: CloudStorage, generation: String, withoutHiddenBodies: Boolean): Result<TransportFileName?> {
-        setPhase(SyncPhase.PREPARING)
-        val plain = FileIO.join(tempDir, "ks-send.db")
-        val n = lastSeq() + 1
-        val meta = TransportMeta(generation, TransportFileKind.DELTA, deviceId(), n, clock.nowMillis())
-        val export = try {
-            DeltaExporter.exportDelta(localDbPath, plain, meta, withoutHiddenBodies)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.error(TAG, "Building the delta failed", e)
-            // Best effort ([deleteDbBestEffort]): the delta's own failure is returned. The next export deletes what is
-            // left at [plain] first ([TransportFiles.createEmpty]).
-            deleteDbBestEffort(plain)
-            return Result.Err(CloudStorageException("Building the delta failed: ${e.message}"))
-        } ?: return Result.Ok(null)
-        return recordAndUpload(
-            cloud, plain, meta, export.highWaterSeq, full = false,
-            empty = export.rowCounts.values.all { it == 0L }, leftOut = export.leftOut,
+    private suspend fun reusableBodyFiles(cloud: CloudStorage, since: Long?): Result<Set<BodyFileName>> {
+        if (!db.sync_bookkeepingQueries.hasBodyLocations().executeAsOne()) return Result.Ok(emptySet())
+        val entries = cloud.list("").valueOrElse { return it }
+        return Result.Ok(
+            entries.filter(::isReusable).mapNotNull { BodyFileName.parse(it.name) }.filterTo(mutableSetOf()) { since == null || it.createdAt >= since },
         )
     }
 
     /**
-     * The full send: from a `VACUUM INTO` copy, leaving out rows identical to [exceptPath]'s. As a base
-     * ([asBase] — the first device's, a reset's) it covers its own delta `1` through its vector and is
-     * uploaded even when empty, since a pointer must always name a generation that has a base.
+     * Sends everything this device holds as the first base of [generation], which it has just joined (the first device's, a
+     * reset's): the bodies into body files, then the articles in segments, and last the base itself, the directory that names
+     * the segments and holds everything else — so no file names what is not in the cloud, and a stop before the last one
+     * leaves no base at all. The next try, in yet another generation, takes over the body files. The rows are all from one
+     * snapshot; a change made after it is in the outbox. The base covers its own delta `1` through its vector and is uploaded
+     * even when empty, since a pointer must always name a generation that has a base.
+     *
+     * @param bodiesSince see [reusableBodyFiles].
      */
-    private suspend fun sendFull(cloud: CloudStorage, generation: String, exceptPath: String?, asBase: Boolean): Result<TransportFileName?> {
+    private suspend fun sendFirstBase(cloud: CloudStorage, generation: String, bodiesSince: Long? = null): Result<TransportFileName?> {
         setPhase(SyncPhase.PREPARING)
         val plain = FileIO.join(tempDir, "ks-send.db")
-        val copy = FileIO.join(tempDir, "ks-full-copy.db")
+        val snapshotPath = FileIO.join(tempDir, "ks-first-base.db")
         val device = deviceId()
         val n = lastSeq() + 1
-        val kind = if (asBase) TransportFileKind.BASE else TransportFileKind.DELTA
-        val meta = TransportMeta(generation, kind, device, n, clock.nowMillis())
-        // As a base, it is its device's first file (a join has just reset ks_last_seq): its own chain entry carries its
+        val meta = TransportMeta(generation, TransportFileKind.BASE, device, n, clock.nowMillis())
+        // It is its device's first file (a join has just reset ks_last_seq): its own chain entry carries its
         // name without the hash, which its content decides, and a random UUID (TransportChain.ownEntry).
-        val vector = if (asBase) {
-            check(n == 1L) { "A full send uploaded as a base must be its device's first file" }
-            listOf(VectorHead(device, n, TransportChain.ownEntry(TransportChain.origin(device), meta.namePrefix, newId())))
-        } else {
-            emptyList()
-        }
+        check(n == 1L) { "A new generation's base must be its device's first file" }
+        val vector = listOf(VectorHead(device, n, TransportChain.ownEntry(TransportChain.origin(device), meta.namePrefix, newId())))
         try {
-            try {
-                DeltaExporter.copyForFullSend(localDbPath, copy)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                return fullSendFailed(e, plain)
-            }
-            return sendFitting { withoutHiddenBodies ->
-                val export = try {
-                    DeltaExporter.exportFull(copy, plain, meta, exceptPath, vector, withoutHiddenBodies)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    return fullSendFailed(e, plain)
-                }
-                recordAndUpload(
-                    cloud, plain, meta, export.highWaterSeq, full = true,
-                    empty = !asBase && export.rowCounts.values.all { it == 0L },
-                    leftOut = export.leftOut,
-                    // The upload may take an hour, or be killed: the copy of the whole database does not stay for it.
-                    onReady = { deleteDbBestEffort(copy) },
-                )
-            }.onOk {
+            val bodies = bodyUploader.Run(cloud, reusableBodyFiles(cloud, bodiesSince).valueOrElse { return it }, sendLimits)
+            sendHeldBodies(bodies).valueOrElse { return it }
+            setPhase(SyncPhase.PREPARING)
+            val snapshot = building(plain) { BaseExporter.snapshot(localDbPath, snapshotPath, meta, vector, bodies.usable) }.valueOrElse { return it }
+            sendLeftovers(bodies, snapshotPath).valueOrElse { return it }
+            val parts = sendSegments(cloud, snapshotPath, meta.copy(kind = TransportFileKind.SEGMENT)).valueOrElse { return it }
+            setPhase(SyncPhase.PREPARING)
+            building(plain) { BaseExporter.directory(snapshotPath, plain, meta, parts) }.valueOrElse { return it }
+            deleteDbBestEffort(snapshotPath)
+            return recordAndUpload(cloud, plain, meta, snapshot.highWaterSeq, full = true, empty = false, leftOut = snapshot.leftOut).onOk {
                 // A new generation's base: it carries all [queueCatchUpOnce] would queue.
-                if (asBase) db.transaction { setCaughtUp(generation) }
+                setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
             }
         } finally {
-            // Best effort ([deleteDbBestEffort]), as in [fullSendFailed]: the full send's own outcome stands. The next
-            // copy and export delete what is left at their paths first ([DeltaExporter.copyForFullSend],
-            // [TransportFiles.createEmpty]).
-            deleteDbBestEffort(copy)
+            // Best effort ([deleteDbBestEffort]): the send's own outcome stands. The next snapshot deletes what is left at
+            // its path first ([TransportFiles.createEmpty]).
+            deleteDbBestEffort(snapshotPath)
         }
     }
 
-    private fun fullSendFailed(cause: Throwable, plain: String): Result.Err {
-        Log.error(TAG, "Building the full send failed", cause)
-        deleteDbBestEffort(plain)
-        return Result.Err(CloudStorageException("Building the full send failed: ${cause.message}"))
+    /**
+     * Hands every body held here to [bodies], those of visible articles first and the newest first, so that a device that
+     * fetches only those needs few files.
+     */
+    private suspend fun sendHeldBodies(bodies: BodyUploader.Run): Result<Unit> {
+        setPhase(SyncPhase.UPLOADING)
+        for (visible in listOf(articleVisibleSql(), "NOT ${articleVisibleSql()}")) {
+            var before = Long.MAX_VALUE
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = driver.executeQuery(
+                    null,
+                    "SELECT rowid, id, body_hash, LENGTH(CAST(COALESCE(content, summary) AS BLOB)) FROM articles " +
+                        "WHERE rowid < ? AND held_body_hash = body_hash AND (content IS NOT NULL OR summary IS NOT NULL) AND $visible " +
+                        "ORDER BY rowid DESC LIMIT $BODY_PAGE",
+                    { cursor ->
+                        QueryResult.Value(
+                            buildList {
+                                while (cursor.next().value) {
+                                    add(cursor.getLong(0)!! to NeededBody(cursor.getString(1)!!, cursor.getString(2)!!, cursor.getLong(3) ?: 0L))
+                                }
+                            },
+                        )
+                    },
+                    1,
+                ) { bindLong(0, before) }.value
+                bodies.add(page.map { it.second }).valueOrElse { return it }
+                before = page.lastOrNull()?.first ?: break
+            }
+        }
+        return bodies.flush()
+    }
+
+    /** Uploads the texts the snapshot found in no body file — changed or added while the others went up —, and records their places in it. */
+    private suspend fun sendLeftovers(bodies: BodyUploader.Run, snapshotPath: String): Result<Unit> {
+        val leftovers = building(snapshotPath) { BaseExporter.leftovers(snapshotPath) }.valueOrElse { return it }
+        if (leftovers.isEmpty()) return Result.Ok(Unit)
+        for ((hash, _) in leftovers) {
+            val texts = building(snapshotPath) { BaseExporter.readLeftovers(snapshotPath, listOf(hash)) }.valueOrElse { return it }
+            // Its article is made to name what it holds by the next try ([BodyUploader]).
+            if (texts.any { !it.matches }) return Result.Err(CloudStorageException("An article does not hold the body it names"))
+            bodies.addStored(texts).valueOrElse { return it }
+        }
+        bodies.flush().valueOrElse { return it }
+        return building(snapshotPath) { BaseExporter.placeLeftovers(snapshotPath, localDbPath, bodies.usable) }
+    }
+
+    /** Cuts the articles of the snapshot into segments of at most [sendLimits], uploads them, and returns them. */
+    private suspend fun sendSegments(cloud: CloudStorage, snapshotPath: String, meta: TransportMeta): Result<List<BasePart>> {
+        val plain = FileIO.join(tempDir, "ks-segment.db")
+        val gz = "$plain.gz"
+        val limits = sendLimits
+        val parts = mutableListOf<BasePart>()
+        var after: String? = null
+        // The file is larger than its rows; how much, one segment tells the next.
+        var target = limits.unpacked / 4 * 3
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                setPhase(SyncPhase.PREPARING)
+                val export = building(plain) { BaseExporter.segment(snapshotPath, plain, meta, after, target) }.valueOrElse { return it } ?: break
+                val excess = building(plain) {
+                    Gzip.compressFile(plain, gz)
+                    maxOf(fileSize(plain).toDouble() / limits.unpacked, fileSize(gz).toDouble() / limits.packed)
+                }.valueOrElse { return it }
+                if (excess > 1.0 && export.rows > 1) {
+                    target = minOf((target / excess * 0.8).toLong(), target / 4 * 3)
+                    continue
+                }
+                // One article alone. A base naming a segment no device takes would keep every device from joining.
+                if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.PART.packed) {
+                    Log.error(TAG, "Sync: a segment to send is ${fileSize(plain)} bytes, ${fileSize(gz)} packed, more than a device accepts")
+                    return Result.Err(CloudDataTooLargeException("A segment to send is larger than a device accepts"))
+                }
+                val name = building(plain) {
+                    meta.fileName(checkNotNull(ContentDigest.sha256File(plain)) { "The segment cannot be read" })
+                }.valueOrElse { return it }
+                setPhase(SyncPhase.UPLOADING)
+                testHook?.invoke(SyncHookPoint.BEFORE_SEGMENT_UPLOAD, name.fileName)
+                cloud.createOnce(name.fileName, gz).valueOrElse { return it }
+                testHook?.invoke(SyncHookPoint.AFTER_SEGMENT_UPLOAD, name.fileName)
+                // Its rows are this device's own: a base that names it has nothing in it to receive.
+                db.sync_bookkeepingQueries.insertApplied(name.fileName)
+                parts += BasePart(name, fileSize(gz), export.rows)
+                after = export.lastId
+            }
+            return Result.Ok(parts)
+        } finally {
+            deleteDbBestEffort(plain)
+            deleteBestEffort(gz)
+        }
+    }
+
+    /** What [build] returns; a failure of it is logged, and what it leaves at [path] deleted. */
+    private fun <T> building(path: String, build: () -> T): Result<T> = try {
+        Result.Ok(build())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Log.error(TAG, "Building the first base failed", e)
+        deleteDbBestEffort(path)
+        Result.Err(CloudStorageException("Building the first base failed: ${e.message}"))
     }
 
     /**
@@ -4804,7 +4931,6 @@ internal class DeltaSync(
      * committed at once.
      *
      * @param leftOut what the file leaves out ([recordLeftOut]), recorded no later than its outbox entries go.
-     * @param onReady run once nothing can ask for the file to be built again, before the upload.
      */
     private suspend fun recordAndUpload(
         cloud: CloudStorage,
@@ -4814,7 +4940,6 @@ internal class DeltaSync(
         full: Boolean,
         empty: Boolean,
         leftOut: List<DeltaExportSql.LeftOut>,
-        onReady: () -> Unit = {},
     ): Result<TransportFileName?> {
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
         if (empty) {
@@ -4823,7 +4948,6 @@ internal class DeltaSync(
             deleteDbBestEffort(plain)
             db.transaction {
                 highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
-                if (full) db.sync_bookkeepingQueries.clearFullPending()
                 recordLeftOut(leftOut)
             }
             return Result.Ok(null)
@@ -4859,8 +4983,7 @@ internal class DeltaSync(
             deleteBestEffort(pending)
             return Result.Err(CloudDataTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
-        onReady()
-        // Only now: a base refused above is built again under another name, or not sent at all.
+        // Only now: a base refused above is not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
         val attempt = SendAttempt(meta.number, name, highWaterSeq, full)
         db.transaction {
@@ -4876,33 +4999,11 @@ internal class DeltaSync(
      * Steps 3–4 of "Sending": uploads [pending] under [attempt]'s name and commits what it covered. A failure leaves
      * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
      * sends the same file again (step 0).
-     *
-     * A conflict from `create` is taken to mean the file is already there (the same name is the same content) only once
-     * `metadata` finds it: a storage can answer a conflict when it wrote nothing (a lock, a throttled or refused write),
-     * and committing then would drop changes that never reached the cloud. A lookup that lags behind the write and
-     * answers "absent" only postpones the send to the next sync.
      */
     private suspend fun uploadAndCommit(cloud: CloudStorage, attempt: SendAttempt, pending: String): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
-        when (val created = cloud.create(cloudPathOf(name), pending)) {
-            is Result.Ok -> Unit
-            is Result.Err -> if (created.exception is SyncConflictException) {
-                when (val found = cloud.metadata(cloudPathOf(name))) {
-                    is Result.Err -> {
-                        Log.error(TAG, "Sync: upload of $name conflicted and looking it up failed: ${found.exception.message}")
-                        return found
-                    }
-                    is Result.Ok -> if (found.value == null) {
-                        Log.error(TAG, "Sync: upload of $name conflicted, but no file of that name is there")
-                        return Result.Err(CloudStorageException("The upload of $name conflicted, but no file of that name is there"))
-                    }
-                }
-            } else {
-                Log.error(TAG, "Sync: upload of $name failed: ${created.exception.message}")
-                return created
-            }
-        }
+        cloud.createOnce(name, pending).valueOrElse { return it }
         testHook?.invoke(SyncHookPoint.AFTER_SEND_UPLOAD, name)
         db.transaction {
             attempt.highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
@@ -4910,7 +5011,8 @@ internal class DeltaSync(
             db.sync_bookkeepingQueries.insertApplied(name)
             addOwnWritten(name)
             db.sync_bookkeepingQueries.upsertCursor(attempt.name.device, attempt.number)
-            if (attempt.full) db.sync_bookkeepingQueries.clearFullPending()
+            // Of the deltas after a join only the last does ([sendDeltas]).
+            if (attempt.name.kind == TransportFileKind.BASE) db.sync_bookkeepingQueries.clearFullPending()
             deleteState(SYNC_STATE_KS_ATTEMPT)
         }
         testHook?.invoke(SyncHookPoint.AFTER_SEND_COMMIT, name)
@@ -4970,14 +5072,17 @@ internal class DeltaSync(
         // party and no garbage collection's reason or victim: its vector has no chain ([TransportFiles.fold] refuses
         // it), so it would never be dominated, and every fold would stop on it. It is received by name ([asMet]); the
         // deltas it names stay uncovered here, so the next fold takes them in.
-        fun listedKnown() = listing.bases.keys.mapNotNull { cache[it.fileName] }.filterNot { it.earlierFormat || it.nameOnly }
+        fun listedAll() = listing.bases.keys.mapNotNull { cache[it.fileName] }.filterNot { it.earlierFormat || it.nameOnly }
+        // Nor is one while a segment it names is not listed as it was uploaded: what it covers is not all there.
+        fun listedKnown() = listedAll().filter(listing::isWhole)
         fun nonDominated(bases: List<BaseCoverage>) = bases.filter { b -> bases.none { it.dominates(b, listing::seen) } }
         fun uncovered(bases: List<BaseCoverage>) = listing.deltaNames.filter { d -> bases.none { it.covers(d, listing.seen(d)) } }
         fun thresholdMet(bases: List<BaseCoverage>): Boolean {
             val pending = uncovered(bases)
             if (pending.isEmpty()) return false
             if (pending.size >= KS_COMPACT_MIN_DELTAS) return true
-            val largestBase = listing.bases.values.maxOfOrNull { it.size } ?: return true
+            // With its segments: the base alone is only their directory.
+            val largestBase = listing.bases.maxOfOrNull { (name, entry) -> entry.size + (cache[name.fileName]?.parts?.values?.sum() ?: 0L) } ?: return true
             val pendingSize = pending.sumOf { listing.deltas[it]?.size ?: 0L }
             return pendingSize >= KS_COMPACT_MAX_DELTA_RATIO * largestBase
         }
@@ -5004,7 +5109,7 @@ internal class DeltaSync(
                 }
             }
         }
-        collectGarbage(cloud, listing, listedKnown())
+        collectGarbage(cloud, listing, listedAll())
         return Result.Ok(Unit)
     }
 
@@ -5081,14 +5186,8 @@ internal class DeltaSync(
                 Gzip.compressFile(accumulator, gz)
                 return fileSize(gz) <= maxSendBytes
             }
-            var fitting = fits()
-            if (!fitting) {
-                // As a send ([sendFitting]).
-                TransportFiles.dropHiddenBodies(accumulator, HiddenArticleSql.ALL)
-                fitting = fits()
-            }
             // Not an error: the deltas and bases it would have replaced stay, so every device still receives everything.
-            if (!fitting) {
+            if (!fits()) {
                 Log.warn(TAG, "Folding skipped: the new base is ${fileSize(accumulator)} bytes, more than the $maxSendBytes a device accepts")
                 tooLargeToFold = generation
                 return Result.Ok(null)
@@ -5116,7 +5215,6 @@ internal class DeltaSync(
             // Best effort ([deleteDbBestEffort]): the fold's own outcome stands. The next fold's creation deletes what
             // is left at [accumulator] first ([TransportFiles.createEmpty]), and its compression overwrites [gz].
             deleteDbBestEffort(accumulator)
-            deleteDbBestEffort("$accumulator.compact")
             deleteBestEffort(gz)
         }
     }
@@ -5155,12 +5253,13 @@ internal class DeltaSync(
         // A base is the reason for deleting a file — another base it dominates, or a delta it covers — only once every
         // listed copy of it is old enough by the server's clock, so every other device's listing has had the grace
         // period to show it. A base this listing does not show (one this sync just folded) never is.
-        fun oldEnough(base: BaseCoverage): Boolean = listedCopiesOldEnough(listing.baseCopies[base.fileName].orEmpty())
+        // Nor is one a segment is missing from ([Listing.isWhole]).
+        fun mayReplace(base: BaseCoverage): Boolean = listing.isWhole(base) && listedCopiesOldEnough(listing.baseCopies[base.fileName].orEmpty())
         val deleted = mutableSetOf<String>()
         for (base in bases.sortedBy { it.name }) {
             currentCoroutineContext().ensureActive()
             val dominator = bases.firstOrNull {
-                it.name !in deleted && oldEnough(it) && it.dominates(base, listing::seen)
+                it.name !in deleted && mayReplace(it) && it.dominates(base, listing::seen)
             } ?: continue
             if (!exists(dominator)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, base.name)
@@ -5180,7 +5279,7 @@ internal class DeltaSync(
             // Every listed copy must also be old enough by the server's clock: a copy whose age is unknown, or one
             // written within the grace period (a clone's duplicate uploaded late, say), stays.
             if (!listedCopiesOldEnough(listing.copies[delta].orEmpty())) continue
-            val base = alive.firstOrNull { oldEnough(it) && it.coveredBefore(delta, listing.seen(delta), cutoff) } ?: continue
+            val base = alive.firstOrNull { mayReplace(it) && it.coveredBefore(delta, listing.seen(delta), cutoff) } ?: continue
             if (!exists(base)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, delta.fileName)
             val r = cloud.delete(cloudPathOf(delta.fileName))
@@ -5417,6 +5516,12 @@ internal class DeltaSync(
 
     private companion object {
         const val TAG = "Sync"
+
+        /** How often bodies are uploaded for one delta before it is left to the next sync. */
+        const val MAX_BODY_UPLOADS_PER_DELTA = 5
+
+        /** How many articles are looked at at once for bodies to send. */
+        const val BODY_PAGE = 1_000
 
         /** The suffix of a cached copy's revision ([revPath]). */
         const val CACHED_REV_SUFFIX = ".rev"

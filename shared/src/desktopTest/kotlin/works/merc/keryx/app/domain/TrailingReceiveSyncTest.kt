@@ -3667,6 +3667,32 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(c.db.hasFeed("fbLate"))
     }
 
+    /**
+     * The receipt lets a left generation's files go, so it waits until all that was received from there is sent on: not
+     * after a send that left rows behind because a body kept changing under it.
+     */
+    @Test
+    fun noReceiptIsPlacedWhileASendLeavesRowsUnsent() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val stop = a.keepChangingABody("fa")
+        val late = cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"))
+
+        now += KS_STALE_GENERATION_GRACE_MS + 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fbLate") && a.outbox().isNotEmpty())
+        assertFalse(receiptsNaming(cloud, g1, late), "what the late delta held is not sent on: ${cloud.names()}")
+
+        stop()
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.outbox().isEmpty())
+        assertTrue(receiptsNaming(cloud, g1, late), "sent on: ${cloud.names()}")
+    }
+
     /** Within the grace period the record stays even with nothing left to receive. */
     @Test
     fun theRecordStaysWhileTheLeftGenerationsFilesMayNotGo() = runTest {

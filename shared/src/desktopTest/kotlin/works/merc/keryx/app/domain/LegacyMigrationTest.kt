@@ -150,11 +150,13 @@ class LegacyMigrationTest {
         val base = cloud.transportNames().single { it.kind == TransportFileKind.BASE }
         assertEquals(setOf("lf1", "fa"), transportFeeds(cloud, base))
         assertEquals(base.generation, generationOf(cloud))
-        // Order: base, pointer, archive, stub.
-        assertEquals(4, cloud.written.size, "${cloud.written}")
-        assertEquals(listOf(base.fileName, "keryx-sync.json"), cloud.written.take(2))
-        assertTrue(isArchiveMadeAt(cloud.written[2], now), cloud.written[2])
-        assertEquals(CLOUD_DB_GZ_NAME, cloud.written[3])
+        // Order: bodies, segment, base, pointer, archive, stub.
+        assertEquals(6, cloud.written.size, "${cloud.written}")
+        assertNotNull(BodyFileName.parse(cloud.written[0]))
+        assertNotNull(TransportFileName.parseSegment(cloud.written[1]))
+        assertEquals(listOf(base.fileName, "keryx-sync.json"), cloud.written.subList(2, 4))
+        assertTrue(isArchiveMadeAt(cloud.written[4], now), cloud.written[4])
+        assertEquals(CLOUD_DB_GZ_NAME, cloud.written[5])
         assertMigrated(cloud, original, a)
 
         // The next sync is quiet: the pointer and keryx.db.gz are checked, nothing is downloaded.
@@ -1333,6 +1335,30 @@ class LegacyMigrationTest {
         b.syncOk()
         assertTrue(b.db.hasFeed("late"))
         assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+    }
+
+    /** As above, when the send ended with rows left because a body kept changing under it. */
+    @Test
+    fun aWriteOverTheStubStaysInPlaceWhileASendLeavesRowsUnsent() = slowTest {
+        val (cloud, _) = legacyCloud()
+        val a = device("a", cloud)
+        a.syncOk()
+        val stop = a.keepChangingABody("lf1")
+        cloud.put(CLOUD_DB_GZ_PATH, PreDeltaFiles.database(PreDeltaFiles.feed("late")))
+        val receives = a.repo.completedReceives.value.count
+
+        a.syncOk()
+
+        assertTrue(a.db.hasFeed("late") && a.outbox().isNotEmpty())
+        assertEquals(receives + 1, a.repo.completedReceives.value.count, "received everything, though it did not send it all")
+        assertFalse(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+        stop()
+        a.syncOk()
+        assertTrue(a.outbox().isEmpty())
+        assertTrue(PreDeltaFiles.isStub(cloud.bytesOf(CLOUD_DB_GZ_PATH)))
+        val b = device("b", cloud)
+        b.syncOk()
+        assertTrue(b.db.hasFeed("late"))
     }
 
     /** The first listing of the copies fails, so the first base goes out without what one found only after it holds. */

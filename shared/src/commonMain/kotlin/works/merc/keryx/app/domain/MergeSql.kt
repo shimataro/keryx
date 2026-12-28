@@ -458,7 +458,7 @@ object MergeSql {
     }
 
     /** Keeps where the file says the bodies of its articles are ([TransportSchema.BODY_LOCATIONS]). */
-    // A getter: [transport] and [transportFolded] are initialized from it.
+    // A getter: [transport] is initialized from it.
     val recordBodyLocations: String get() =
         "INSERT OR IGNORE INTO main.ks_body_location (hash, seq, count, pack) SELECT hash, seq, count, pack FROM cloud.body_locations"
 
@@ -477,16 +477,15 @@ object MergeSql {
      * collisions recorded as edges, then the same three parts for feeds and articles), folders, feeds,
      * the folder merge and the other three `mergeFeed*`, tags,
      * articles (with the `ks_search_pending` / `ks_search_awaiting_body` registrations around it),
-     * feed_tags, global_settings, main's own rows' identity edges again, and finally — for a transport file — the articles
-     * the merge exposed are queued with their bodies ([HiddenArticleSql.resendStatements]).
+     * feed_tags, global_settings, and main's own rows' identity edges again.
      */
-    private fun statements(preDelta: Boolean, folded: Boolean = false): List<String> =
+    private fun statements(preDelta: Boolean): List<String> =
         recordCloudRowEdges + recordMainRowEdges + V2IdentitySql.statements + FeedIdentitySql.statements(preDelta) +
             folders + listOf(
             feeds, mergeFeedFolder(preDelta), mergeFeedSortOrder, mergeFeedCustomTitle, mergeFeedDeletedAt,
         ) + tags + listOf(
             registerChangedBodies, registerAwaitingBodies, articles, registerNewBodies, feedTags, globalSettings,
-        ) + recordMainRowEdges + (if (preDelta) emptyList() else HiddenArticleSql.resendStatements(cloud = true, folded = folded))
+        ) + recordMainRowEdges
 
     /**
      * The merge statements for a pre-delta database migrated to the current local schema
@@ -503,11 +502,4 @@ object MergeSql {
      */
     val transport: List<String> =
         recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false) + recordBodyLocations
-
-    /**
-     * [transport] for a receive's fold of several files, on which `TransportFiles.recordHeld` was run: which bodies of
-     * exposed articles the cloud keeps is judged by the single files ([HiddenArticleSql.HELD]).
-     */
-    val transportFolded: List<String> =
-        recordCloudTransportEdges + recordCloudFeedEdges + statements(preDelta = false, folded = true) + recordBodyLocations
 }

@@ -16,7 +16,7 @@ import works.merc.keryx.app.platform.RawSqliteConnection
 
 /**
  * Apple driver: SQLDelight's [NativeSqliteDriver] over the system sqlite3 (FTS5 with the trigram
- * tokenizer and `VACUUM INTO` are present in every supported OS version; iOS 17.0 ships SQLite
+ * tokenizer is present in every supported OS version; iOS 17.0 ships SQLite
  * 3.39.5, so nothing newer can be relied on), which drives create/migrate off `PRAGMA user_version`
  * itself. `busy_timeout` and `foreign_keys` apply to every connection it opens, as on the other
  * platforms.

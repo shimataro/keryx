@@ -317,7 +317,7 @@ object StaleCloudFiles {
         // A receipt marker that does not count is no retirement, whatever the format of the files it names.
         val retiredByMarker = entries.mapNotNullTo(mutableSetOf()) { markerGeneration(it.name) }
         fun goes(entry: CloudFileEntry): Boolean {
-            val transport = TransportFileName.parse(entry.name)
+            val transport = TransportFileName.parseAny(entry.name)
             return if (transport != null) {
                 val markedByThisBuild = retired[transport.generation] ?: return false
                 markedByThisBuild ||

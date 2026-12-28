@@ -18,7 +18,7 @@ const val SETTINGS_TAB_UPDATES = "updates"
 
 /**
  * SQLite `busy_timeout`, applied everywhere the DB is opened (main driver, `DatabaseMerger`'s ATTACH
- * connection, `DeltaExporter`'s export connection and its `VACUUM INTO`). Lets a reader/writer wait out — rather than error
+ * connection, `DeltaExporter`'s and `BaseExporter`'s export connection). Lets a reader/writer wait out — rather than error
  * on `SQLITE_BUSY` against — the brief write lock held by an incremental FTS insert, a full index
  * rebuild, or a sync merge on another connection.
  */
@@ -152,8 +152,21 @@ const val SYNC_POINTER_MAX_BYTES = 64L * 1024
 const val SYNC_POINTER_DISCARDED_TRIM_BYTES = SYNC_POINTER_MAX_BYTES / 2
 
 /**
- * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build is to write per
- * file (4 MiB and 16 MiB), so that a later build can write larger files without older ones taking them for damaged.
+ * The size this device splits what it sends at, packed and unpacked: well under what every storage takes in one upload
+ * (`domain/SendLimits`). The one place to change it; never above [KS_RECEIVE_MAX_GZ_BYTES] and [KS_RECEIVE_MAX_BYTES].
+ */
+const val KS_SEND_MAX_GZ_BYTES = 4L * 1024 * 1024
+const val KS_SEND_MAX_BYTES = 16L * 1024 * 1024
+
+/**
+ * How long after the server last modified it a body file may still be named as the place of a body this device sends:
+ * well before the file may be deleted for not being named by anything.
+ */
+const val KS_BODY_FILE_REUSE_MS = 15 * MILLIS_PER_DAY
+
+/**
+ * The largest segment or body file a device accepts, as downloaded and unpacked. Four times what this build writes per
+ * file ([KS_SEND_MAX_GZ_BYTES], [KS_SEND_MAX_BYTES]), so that a later build can write larger files without older ones taking them for damaged.
  */
 const val KS_RECEIVE_MAX_GZ_BYTES = 16L * 1024 * 1024
 const val KS_RECEIVE_MAX_BYTES = 64L * 1024 * 1024
@@ -245,13 +258,6 @@ const val KS_RESUME_MAX_AGE_MS = 12 * MILLIS_PER_HOUR
  * never by a clock.
  */
 const val KS_STALE_GENERATION_GRACE_MS = 30 * MILLIS_PER_DAY
-
-/**
- * How long after its deletion the body of a deleted, unstarred article stays in the files this device writes: a device
- * that joins meanwhile has it should the article be seen again. Counted from `articles.deleted_at` to the file's creation
- * time, and not waited for where a file would otherwise be too large. See `HiddenArticleSql`.
- */
-const val KS_HIDDEN_BODY_GRACE_MS = 30 * MILLIS_PER_DAY
 
 /**
  * How old the pointer a sync read must be, by the server's clock, before that sync takes up an orphaned generation — one
@@ -499,8 +505,8 @@ const val SYNC_STATE_KS_POINTER_PENDING = "ks_pointer_pending"
 const val SYNC_STATE_KS_RECEIVED_SERVER_AT = "ks_received_server_at"
 
 /**
- * The generation and identity (`<generation>|<device id>`) under which this device has queued once what an earlier build
- * left unsent: the bodies of exposed articles (`HiddenArticleSql`) and feed identity edges (`DeltaExportSql.edgeStatements`).
+ * The generation and identity (`<generation>|<device id>`) under which this device has queued once the feed identity edges an
+ * earlier build may have left unsent (`DeltaExportSql.edgeStatements`).
  */
 const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
 
@@ -511,11 +517,10 @@ const val SYNC_STATE_KS_CATCH_UP_QUEUED = "ks_catch_up_queued"
 const val SYNC_STATE_KS_LEFT_OUT = "ks_left_out"
 
 /**
- * Followed by an article's id: the state in which this build last saw it exposed (`HiddenArticleSql`), its body then sent,
- * queued, or kept by the cloud. An earlier build writes none of these, so an exposed article in another state is one it
- * may have left unsent.
+ * When the first try of the reset under way was made (Unix millis, this device's clock), until one succeeds: a reset sends
+ * the bodies held here anew, and a later try takes over the body files made since.
  */
-const val SYNC_STATE_KS_EXPOSED_PREFIX = "ks_exposed_"
+const val SYNC_STATE_KS_RESET_SINCE = "ks_reset_since"
 
 /**
  * The key an earlier build records the end of its last receive under, by the device's own clock — which proves nothing

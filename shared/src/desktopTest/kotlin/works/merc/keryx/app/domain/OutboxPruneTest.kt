@@ -497,13 +497,14 @@ class OutboxPruneTest {
 
     @Test
     fun aBodyIsStillSentUntilTheCloudHasItsTextAndNotJustItsName() {
-        fun outboxAfter(vararg localArticle: String, cloudHasText: Boolean): List<String> {
+        fun outboxAfter(vararg localArticle: String, cloudHasText: Boolean, cloud: List<String> = emptyList()): List<String> {
             val local = TransportFixtures.localDb(TransportFixtures.feed("f1"), *localArticle)
             TransportFixtures.exec(local, "DELETE FROM sync_outbox", "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 1)")
             val transport = TransportFixtures.transportFile(
                 TransportFixtures.deltaName(TransportFixtures.DEV_A, 1),
                 TransportFixtures.feed("f1"),
                 if (cloudHasText) TransportFixtures.article("a1", "f1", content = "c") else TransportFixtures.article("a1", "f1", namesContent = "c"),
+                *cloud.toTypedArray(),
             )
             DatabaseMerger.mergeTransport(local.absolutePath, transport.absolutePath, MergeSql.transport + OutboxPruneSql.statements)
             return TransportFixtures.rows(local, OutboxPruneFixture.OUTBOX_QUERY)
@@ -511,6 +512,11 @@ class OutboxPruneTest {
         val held = TransportFixtures.article("a1", "f1", content = "c")
         assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false))
         assertEquals(emptyList(), outboxAfter(held, cloudHasText = true))
+        // Where the text is will do, but only if that is where all of it is.
+        val pack = BodyFileName(1, "ab".repeat(16))
+        val piece = placeRow(storedBody("c"), pack, seq = 0, count = 2)
+        assertEquals(listOf("articles|a1||1"), outboxAfter(held, cloudHasText = false, cloud = listOf(piece)))
+        assertEquals(emptyList(), outboxAfter(held, cloudHasText = false, cloud = listOf(piece, placeRow(storedBody("c"), pack, seq = 1, count = 2))))
         // A device without the named text has nothing the cloud lacks.
         assertEquals(emptyList(), outboxAfter(TransportFixtures.article("a1", "f1", namesContent = "c"), cloudHasText = false))
     }
