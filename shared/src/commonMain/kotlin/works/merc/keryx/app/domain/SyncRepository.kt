@@ -656,17 +656,17 @@ class SyncRepository(
      * ([AutoSyncScope.NO_BULK_TRANSFER]), returning [Result.Ok] and deferring the rest the same way;
      * [SyncTrigger.MANUAL] (the default) always runs in full, so a person who explicitly asked for a
      * sync always gets a real attempt.
-     * @param hiddenBodiesToo Fetches the texts of deleted articles as well, which otherwise stay in the cloud until the
-     * article is visible again: for a user about to leave this cloud storage ([countMissingTexts]).
-     * @param onlyOver The connection ([CompletedReceives.connection]) this sync was asked for, when it is meant for no other:
-     * the sync may have to wait, and another account may be connected once it can run. Then it does nothing, returning [Result.Ok].
+     * @param allTextsOver Fetches the texts of deleted articles as well, which otherwise stay in the cloud until the article
+     * is visible again: for a user about to leave this cloud storage ([countMissingTexts]). It is the connection
+     * ([CompletedReceives.connection]) the user chose that for, and the sync runs over no other: it may have to wait, and
+     * another account may be connected once it can run. Then it does nothing, returning [Result.Ok].
      * @return The synchronization result — a [SchemaVersionException] also for a sync that completed while a generation
      * this device left holds a file only a newer build can merge, left unseen ([SyncOutcome.CompletedNeedingUpdate]):
      * every sync returns it while that file awaits an update there — even when the listing omits it but it is found by
      * name, or its lookup fails — until it is merged or gone, or the app is updated; also while this device is back in that
      * generation (the pointer naming it again), and the self-repair of a retired generation whose sync replaced it.
      */
-    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL, hiddenBodiesToo: Boolean = false, onlyOver: Int? = null): Result<Unit> {
+    suspend fun sync(trigger: SyncTrigger = SyncTrigger.MANUAL, allTextsOver: Int? = null): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
         val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
@@ -700,7 +700,7 @@ class SyncRepository(
         return activityCenter.trackSync {
             mutex.withLock {
                 // Under the lock a change of the connection takes too, so it cannot change after this.
-                if (onlyOver != null && completedReceives.value.connection != onlyOver) {
+                if (allTextsOver != null && completedReceives.value.connection != allTextsOver) {
                     Log.info(TAG, "Sync skipped: the connection it was asked for is no longer the current one")
                     return@withLock Result.Ok(Unit)
                 }
@@ -714,7 +714,7 @@ class SyncRepository(
                 var completed = false
                 try {
                     // Stopped by a disconnect, which clears whatever this sync would have reported.
-                    val outcome = untilTornDown { syncLocked(hiddenBodiesToo, bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
+                    val outcome = untilTornDown { syncLocked(allTextsOver != null, bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer, or with rows left to send, did reach the cloud: as far as errors go it

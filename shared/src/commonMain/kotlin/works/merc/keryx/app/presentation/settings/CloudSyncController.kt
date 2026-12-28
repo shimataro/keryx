@@ -372,9 +372,7 @@ class CloudSyncController(
      * connection only ([connectionNumber]).
      */
     private suspend fun syncLoggingFailure(what: String, allTextsOver: Int? = null) {
-        runCatchingUnlessCancelled {
-            withContext(dispatcher) { syncRepository.sync(hiddenBodiesToo = allTextsOver != null, onlyOver = allTextsOver) }
-        }
+        runCatchingUnlessCancelled { withContext(dispatcher) { syncRepository.sync(allTextsOver = allTextsOver) } }
             .onFailure { e -> Log.error(TAG, "$what failed", e) }
     }
 

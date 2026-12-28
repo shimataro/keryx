@@ -176,7 +176,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         assertEquals(2L, c.repo.countMissingTexts())
 
-        assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true))
+        assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts())
         assertEquals("hidden", c.content("hidden"))
         assertEquals(1L, c.repo.countMissingTexts(), "the one the storage does not have either")
         assertTrue(c.outbox().isEmpty())
@@ -187,7 +187,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         val d = plainDevice("d", next)
         d.syncOk()
-        assertIs<Result.Ok<Unit>>(d.repo.sync(hiddenBodiesToo = true))
+        assertIs<Result.Ok<Unit>>(d.repo.syncForAllTexts())
         assertEquals("hidden", d.content("hidden"))
     }
 
@@ -205,11 +205,11 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
 
         val received = c.repo.completedReceives.value
-        assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true, onlyOver = before))
+        assertIs<Result.Ok<Unit>>(c.repo.sync(allTextsOver = before))
         assertEquals(1L, c.repo.countMissingTexts())
         assertEquals(received, c.repo.completedReceives.value, "no sync ran")
 
-        assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true, onlyOver = received.connection))
+        assertIs<Result.Ok<Unit>>(c.repo.sync(allTextsOver = received.connection))
         assertEquals("hidden", c.content("hidden"))
     }
 
@@ -232,7 +232,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             }
             now += 60_000
 
-            assertIs<Result.Ok<Unit>>(c.repo.sync(hiddenBodiesToo = true))
+            assertIs<Result.Ok<Unit>>(c.repo.syncForAllTexts())
             assertTrue(generation != generationOf(cloud), "replaced, earlierFormat=$earlierFormat")
             assertEquals(0L, c.repo.countMissingTexts(), "earlierFormat=$earlierFormat")
             assertEquals("hidden", c.content("hidden"))

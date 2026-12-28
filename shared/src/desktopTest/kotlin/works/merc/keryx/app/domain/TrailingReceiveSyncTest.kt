@@ -1401,7 +1401,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
                     cloud.queueMetadata(Result.Err(failure))
                 }
             }
-            val result = setup.c.repo.sync(hiddenBodiesToo = true)
+            val result = setup.c.repo.syncForAllTexts()
             assertEquals(1, failed, "the second part failed: $failure")
             assertIs<Result.Err>(result, "$result")
             assertEquals(if (failure in withNextStep) failure::class else SchemaVersionException::class, result.exception::class)
@@ -1426,7 +1426,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.plantMarker(g1)
         now += 60_000
         val receives = a.repo.completedReceives.value.count
-        assertIs<Result.Ok<Unit>>(a.repo.sync(hiddenBodiesToo = true))
+        assertIs<Result.Ok<Unit>>(a.repo.syncForAllTexts())
         assertTrue(generationOf(cloud) != g1, "replaced")
         assertTrue(a.db.hasFeed("fbLater"))
         assertFalse(a.db.hasFeed("fbOmitted"))
@@ -1457,7 +1457,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
                 omitted = file
             }
         }
-        assertIs<Result.Ok<Unit>>(a.repo.sync(hiddenBodiesToo = true))
+        assertIs<Result.Ok<Unit>>(a.repo.syncForAllTexts())
         val file = checkNotNull(omitted) { "the second part ran" }
         assertTrue(a.db.hasFeed("fnLater"))
         assertFalse(a.db.hasFeed("fnOmitted"))
@@ -1477,7 +1477,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         cloud.plantMarker(g1)
         now += 60_000
         val receives = a.repo.completedReceives.value.count
-        assertIs<Result.Ok<Unit>>(a.repo.sync(hiddenBodiesToo = true))
+        assertIs<Result.Ok<Unit>>(a.repo.syncForAllTexts())
         assertTrue(generationOf(cloud) != g1, "replaced")
         assertEquals(receives + 1, a.repo.completedReceives.value.count)
     }
