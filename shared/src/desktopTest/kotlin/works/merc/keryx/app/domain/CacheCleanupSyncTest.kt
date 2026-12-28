@@ -658,7 +658,7 @@ class CacheCleanupSyncTest {
         b.syncNow()
         // a's send fails, so a holds the deletion while its own sighting is still unsent.
         repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("offline"))) }
-        assertIs<Result.Err>(a.sync.repo.sync())
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.sync.repo.sync()).exception)
         cloud.clearQueues()
         assertEquals(PROTECTED, a.alive(), "precondition: a received the deletion")
         assertTrue(a.sync.outbox().isNotEmpty(), "precondition: a has not sent its sighting")
