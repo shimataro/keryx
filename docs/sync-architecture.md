@@ -2946,7 +2946,7 @@ article expired deletes it again by raising `deleted_cached_at`, and counts it a
   they would show an article this one hides. A `cached_at` written by a clock far ahead therefore stays, and keeps its article
   from expiring until then.
 
-What is still deleted everywhere (a cleanup by a shorter retention period, a deletion by an earlier version) is in "Sync: a cache cleanup by another retention period, or by an earlier version, deletes articles on every device" in
+What is still deleted everywhere (after a cleanup by a shorter retention period, say) is in "Sync: a cache cleanup by another retention period, or by an earlier version, deletes articles on every device" in
 [known-issues.md](known-issues.md#sync-a-cache-cleanup-by-another-retention-period-or-by-an-earlier-version-deletes-articles-on-every-device).
 
 Cleanup decides by `cached_at`, the last time an article was seen in its feed. The merge still keeps the newest
