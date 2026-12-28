@@ -2001,7 +2001,8 @@ receive before leaving and the receive afterwards end.
 
 **Status**: open. One of the cases below, a clock set ahead, needs nothing more, and occurs on a device that is
 connected and has received everything too. The others need a cache cleanup that ran before the device had received what the other devices hold, whose deletions are
-sent later. Either it ran with no cloud provider connected (or, on Windows and Linux, with a credential store that could not be
+sent later. For example, another device's longer retention period had not been sent yet when this one, connected, received and
+cleaned up; or the cleanup ran with no cloud provider connected (or, on Windows and Linux, with a credential store that could not be
 opened at startup, which reads as not connected; a store that opens but reports a read error counts as connected, so the
 cleanup waits for a sync); or, on Google Drive with no sync data in it yet, the device's first full send failed while another
 device created the sync data, and the lookup by name did not show it yet. `Expires over time` covers only the deletions made by

@@ -483,7 +483,7 @@ With no provider connected it always runs; what it deletes comes back once a syn
 Cleanup decides by the day (UTC) of `cached_at` (the last time the article was seen in its feed): an article expires once
 `cache_retention_days` whole days have passed since that day, so it is kept for up to a day longer than the setting. Sync
 carries a `cached_at` change only when its day changes, so devices agree on the day and not on the time; judged by the day,
-an article expires at the same moment on all that hold the same day. The starred and latest-10 protections are unaffected.
+an article expires at the same moment on all that hold the same day, given the same retention period and clocks that agree. The starred and latest-10 protections are unaffected.
 
 ## Favicon / Thumbnail
 

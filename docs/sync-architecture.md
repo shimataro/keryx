@@ -2953,7 +2953,8 @@ What is still deleted everywhere (after a cleanup by a shorter retention period,
 Cleanup decides by the day (UTC) of `cached_at`, the last time an article was seen in its feed: an unstarred article expires once
 `cache_retention_days` whole days have passed since that day, so it is kept for up to a day longer than the setting. The
 merge keeps the newest value, but a delta carries a `cached_at` change only when its day changes, so devices agree on the
-day and not on the time. Judged by the day, an article expires at the same moment on all that hold the same day. A device
+day and not on the time. Judged by the day, an article expires at the same moment on all that hold the same day, given
+the same retention period and clocks that agree. A device
 that has not received a later day yet may still delete the article, and that is undone once it has (above). Starred
 articles and the latest 10 per feed are kept regardless.
 

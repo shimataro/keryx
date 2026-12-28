@@ -70,7 +70,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   still used. Then the file goes once, as far as a device can see, no full copy of the sync data there has used it for at least about 30 days and
   no change still there does either when it is due to go (see "Bases and Garbage
   Collection" in [sync-architecture.md](sync-architecture.md)). When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
-- A device downloads the text of the articles it shows. That of deleted ones without a star is not asked for, though it can come along in a file with other
+- A device downloads the text of the articles it shows. That of deleted ones it does not show is not asked for, though it can come along in a file with other
   text, and Keryx tries to fetch it where it could otherwise be lost. If the text of an article the user opens is not on the
   device yet, it is fetched at once, over mobile data too; if it cannot be had, the reader says why and what to do.
 - Text that is not on this device does not move along when the user disconnects or switches provider: what the old storage has of it stays there. The
