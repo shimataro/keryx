@@ -72,6 +72,10 @@ CREATE INDEX idx_articles_published  ON articles(published_at DESC, created_at D
 -- The rows whose text has no hash yet, in rowid order (every key is NULL): normally none.
 CREATE INDEX idx_articles_body_unhashed ON articles(held_body_hash)
     WHERE held_body_hash IS NULL AND (content IS NOT NULL OR summary IS NOT NULL);
+-- The rows naming a body whose text is not here (held_body_hash holds an older one, or none), found by that body
+-- (domain/BodyFetcher): normally none.
+CREATE INDEX idx_articles_body_wanted ON articles(body_hash)
+    WHERE body_hash IS NOT NULL AND held_body_hash IS NOT body_hash;
 
 -- The five list queries below deliberately project only the eight columns the article list renders
 -- (plus created_at, the sort tie-break) instead of `*`. `content` / `summary` / `search_text` hold

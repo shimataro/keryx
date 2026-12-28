@@ -22,6 +22,7 @@ object SyncValidationSql {
             ColumnKind.INTEGER, ColumnKind.STAMP -> "typeof($c) <> 'integer'"
             ColumnKind.BOOLEAN -> "typeof($c) <> 'integer' OR $c NOT IN (0, 1)"
             ColumnKind.COUNT -> "typeof($c) <> 'integer' OR $c < 0"
+            ColumnKind.BLOB -> "typeof($c) <> 'blob' OR length($c) = 0"
         }
         return if (column.notNull) "($notNullViolation)" else "($c IS NOT NULL AND ($notNullViolation))"
     }
@@ -122,6 +123,31 @@ object SyncValidationSql {
         "SELECT 1 FROM articles WHERE body_kind > 2 OR (body_kind = 0) <> (body_hash IS NULL) " +
             "OR (content IS NOT NULL AND body_kind <> 2) OR (content IS NULL AND summary IS NOT NULL AND body_kind <> 1) LIMIT 1"
 
+    /**
+     * The check of a file's [parts] (`ks_part` names) and [packs] (the distinct `body_locations.pack`): only a base names
+     * segments, those of its own generation, and every body is in a body file.
+     */
+    fun partsProblem(name: TransportFileName, parts: List<String>, packs: List<String>): String? {
+        if (name.kind != TransportFileKind.BASE && parts.isNotEmpty()) return "a ${name.kind.metaValue} carries ks_part rows"
+        for (part in parts) {
+            val segment = TransportFileName.parseSegment(part) ?: return "ks_part holds a malformed name"
+            if (segment.generation != name.generation) return "ks_part names another generation"
+        }
+        if (packs.any { BodyFileName.parse(it) == null }) return "body_locations holds a malformed name"
+        return null
+    }
+
+    /** Returns a row when a piece of a body in [table] (`body_locations`, or a body file's `bodies`) lies beyond its count. */
+    fun pieceViolationQuery(table: String): String = "SELECT 1 FROM $table WHERE seq >= count LIMIT 1"
+
+    /** The tables a segment may hold rows in; every other one is empty ([TransportFileKind.SEGMENT]). */
+    private val SEGMENT_TABLES = setOf("articles", "body_locations", "ks_meta")
+
+    /** Per table a segment must leave empty: a query returning a row when it does not. */
+    val segmentRowChecks: List<Pair<String, String>> =
+        TransportSchema.EXPECTED_TABLES.getValue(TransportSchema.VERSION).map { it.name }.filter { it !in SEGMENT_TABLES }
+            .map { it to "SELECT 1 FROM $it LIMIT 1" }
+
     private val DECIMAL = Regex("^(0|[1-9][0-9]{0,17})$")
 
     /**
@@ -156,11 +182,12 @@ object SyncValidationSql {
      * or `null`.
      */
     fun coverageProblem(name: TransportFileName, format: Long, state: CoverageState): String? {
-        if (name.kind == TransportFileKind.DELTA) {
-            if (state.heads.isNotEmpty()) return "a delta carries ks_vector rows"
-            if (state.covered.isNotEmpty()) return "a delta carries ks_covered rows"
-            if (state.seen.isNotEmpty()) return "a delta carries ks_seen rows"
-            if (state.checkpoints.isNotEmpty()) return "a delta carries ks_checkpoint rows"
+        if (name.kind != TransportFileKind.BASE) {
+            val kind = name.kind.metaValue
+            if (state.heads.isNotEmpty()) return "a $kind carries ks_vector rows"
+            if (state.covered.isNotEmpty()) return "a $kind carries ks_covered rows"
+            if (state.seen.isNotEmpty()) return "a $kind carries ks_seen rows"
+            if (state.checkpoints.isNotEmpty()) return "a $kind carries ks_checkpoint rows"
             return null
         }
         if (state.heads.keys.any { !TransportFileName.isSyncId(it) }) return "ks_vector names a malformed device"

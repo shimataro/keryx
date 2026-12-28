@@ -54,13 +54,15 @@ import kotlin.test.fail
  * - nothing is left to send.
  *
  * Deterministic for a seed: ids, clock, operations, delays and interruptions all come from it.
+ *
+ * The runs with clocks apart, clones and listings that miss files are [SyncSimulationFaultTest]'s.
  */
 class SyncSimulationTest {
 
     private class Interrupt : RuntimeException("simulated crash")
 
     /** How far apart the devices' clocks run ([Sim.offsets]). */
-    private enum class Skew { NONE, HOURS, DAYS }
+    internal enum class Skew { NONE, HOURS, DAYS }
 
     private class Sim(seed: Int, skew: Skew = Skew.NONE) {
         val random = Random(seed)
@@ -74,7 +76,7 @@ class SyncSimulationTest {
          * clocks can differ by more than the grace period `KS_DELTA_GRACE_MS`. All from a stream of their own, so the
          * main operation stream is unchanged. Delta sync judges a delta's age, and whether a base's vector implies it,
          * by the server's clock as well as the writing device's, so a skew of days is tolerated. Clones and listings
-         * that miss files are [devicesConvergeWithClonesAndListingsThatMissFiles]'s.
+         * that miss files are [SyncSimulationFaultTest]'s.
          */
         val offsets: List<Long> = when (skew) {
             Skew.NONE -> listOf(0L, 0L, 0L)
@@ -93,7 +95,7 @@ class SyncSimulationTest {
 
         /**
          * The clone and listing-gap decisions, from a stream of their own so the main operation stream is unchanged;
-         * drawn from only by [devicesConvergeWithClonesAndListingsThatMissFiles].
+         * drawn from only by [SyncSimulationFaultTest.devicesConvergeWithClonesAndListingsThatMissFiles].
          */
         val gapRandom = Random(seed * 31 + 17)
 
@@ -214,38 +216,6 @@ class SyncSimulationTest {
      * non-atomic revision check), which the legacy watch absorbs — under the same interruptions,
      * including at every migration and legacy-watch step.
      */
-    /**
-     * The same, with every device on a clock of its own, offset from the shared time by up to half a
-     * day (see [Sim.offsets]), so stamps from different devices interleave out of real-time order and
-     * cross-device ties become possible. The oracle breaks a stamp tie exactly as the merge does.
-     */
-    @Test
-    fun devicesConvergeUnderRandomOperationsWithSkewedClocks() {
-        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.HOURS)
-    }
-
-    /**
-     * The same, with the devices' clocks days apart (see [Sim.offsets]) — further than the grace period between the
-     * fastest and the slowest — so a delta's creation time can be days off the server's when it is written: no change
-     * may be lost to garbage collection or to a vector implying a delta it never folded.
-     */
-    @Test
-    fun devicesConvergeUnderRandomOperationsWithClocksDaysApart() {
-        for (seed in listOf(11, 23, 37, 101, 202)) runSimulation(seed, operations = 400, skew = Skew.DAYS)
-    }
-
-    /**
-     * The same, with clones and listings that miss files: now and then a device's database is copied and the copy,
-     * whose listing shows nothing written so far, makes a change, syncs once and is never seen again — its delta a
-     * duplicate of a `(device, seq)` the original also writes — and now and then a sync's listing leaves out a random
-     * part of the transport files, the bases folding them included. No change may be lost (transport format 4's
-     * chained vectors, "Bases and Garbage Collection" in `docs/sync-architecture.md`).
-     */
-    @Test
-    fun devicesConvergeWithClonesAndListingsThatMissFiles() {
-        for (seed in listOf(11, 23, 37)) runSimulation(seed, operations = 400, clonesAndGaps = true)
-    }
-
     @Test
     fun devicesConvergeFromAPreDeltaCloudWithAnOlderBuildStillWriting() {
         runSimulation(53, operations = 300, legacyStart = true)
@@ -680,7 +650,7 @@ class SyncSimulationTest {
         return file
     }
 
-    private fun runSimulation(
+    internal fun runSimulation(
         seed: Int,
         operations: Int,
         legacyStart: Boolean = false,
@@ -798,9 +768,8 @@ class SyncSimulationTest {
     }
 
     /**
-     * [devicesConvergeWithClonesAndListingsThatMissFiles]'s chaos, drawn from [Sim.gapRandom]: the next listings leave
-     * out a random part of the transport files (or none), and now and then a clone of a device writes one change and
-     * vanishes.
+     * [SyncSimulationFaultTest]'s chaos, drawn from [Sim.gapRandom]: the next listings leave out a random part of the
+     * transport files (or none), and now and then a clone of a device writes one change and vanishes.
      */
     private suspend fun injectCloneOrGap(sim: Sim, devices: List<Device>) {
         val r = sim.gapRandom
@@ -967,7 +936,7 @@ class SyncSimulationTest {
     /**
      * One field group's version. [value] is what the oracle compares at the end. [lead] and [tie] are the
      * group's columns as [SyncLww.rank] orders them: [lead] before the stamp (an article body's
-     * "has content", "has any body" flags), [tie] after it (the group's value columns in `LwwGroup`
+     * kind), [tie] after it (the group's value columns in `LwwGroup`
      * order, as raw `Long` / `String` / null), so a stamp tie is settled the way the merge settles it.
      */
     private data class Group(
@@ -1050,20 +1019,20 @@ class SyncSimulationTest {
         for (
             r in rows(
                 "SELECT id, read_at, is_read, starred_at, is_starred, deleted_updated_at, deleted_at IS NULL, " +
-                    "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at FROM articles",
+                    "body_updated_at, content, summary, title, url, author, published_at, thumbnail_url, feed_id, guid, deleted_at, " +
+                    "body_kind, body_hash FROM articles",
             )
         ) {
             // The star and the deletion are two independent groups (SyncLww.ARTICLE_STAR / ARTICLE_DELETION).
             add(Group("article ${r[0]} read", r[1]?.toLong(), r[2]!!, tie = listOf(r[2]?.toLong())))
             add(Group("article ${r[0]} star", r[3]?.toLong(), r[4]!!, tie = listOf(r[4]?.toLong())))
             add(Group("article ${r[0]} deleted", r[5]?.toLong(), r[6]!!, tie = listOf(r[17]?.toLong())))
-            // The body group ranks content, then any body, before the stamp, and a summary as NULL once
-            // there is content (SyncLww.rank with bodyFirst).
+            // The body group ranks the body's kind before the stamp, and the body by its hash (SyncLww.ARTICLE_BODY).
             add(
                 Group(
                     "article ${r[0]} body", r[7]?.toLong(), "${r[8]}|${r[9]}",
-                    lead = listOf(r[8] != null, r[8] != null || r[9] != null),
-                    tie = listOf(r[8], if (r[8] != null) null else r[9], r[10], r[11], r[12], r[13]?.toLong(), r[14], r[15], r[16]),
+                    lead = listOf(r[18]?.toLong()),
+                    tie = listOf(r[19], r[10], r[11], r[12], r[13]?.toLong(), r[14], r[15], r[16]),
                 ),
             )
         }
@@ -1135,7 +1104,7 @@ class SyncSimulationTest {
         const val VISIBLE = "(deleted_at IS NULL OR is_starred = 1)"
 
         /** The most columns a [groups] query reads. */
-        const val GROUP_COLUMNS = 18
+        const val GROUP_COLUMNS = 20
 
         /** RFC 822 weekday names, starting from 2024-01-01 (a Monday). */
         val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -1149,11 +1118,13 @@ class SyncSimulationTest {
          * [SyncHookPoint.BEFORE_STUB_CHECK], a seam for failing to read the downloaded pre-delta file locally, is left
          * out so that adding it left every seed's chosen crash point unchanged, and so is
          * [SyncHookPoint.BEFORE_TRAILING_PENDING], a seam for stopping between caching a newer-schema download and
-         * recording it as awaiting an update.
+         * recording it as awaiting an update. [SyncHookPoint.BEFORE_SEGMENT_MERGE] and
+         * [SyncHookPoint.BEFORE_BODY_STORE] are never reached while no build writes segments and body files.
          */
         val CRASH_POINTS = SyncHookPoint.entries.filter {
             it != SyncHookPoint.AFTER_UNPACK && it != SyncHookPoint.BEFORE_TRAILING_MERGE &&
-                it != SyncHookPoint.BEFORE_STUB_CHECK && it != SyncHookPoint.BEFORE_TRAILING_PENDING
+                it != SyncHookPoint.BEFORE_STUB_CHECK && it != SyncHookPoint.BEFORE_TRAILING_PENDING &&
+                it != SyncHookPoint.BEFORE_SEGMENT_MERGE && it != SyncHookPoint.BEFORE_BODY_STORE
         }
     }
 }

@@ -23,6 +23,8 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudDataTooLargeException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.KS_BODY_FETCH_MAX_REFUSED
+import works.merc.keryx.app.core.KS_BODY_PLACES_READ_UNLISTED_MAX
 import works.merc.keryx.app.core.KS_COMPACT_MAX_DELTA_RATIO
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
@@ -43,6 +45,7 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_ATTEMPT
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_BODY_PLACES_READ
 import works.merc.keryx.app.core.SYNC_STATE_KS_CATCH_UP_QUEUED
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEPARTURE_COPIES
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
@@ -162,6 +165,12 @@ internal enum class SyncHookPoint {
      * known; recording it as awaiting an update (`addTrailingPending`) is next.
      */
     BEFORE_TRAILING_PENDING,
+
+    /** The named segment of a base is downloaded and checked; merging it on its own is next. */
+    BEFORE_SEGMENT_MERGE,
+
+    /** Bodies read from the named body file are to be stored next. */
+    BEFORE_BODY_STORE,
 
     /** A receive is done; its fold file (the path, or empty when it folded none) is handed to its caller next. */
     AFTER_RECEIVE,
@@ -293,6 +302,8 @@ internal class DeltaSync(
     /** Whether [queueMissedByEarlierBuildOnce] has run since this start. */
     private var checkedForEarlierBuild = false
 
+    private val bodyFetcher = BodyFetcher(driver, tempDir, testHook = { testHook })
+
     /** Names the bodies stored without a hash, before anything of them is sent or compared. */
     private val bodyHashes = ArticleBodyHashes(driver)
 
@@ -404,6 +415,10 @@ internal class DeltaSync(
          * ([StaleCloudFiles.retiredForGracePeriod]): that this listing shows none of them then hides nothing.
          */
         val currentFilesMayBeGone: Boolean = false,
+        /** The body files the listing shows, whichever generation's rows name them. */
+        val bodyFiles: Map<BodyFileName, CloudFileEntry> = emptyMap(),
+        /** The generation's segments the listing shows, deduplicated as [bases]. */
+        val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
     ) {
         val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
 
@@ -437,7 +452,9 @@ internal class DeltaSync(
         val revs: Map<TransportFileName, Set<String>> = emptyMap(),
         val markable: Boolean = false,
         val covered: Boolean = false,
+        val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
     ) {
+        /** The files to receive. Not the segments: they are received as part of the bases that name them. */
         val names: Set<String> get() = (deltas.keys + bases.keys).mapTo(mutableSetOf()) { it.fileName }
     }
 
@@ -501,6 +518,11 @@ internal class DeltaSync(
 
         fun record(name: TransportFileName, path: String) {
             paths[name.fileName] = path
+        }
+
+        /** Removes the file recorded for [name], once nothing needs it any more; best effort, as [deleteAllBestEffort]. */
+        fun discard(name: TransportFileName) {
+            paths.remove(name.fileName)?.let(::deleteDbBestEffort)
         }
 
         /**
@@ -690,8 +712,8 @@ internal class DeltaSync(
         recordOrphans(listing.orphans)
         // Only a listed file may be reused: anything else is gone from the cloud, of another
         // generation (but one this device still receives from), or a download that never completed.
-        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
-            listing.trailing.values.flatMap { it.names }
+        val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName } +
+            listing.trailing.values.flatMap { files -> files.names + files.segments.keys.map { it.fileName } }
         pruneCache { it in listed }
         if (!joining && cloneDetectedInListing(listing)) {
             if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
@@ -823,6 +845,7 @@ internal class DeltaSync(
             // ([dropUnlisted]) decides which bases compaction's downloads record.
             applied = appliedNames()
             recordedBeforeCompacting = departureCopies(generation).let { it.copies.keys + it.pending.keys }
+            fetchBodies(cloud, listing, downloads, bulkTransferAllowed).valueOrElse { return it }
             val compacted = compact(cloud, generation, listing, downloads, onCopiesFound = recordDepartureCopyWhileCompacting)
             compactionRecordFailure?.let { throw it }
             compacted.valueOrElse { return it }
@@ -928,12 +951,13 @@ internal class DeltaSync(
             trailing = ownListing.trailing,
             duplicatePointer = ownListing.duplicatePointer,
             baseCopies = ownListing.baseCopies,
-            revs = (ownListing.deltas.keys + ownListing.bases.keys)
+            revs = (ownListing.deltas.keys + ownListing.bases.keys + ownListing.segments.keys)
                 .associateWith { ownListing.revs[it].orEmpty() + recorded.copies[it.fileName].orEmpty() },
+            segments = ownListing.segments,
         )
         // Only a listed file may be reused, as in the main flow.
-        val listed = (listing.deltas.keys + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName } +
-            listing.trailing.values.flatMap { it.names }
+        val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName } +
+            listing.trailing.values.flatMap { files -> files.names + files.segments.keys.map { it.fileName } }
         pruneCache { it in listed }
         val downloads = Downloads(tempDir)
         // The copies this receive's downloads resolve by name are recorded as each is found, before its contents are
@@ -1297,6 +1321,8 @@ internal class DeltaSync(
      *   current generation. A file whose validation finds it unusable is recorded as seen and merged not at all — left in
      *   the generation's files, recoverable by hand until they are deleted — while the files this receive fetched before
      *   it are merged and recorded as usual; the files after it, and those listed later, are received by the next sync.
+     *   An unusable segment of a base is left the same way, alone: the base's own rows and its other segments are merged
+     *   and the base is recorded as seen, once no segment of it is missing any more ([fetchSegments]).
      *   When the merge itself finds the data unusable, which does not tell the file it came from, the files it folded are
      *   merged one by one ([mergeTrailingFetched]), so only a file shown unusable on its own is recorded unmerged.
      * - A file of a newer transport schema ([SchemaVersionException]) is not unusable but needs an updated build: it is
@@ -1333,6 +1359,8 @@ internal class DeltaSync(
         var newer: SchemaVersionException? = null
         // Whether the network refused a base, so this and the remaining bases are left unseen.
         var basesSkipped = false
+        // Whether a base was left unseen for want of a segment.
+        var incompleteBase = false
         // Its own download paths and fold file: the ordinary receive's are still in use until the send.
         // With every copy this device knows of per name — the listing's entries, and the revisions recorded for the file,
         // read after the write above — so a failed download is taken as a file gone only once every one is absent
@@ -1348,14 +1376,16 @@ internal class DeltaSync(
             copies = files.copies,
             // Never folded into a base of its own.
             serverNow = null,
-            revs = unseen.associateWith { files.revs[it].orEmpty() + recorded[it.fileName].orEmpty() },
+            revs = unseen.associateWith { files.revs[it].orEmpty() + recorded[it.fileName].orEmpty() } +
+                files.segments.keys.associateWith { files.revs[it].orEmpty() },
+            segments = files.segments,
         )
         val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
         val accumulator = FileIO.join(tempDir, "ks-trailing.db")
         var accumulatorCreated = false
         val fetched = mutableListOf<String>()
-        // The files of [fetched] folded into [accumulator] (not found gone), by name.
-        val folded = mutableMapOf<String, TransportFileName>()
+        // The files of [fetched] folded into [accumulator] (not found gone), by name: each with the segments folded with it.
+        val folded = mutableMapOf<String, List<TransportFileName>>()
         try {
             for (name in unseen) {
                 if (name.kind == TransportFileKind.BASE && (basesSkipped || !bulkTransferAllowed())) {
@@ -1381,7 +1411,16 @@ internal class DeltaSync(
                         onCopiesFound = { addKnownRevs(generation, name.fileName, it) },
                     )
                 } ?: return newer
-                val coverage = when (val result = fetchedFile) {
+                // The segments of a base come with it, but for those unusable on their own.
+                val parts = trailingLocalStep(generation) {
+                    if (fetchedFile.valueOrNull == null) Result.Ok(emptyList()) else fetchSegments(cloud, name, source, downloads, bulkTransferAllowed)
+                } ?: return newer
+                if (parts is Result.Ok && parts.value == null) {
+                    // Left unseen, and with it the generation's record: nothing of it is merged.
+                    incompleteBase = true
+                    continue
+                }
+                val coverage = when (val result = if (parts is Result.Err) parts else fetchedFile) {
                     is Result.Ok -> result.value
                     is Result.Err -> {
                         val failure = result.exception
@@ -1423,9 +1462,8 @@ internal class DeltaSync(
                     accumulatorCreated = true
                 }
                 setPhase(SyncPhase.MERGING)
-                val path = checkNotNull(downloads.pathFor(name))
-                trailingLocalStep(generation) { TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false) } ?: return newer
-                folded[name.fileName] = name
+                trailingLocalStep(generation) { foldAll(accumulator, listOf(name) + parts.valueOrNull.orEmpty(), downloads) } ?: return newer
+                folded[name.fileName] = listOf(name) + parts.valueOrNull.orEmpty()
             }
             if (accumulatorCreated) {
                 if (!mergeTrailingFetched(generation, accumulator, fetched, folded, downloads, unusable = null)) return newer
@@ -1434,7 +1472,7 @@ internal class DeltaSync(
             }
             Log.info(TAG, "Sync: received ${fetched.size} file(s) from left generation $generation")
             // A file left unseen keeps the record, and with it the generation's files.
-            if (newer == null && !basesSkipped) endTrailingIfDone(cloud, generation, files)
+            if (newer == null && !basesSkipped && !incompleteBase) endTrailingIfDone(cloud, generation, files)
             return newer
         } finally {
             // Best effort: a temporary file left behind must not overturn what this receive merged and recorded, nor fail
@@ -1479,12 +1517,15 @@ internal class DeltaSync(
      * failure stops there, leaving what was merged so far recorded and the rest to the next sync. A fold equals the files
      * it replaces, so merging them one by one loses nothing, and only a file shown unusable on its own is left unmerged.
      * With one folded file the failure names it, so it is recorded unmerged at once ([settleTrailingFailure]).
+     *
+     * A base with segments is such files too: its own rows are merged first, then each segment, with them since its articles
+     * need their feeds. Its name is recorded with the last, so a failure on the way leaves all of it to the next sync.
      */
     private suspend fun mergeTrailingFetched(
         generation: String,
         accumulator: String,
         fetched: List<String>,
-        folded: Map<String, TransportFileName>,
+        folded: Map<String, List<TransportFileName>>,
         downloads: Downloads,
         unusable: String?,
     ): Boolean {
@@ -1492,30 +1533,30 @@ internal class DeltaSync(
         testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, "")
         val whole = mergeTrailing(accumulator, trailingRecordWith(generation, all))
         val failure = (whole as? Result.Err)?.exception ?: return true
-        if (failure !is CloudDataIncompatibleException || folded.size <= 1) {
+        if (failure !is CloudDataIncompatibleException || folded.values.sumOf { it.size } <= 1) {
             settleTrailingFailure(generation, failure, all)
             return false
         }
-        Log.warn(TAG, "Sync: the fold of ${folded.size} file(s) from left generation $generation holds unusable data; merging them one by one: ${failure.message}")
+        Log.warn(TAG, "Sync: the fold of ${folded.values.sumOf { it.size }} file(s) from left generation $generation holds unusable data; merging them one by one: ${failure.message}")
         // Names found gone since the last file settled, recorded with the next one.
         val pending = mutableListOf<String>()
         for (fileName in fetched) {
-            val name = folded[fileName]
-            if (name == null) {
+            val files = folded[fileName]
+            if (files == null) {
                 pending += fileName
                 continue
             }
             val meta = TransportMeta(generation, TransportFileKind.BASE, deviceId(), 1, clock.nowMillis())
-            val path = checkNotNull(downloads.pathFor(name))
-            trailingLocalStep(generation) {
-                TransportFiles.createEmpty(accumulator, meta)
-                TransportFiles.fold(accumulator, path, name, extendVector = false, coverage = false)
-            } ?: return false
-            testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, fileName)
-            when (val alone = mergeTrailing(accumulator, trailingRecordWith(generation, pending + fileName))) {
-                is Result.Ok -> Unit
-                is Result.Err -> {
-                    settleTrailingFailure(generation, alone.exception, pending + fileName)
+            for (file in files) {
+                val names = if (file == files.last()) pending + fileName else emptyList()
+                trailingLocalStep(generation) {
+                    TransportFiles.createEmpty(accumulator, meta)
+                    foldAll(accumulator, listOf(files.first(), file).distinct(), downloads)
+                } ?: return false
+                testHook?.invoke(SyncHookPoint.BEFORE_TRAILING_MERGE, file.fileName)
+                val alone = mergeTrailing(accumulator, trailingRecordWith(generation, names))
+                if (alone is Result.Err) {
+                    settleTrailingFailure(generation, alone.exception, names, file.fileName)
                     if (alone.exception !is CloudDataIncompatibleException) return false
                 }
             }
@@ -1528,6 +1569,55 @@ internal class DeltaSync(
         return true
     }
 
+    /**
+     * Downloads the segments of [base], already in [downloads], for a trailing receive, which merges them with it, and returns
+     * those there are to merge: one that is unusable is left out, as an unusable file is, and costs neither [base] nor the
+     * others. `null` when one is missing, or not started since the network does not allow it: the base is left for a later sync.
+     */
+    private suspend fun fetchSegments(
+        cloud: CloudStorage,
+        base: TransportFileName,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<List<TransportFileName>?> {
+        val path = checkNotNull(downloads.pathFor(base))
+        val segments = TransportFiles.segments(path)
+        if (segments.isEmpty()) return Result.Ok(emptyList())
+        val feeds = TransportFiles.feedIds(path)
+        val usable = mutableListOf<TransportFileName>()
+        var missing = 0
+        val fetched = fetchEach(
+            cloud, segments, listing, downloads, mayStart = bulkTransferAllowed, stopAt = { it !is CloudDataIncompatibleException },
+        )
+        for ((segment, result) in fetched) {
+            when {
+                result is Result.Err && result.exception !is CloudDataIncompatibleException -> return result
+                result is Result.Err ->
+                    Log.warn(TAG, "Sync: segment $segment of base $base is unusable; leaving it unmerged: ${result.exception.message}")
+                result.valueOrNull == null -> missing++
+                !TransportFiles.articleFeeds(checkNotNull(downloads.pathFor(segment))).all(feeds::contains) -> danglingSegment(segment, base)
+                else -> usable += segment
+            }
+        }
+        if (missing > 0) {
+            Log.info(TAG, "Sync: $missing of the ${segments.size} segments of base $base are not received; leaving the base")
+            return Result.Ok(null)
+        }
+        return Result.Ok(usable)
+    }
+
+    /** The failure for a [segment] with articles of a feed its [base] does not have. */
+    private fun danglingSegment(segment: TransportFileName, base: TransportFileName): Result.Err {
+        Log.warn(TAG, "Sync: segment $segment holds articles of a feed base $base does not have")
+        return Result.Err(CloudDataIncompatibleException("Cloud file is corrupt"))
+    }
+
+    /** Folds [files], all in [downloads], into the fold file of a trailing receive: rows only. */
+    private fun foldAll(accumulator: String, files: List<TransportFileName>, downloads: Downloads) {
+        for (file in files) TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(file)), file, extendVector = false, coverage = false)
+    }
+
     /** The trailing-receive record with [names] added to [generation]'s seen names (kept as is when it is not recorded). */
     private fun trailingRecordWith(generation: String, names: Collection<String>): Map<String, Set<String>> {
         val record = trailingRecord().toMutableMap()
@@ -1538,14 +1628,19 @@ internal class DeltaSync(
     /**
      * What a failed trailing merge or fetch leaves: for unusable cloud data, [fetched] recorded as seen, merged not at
      * all — a file found unusable with only files found gone before it, or the one file a merge was of; for anything
-     * else, nothing (the next sync tries again).
+     * else, nothing (the next sync tries again). [unmerged] is what the log names.
      */
-    private fun settleTrailingFailure(generation: String, failure: KeryxException, fetched: List<String>) {
+    private fun settleTrailingFailure(
+        generation: String,
+        failure: KeryxException,
+        fetched: List<String>,
+        unmerged: String = "${fetched.size} file(s) of this receive",
+    ) {
         if (failure !is CloudDataIncompatibleException) {
             Log.warn(TAG, "Sync: receiving from left generation $generation failed; the next sync tries again: ${failure.message}")
             return
         }
-        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving ${fetched.size} file(s) of this receive unmerged: ${failure.message}")
+        Log.warn(TAG, "Sync: left generation $generation holds unusable cloud data; leaving $unmerged unmerged: ${failure.message}")
         db.transaction {
             val record = trailingRecord().toMutableMap()
             val seen = record[generation]
@@ -1691,6 +1786,150 @@ internal class DeltaSync(
 
         /** Not known to be gone: a lookup failed (logged), or — for [pendingFileGone] — no revision is recorded. */
         data object Unknown : CopyLookup
+    }
+
+    /**
+     * Fetches the bodies visible articles name and this device does not hold ([BodyFetcher]), after the send: the rows are
+     * all merged, so a body that cannot be had now leaves its article wanting it, and the next sync tries again. Only a
+     * failure to index what was stored fails the sync, as after a merge.
+     */
+    private suspend fun fetchBodies(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<Unit> {
+        val search = PlaceSearch()
+        val stored = bodyFetcher.fetchWanted(
+            cloud,
+            listing.bodyFiles,
+            mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.DOWNLOADING) } },
+            reread = { rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed) },
+        )
+        return if (stored) finishIndexing() else Result.Ok(Unit)
+    }
+
+    /** What one sync's search for the places of bodies ([rereadBodyLocations]) met, over all its calls. */
+    private class PlaceSearch {
+        /** The bases and segments that could not be read, not asked for again in this sync. */
+        val passedOver = mutableSetOf<TransportFileName>()
+
+        /** How many of them for a reason that may be the storage's, or this device's, rather than the file's. */
+        var refused = 0
+        val refusalsLeft get() = KS_BODY_FETCH_MAX_REFUSED - refused
+        val ended get() = refusalsLeft <= 0
+    }
+
+    /**
+     * Reads the places of bodies ([TransportSchema.BODY_LOCATIONS]) again from the newest listed base with a file this has not
+     * been done for, itself or one of its segments, and returns whether it read any: a device that merged every change
+     * through deltas never reads the base that says where a body was moved to. Nothing else of the files is merged or recorded.
+     *
+     * Each file stands for itself: what one says is recorded though another cannot be had, which is left for a later sync and
+     * never keeps the rest from being read. [search] counts those; too many end it for this sync. After the first each base is
+     * taken at random, and no base may use up what is left before another could be, so that the same files refused at every
+     * sync do not stop each at the same place.
+     */
+    private suspend fun rereadBodyLocations(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        search: PlaceSearch,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Boolean {
+        // Without a body file there is nothing a place could name.
+        if (listing.bodyFiles.isEmpty()) return false
+        while (!search.ended && bulkTransferAllowed()) {
+            val read = placesRead(listing)
+            val bases = listing.bases.keys.filter { it.fileName !in read && it !in search.passedOver }
+            val base = when {
+                bases.isEmpty() -> return false
+                search.refused > 0 -> bases.random()
+                else -> bases.maxWith(compareBy({ it.createdAt }, { it.fileName }))
+            }
+            if (readPlacesOfBase(cloud, base, read, listing, downloads, search, bulkTransferAllowed)) return true
+        }
+        return false
+    }
+
+    /** The names in [SYNC_STATE_KS_BODY_PLACES_READ]. A listing can lag, so one not showing a file does not make it unread: a number of those are kept. */
+    private fun placesRead(listing: Listing): List<String> {
+        val listed = (listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
+        val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
+        return omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
+    }
+
+    /**
+     * Records the places in [base] itself and in its segments not [read] yet, and its name as read once all of them are;
+     * returns whether [base] could be read, which may have told new places. It ends at a refusal, so that another base can have
+     * its turn ([rereadBodyLocations]); with no segment left to ask for in this sync, [base] is passed over from then on.
+     */
+    private suspend fun readPlacesOfBase(
+        cloud: CloudStorage,
+        base: TransportFileName,
+        read: List<String>,
+        listing: Listing,
+        downloads: Downloads,
+        search: PlaceSearch,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Boolean {
+        val neededElsewhere = downloads.pathFor(base) != null
+        if (readPlaces(cloud, listOf(base), listing, downloads, search).isEmpty()) return false
+        val recorded = read.toMutableList()
+        fun record(names: Collection<TransportFileName>) {
+            recorded += names.map { it.fileName }
+            setState(SYNC_STATE_KS_BODY_PLACES_READ, recorded.joinToString(","))
+        }
+        val segments = TransportFiles.segments(checkNotNull(downloads.pathFor(base))).filter { it.fileName !in read }
+        if (!neededElsewhere) downloads.discard(base)
+        // In any order from the start, since several are asked for at once.
+        val left = segments.filter { it !in search.passedOver }.shuffled().toMutableList()
+        var got = 0
+        val refusedBefore = search.refused
+        while (left.isNotEmpty() && search.refused == refusedBefore && !search.ended && bulkTransferAllowed()) {
+            // Fewer at once than may still be refused, unless that is only one: it is for a base taken at random.
+            val names = left.take(minOf(KS_DOWNLOAD_CONCURRENCY, maxOf(1, search.refusalsLeft - 1)))
+            left.subList(0, names.size).clear()
+            val done = readPlaces(cloud, names, listing, downloads, search)
+            if (done.isNotEmpty()) record(done)
+            got += done.size
+            // Only their places were wanted.
+            done.forEach(downloads::discard)
+        }
+        if (got == segments.size) record(listOf(base)) else if (left.isEmpty()) search.passedOver += base
+        return true
+    }
+
+    /**
+     * Downloads [names] and records the places they have; returns those it did for. Each of the others is passed over by
+     * [search] from then on.
+     */
+    private suspend fun readPlaces(
+        cloud: CloudStorage,
+        names: List<TransportFileName>,
+        listing: Listing,
+        downloads: Downloads,
+        search: PlaceSearch,
+    ): List<TransportFileName> {
+        fun passOver(name: TransportFileName, failure: KeryxException?) {
+            Log.warn(TAG, "Sync: where $name has its bodies could not be read; a later sync tries again: ${failure?.message ?: "it is not in the cloud"}")
+            search.passedOver += name
+            // Not there, or not usable, is this file's failure alone.
+            if (failure != null && failure !is CloudDataIncompatibleException && failure !is SchemaVersionException) search.refused++
+        }
+        return fetchEach(cloud, names, listing, downloads).toList().filter { (name, fetched) ->
+            val coverage = fetched.valueOrElse {
+                passOver(name, it.exception)
+                return@filter false
+            }
+            if (coverage == null) {
+                passOver(name, null)
+                return@filter false
+            }
+            val recorded = mergeTransportFile(checkNotNull(downloads.pathFor(name)), listOf(MergeSql.recordBodyLocations))
+            if (recorded is Result.Err) passOver(name, recorded.exception)
+            recorded is Result.Ok
+        }.map { it.first }
     }
 
     /**
@@ -2282,6 +2521,7 @@ internal class DeltaSync(
             db.sync_bookkeepingQueries.clearOutbox()
             db.sync_bookkeepingQueries.clearApplied()
             db.sync_bookkeepingQueries.clearCursors()
+            db.sync_bookkeepingQueries.clearBodyLocations()
             db.sync_bookkeepingQueries.setCapture(enabled = 0, fullPending = 0)
         }
         sweepPendingFiles()
@@ -3073,6 +3313,7 @@ internal class DeltaSync(
         val trailingGenerations = recorded + orphans
         val deltas = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         val bases = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
+        val segments = mutableMapOf<String, MutableMap<TransportFileName, CloudFileEntry>>()
         // Every listed revision per name, by generation, before the deduplication below keeps one entry per name.
         val revs = mutableMapOf<String, MutableMap<TransportFileName, MutableSet<String>>>()
         // Every listing entry of each delta, by generation, for its server-side times (duplicates included).
@@ -3081,15 +3322,19 @@ internal class DeltaSync(
         val baseCopies = mutableMapOf<TransportFileName, MutableList<CloudFileEntry>>()
         for (entry in entries) {
             // Anything that does not match the pattern is not ours, and is ignored.
-            val name = TransportFileName.parse(entry.name)
+            val name = (TransportFileName.parse(entry.name) ?: TransportFileName.parseSegment(entry.name))
                 ?.takeIf { it.generation == generation || it.generation in trailingGenerations } ?: continue
-            val target = (if (name.kind == TransportFileKind.DELTA) deltas else bases).getOrPut(name.generation) { mutableMapOf() }
+            val target = when (name.kind) {
+                TransportFileKind.DELTA -> deltas
+                TransportFileKind.BASE -> bases
+                TransportFileKind.SEGMENT -> segments
+            }.getOrPut(name.generation) { mutableMapOf() }
             val existing = target[name]
             if (existing == null || entry.size > existing.size) target[name] = entry
             revs.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableSetOf() } += entry.rev
             if (name.kind == TransportFileKind.DELTA) {
                 copies.getOrPut(name.generation) { mutableMapOf() }.getOrPut(name) { mutableListOf() } += entry
-            } else if (name.generation == generation) {
+            } else if (name.kind == TransportFileKind.BASE && name.generation == generation) {
                 baseCopies.getOrPut(name) { mutableListOf() } += entry
             }
         }
@@ -3119,6 +3364,7 @@ internal class DeltaSync(
                         revs = revs[left].orEmpty(),
                         markable = left !in currentFormMarked && left in predating,
                         covered = left in coverage.covered,
+                        segments = segments[left].orEmpty(),
                     )
                 },
                 duplicatePointer = StaleCloudFiles.hasDuplicatePointer(entries),
@@ -3126,6 +3372,8 @@ internal class DeltaSync(
                 baseCopies = baseCopies,
                 orphans = orphans,
                 currentFilesMayBeGone = StaleCloudFiles.retiredForGracePeriod(entries, generation),
+                segments = segments[generation].orEmpty(),
+                bodyFiles = entries.mapNotNull { entry -> BodyFileName.parse(entry.name)?.let { it to entry } }.toMap(),
             ),
         )
     }
@@ -3449,18 +3697,33 @@ internal class DeltaSync(
             val complete: Boolean get() = !missed && sawBase
         }
 
-        /** Stopped before a base download that the network does not allow; nothing was merged. */
+        /** Stopped before a base download that the network does not allow; no base or delta was recorded as merged. */
         data object Deferred : Received
     }
+
+    /** What [receive] made of a base it set out to fetch. */
+    private sealed interface BaseReceipt {
+        /** Folded in, its segments merged. */
+        data object Folded : BaseReceipt
+
+        /** It, or one of its segments, is no longer in the cloud. */
+        data object Missing : BaseReceipt
+
+        /** The network does not allow the download. */
+        data object Deferred : BaseReceipt
+    }
+
+    /** How [receiveSegments] ended. */
+    private enum class SegmentsReceived { ALL, MISSING, DEFERRED }
 
     /**
      * "Receiving": decides what to fetch, validates and folds it into one temporary transport file,
      * and merges that once. Returns the folded file's path when anything was fetched (the caller keeps
      * it as a full send's except-file, then deletes it), or `null`.
      *
-     * Right before each base it would download, [bulkTransferAllowed] is asked; once it says no, the
-     * receive stops with [Received.Deferred], discarding what it folded so far — the merge runs only
-     * at the end, so nothing is merged or recorded.
+     * Right before each base it would download, and before each few of its segments, [bulkTransferAllowed] is asked; once
+     * it says no, the receive stops with [Received.Deferred], discarding what it folded so far — that merge runs only at the
+     * end, so no base, delta or cursor is recorded. Only a base's segments are merged before ([receiveSegments]).
      *
      * [exhaustive] fetches every listed base this device does not know, or knows to cover something it lacks, as a
      * joining or long-away device does, however recently it received: a receive before leaving
@@ -3509,6 +3772,8 @@ internal class DeltaSync(
         // fetches covers it (its vector or [BaseCoverage.coversSeq]), and the next sync looks again —
         // exactly like a file the listing does not show yet.
         val gone = mutableSetOf<TransportFileName>()
+        // Bases there while a segment of theirs is not: taken as not listed too, but never as accounted for.
+        val incomplete = mutableSetOf<TransportFileName>()
         // The files folded in, where they are.
         val foldedPaths = mutableListOf<String>()
         // What this device knew of the listed bases before this receive, for [Received.Done.settled].
@@ -3528,16 +3793,27 @@ internal class DeltaSync(
         // A base already downloaded in this sync (before a rejoin) costs no transfer.
         suspend fun mayFetchBase(name: TransportFileName): Boolean = downloads.pathFor(name) != null || bulkTransferAllowed()
 
-        suspend fun fetchAndFold(name: TransportFileName): Result<BaseCoverage?> {
+        suspend fun fetchAndFold(name: TransportFileName): Result<BaseReceipt> {
+            if (!mayFetchBase(name)) return Result.Ok(BaseReceipt.Deferred)
             // Only bases come here: their listing entries go to [onCopiesFound] before the download, as a delta's are
             // recorded before the receive ([syncAttempt]).
             onCopiesFound(name, listing.revs[name].orEmpty())
             val coverage = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) }).valueOrElse { return it } ?: run {
                 gone += name
-                return Result.Ok(null)
+                return Result.Ok(BaseReceipt.Missing)
+            }
+            when (receiveSegments(cloud, name, listing, downloads, bulkTransferAllowed).valueOrElse { return it }) {
+                SegmentsReceived.ALL -> Unit
+                SegmentsReceived.DEFERRED -> return Result.Ok(BaseReceipt.Deferred)
+                SegmentsReceived.MISSING -> {
+                    incomplete += name
+                    return Result.Ok(BaseReceipt.Missing)
+                }
             }
             foldIn(name)
-            return Result.Ok(coverage)
+            fetchedBases += coverage
+            cache[coverage.name] = coverage
+            return Result.Ok(BaseReceipt.Folded)
         }
 
         try {
@@ -3547,10 +3823,7 @@ internal class DeltaSync(
                 if (known != null) lacks(known) else stale
             }
             for (name in firstBases.sortedBy { it.fileName }) {
-                if (!mayFetchBase(name)) return Result.Ok(Received.Deferred)
-                val coverage = fetchAndFold(name).valueOrElse { return it } ?: continue
-                fetchedBases += coverage
-                cache[coverage.name] = coverage
+                if (fetchAndFold(name).valueOrElse { return it } == BaseReceipt.Deferred) return Result.Ok(Received.Deferred)
             }
 
             fun deltasToFetch() = listing.deltas.keys.filter { name ->
@@ -3575,13 +3848,10 @@ internal class DeltaSync(
             // most once per receive, and one found gone is not tried again.
             suspend fun fetchUnknownBases(): Result<Received.Deferred?> {
                 val unknown = listing.bases.keys.filter { name ->
-                    name.fileName !in cache && name !in gone && fetchedBases.none { it.name == name.fileName }
+                    name.fileName !in cache && name !in gone && name !in incomplete && fetchedBases.none { it.name == name.fileName }
                 }
                 for (name in unknown.sortedBy { it.fileName }) {
-                    if (!mayFetchBase(name)) return Result.Ok(Received.Deferred)
-                    val coverage = fetchAndFold(name).valueOrElse { return it } ?: continue
-                    fetchedBases += coverage
-                    cache[coverage.name] = coverage
+                    if (fetchAndFold(name).valueOrElse { return it } == BaseReceipt.Deferred) return Result.Ok(Received.Deferred)
                 }
                 return Result.Ok(null)
             }
@@ -3647,7 +3917,7 @@ internal class DeltaSync(
                 listing.bases.keys.filter { name -> knownBefore.any { it.name == name.fileName && !lacks(it) } }.mapTo(this) { it.fileName }
             }
             // The listing's time, not the receive's end: what appeared since the listing was not seen.
-            val done = Received.Done(if (accumulatorCreated) accumulator else null, settled, missed = gapsRemain || gone.isNotEmpty(), sawBase)
+            val done = Received.Done(if (accumulatorCreated) accumulator else null, settled, missed = gapsRemain || gone.isNotEmpty() || incomplete.isNotEmpty(), sawBase)
             if (done.complete && listing.serverNow != null) {
                 db.transaction {
                     setState(SYNC_STATE_KS_RECEIVED_SERVER_AT, "$receivedPrefix${listing.serverNow}")
@@ -3662,6 +3932,51 @@ internal class DeltaSync(
             // reached, say) reaches the caller as itself. The next fold file's creation deletes what is left first.
             if (!succeeded && accumulatorCreated) deleteDbBestEffort(accumulator)
         }
+    }
+
+    /**
+     * Merges the segments of the downloaded base [base] this device has not merged, each in a transaction of its own that
+     * records its name, so a receive stopped half-way goes on from there and none holds the write lock for the whole base.
+     * The base's own rows go first, unrecorded: a segment's articles need their feeds. Nothing is recorded for the base —
+     * neither its name nor what it covers — until [receive] merges it with everything else, which it does only when this
+     * returns [SegmentsReceived.ALL]; the rows merged by then are ones the base holds, and merging them again changes nothing.
+     */
+    private suspend fun receiveSegments(
+        cloud: CloudStorage,
+        base: TransportFileName,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+    ): Result<SegmentsReceived> {
+        val path = checkNotNull(downloads.pathFor(base))
+        val feeds = TransportFiles.feedIds(path)
+        val applied = appliedNames()
+        val missing = TransportFiles.segments(path).filter { it.fileName !in applied }
+        if (missing.isEmpty()) return Result.Ok(SegmentsReceived.ALL)
+        mergeTransportFile(path, MergeSql.transport + OutboxPruneSql.statements).valueOrElse { return it }
+        for (names in missing.chunked(KS_DOWNLOAD_CONCURRENCY)) {
+            if (!bulkTransferAllowed()) return Result.Ok(SegmentsReceived.DEFERRED)
+            val fetched = fetchDeltas(cloud, names, listing, downloads).valueOrElse { return it }
+            for ((name, coverage) in fetched) {
+                if (coverage == null) {
+                    Log.warn(TAG, "Sync: base $base names segment $name, which is not in the cloud (yet); leaving the base")
+                    return Result.Ok(SegmentsReceived.MISSING)
+                }
+                currentCoroutineContext().ensureActive()
+                val segment = checkNotNull(downloads.pathFor(name))
+                if (!TransportFiles.articleFeeds(segment).all(feeds::contains)) {
+                    return danglingSegment(name, base)
+                }
+                testHook?.invoke(SyncHookPoint.BEFORE_SEGMENT_MERGE, name.fileName)
+                // A parsed name: lowercase hex, digits, '-' and '.' only.
+                val record = "INSERT OR IGNORE INTO main.sync_applied (name) VALUES ('${name.fileName}')"
+                mergeTransportFile(segment, MergeSql.transport + OutboxPruneSql.statements + record).valueOrElse { return it }
+                // Recorded as merged: neither copy is needed again.
+                downloads.discard(name)
+                evictCached(name)
+            }
+        }
+        return Result.Ok(SegmentsReceived.ALL)
     }
 
     /**
@@ -3735,7 +4050,28 @@ internal class DeltaSync(
         downloads: Downloads,
         mayStart: suspend () -> Boolean = { true },
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
-    ): Result<List<Pair<TransportFileName, BaseCoverage?>>> {
+    ): Result<List<Pair<TransportFileName, BaseCoverage?>>> =
+        Result.Ok(
+            buildList {
+                for ((name, fetched) in fetchEach(cloud, names, listing, downloads, mayStart, onCopiesFound, stopAt = { true })) {
+                    add(name to fetched.valueOrElse { return it })
+                }
+            },
+        )
+
+    /**
+     * [fetchDeltas], but with each file's own result; only a failure [stopAt] holds for keeps further downloads from starting.
+     * All downloads are over when this returns; only an exception one ended with is not thrown before the sequence gets there.
+     */
+    private suspend fun fetchEach(
+        cloud: CloudStorage,
+        names: Collection<TransportFileName>,
+        listing: Listing,
+        downloads: Downloads,
+        mayStart: suspend () -> Boolean = { true },
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
+        stopAt: (KeryxException) -> Boolean = { false },
+    ): Sequence<Pair<TransportFileName, Result<BaseCoverage?>>> {
         val sorted = names.sortedBy { it.fileName }
         // Allocated here, one by one, so the downloads below never touch [downloads].
         val paths = sorted.filter { downloads.pathFor(it) == null }.associateWith { downloads.newPath() }
@@ -3758,7 +4094,7 @@ internal class DeltaSync(
                             } catch (e: Throwable) {
                                 kotlin.Result.failure(e)
                             }
-                            if (outcome.getOrNull().let { it !is Fetched.Valid && it !is Fetched.Gone }) stop.value = true
+                            if (outcome.isFailure || (outcome.getOrNull() as? Fetched.Failed)?.let { stopAt(it.error.exception) } == true) stop.value = true
                             name to outcome
                         }
                     }
@@ -3774,19 +4110,18 @@ internal class DeltaSync(
         for ((name, outcome) in outcomes) {
             (outcome.getOrNull() as? Fetched.Valid)?.let { downloads.record(name, it.path) }
         }
-        val result = sorted.map { name ->
+        return sorted.asSequence().map { name ->
             val outcome = outcomes[name]
-            when {
-                name !in paths -> name to TransportFiles.readCoverage(checkNotNull(downloads.pathFor(name)), name)
-                outcome == null -> name to null
+            name to when {
+                name !in paths -> Result.Ok(TransportFiles.readCoverage(checkNotNull(downloads.pathFor(name)), name))
+                outcome == null -> Result.Ok(null)
                 else -> when (val fetched = outcome.getOrThrow()) {
-                    is Fetched.Valid -> name to fetched.coverage
-                    Fetched.Gone -> name to null
-                    is Fetched.Failed -> return fetched.error
+                    is Fetched.Valid -> Result.Ok(fetched.coverage)
+                    Fetched.Gone -> Result.Ok(null)
+                    is Fetched.Failed -> fetched.error
                 }
             }
         }
-        return Result.Ok(result)
     }
 
     /**
@@ -3874,22 +4209,11 @@ internal class DeltaSync(
     }
 
     /**
-     * Unpacks [gz] into [plain] and runs check 3 on it: an empty string, or what failed. Only the
-     * file's own content is such a failure — a [GzipFormatException], a header that is not SQLite's, a
-     * hash that does not match; anything else — [plain] not being writable, or reading it back for the
-     * header or the hash failing — is a local failure and is thrown.
+     * Unpacks [gz] into [plain] and runs check 3 on it ([unpackSyncFile]): an empty string, or what failed.
      */
     private suspend fun unpackAndCheck(gz: String, plain: String, name: TransportFileName): String {
-        try {
-            Gzip.decompressFile(gz, plain, MAX_SYNC_DB_SIZE_BYTES)
-        } catch (e: GzipFormatException) {
-            return "not a valid gzip file (${e.message})"
-        }
-        testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName)
-        if (!hasSqliteHeader(plain)) return "not a SQLite file"
-        // Null only when the file cannot be read: a local failure, not a mismatch.
-        val digest = ContentDigest.sha256File(plain) ?: throw IllegalStateException("Could not read the unpacked file")
-        return if (digest.lowercase().startsWith(name.hash)) "" else "hash mismatch"
+        val limits = if (name.kind == TransportFileKind.SEGMENT) SyncFileLimits.PART else SyncFileLimits.WHOLE
+        return unpackSyncFile(gz, plain, name.hash, limits) { testHook?.invoke(SyncHookPoint.AFTER_UNPACK, name.fileName) }
     }
 
     /**
@@ -3930,7 +4254,7 @@ internal class DeltaSync(
             SystemFileSystem.createDirectories(Path(syncCacheDir))
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
-            val entry = listing.deltas[name] ?: listing.bases[name]
+            val entry = listing.deltas[name] ?: listing.bases[name] ?: listing.segments[name]
             // The copies the download resolved by name (Google Drive's fallback), which may be another than the entry's.
             val found = mutableSetOf<String>()
             // Those of [found] not passed to [onCopiesFound], and the first failure of that delivery.
@@ -4056,7 +4380,6 @@ internal class DeltaSync(
      */
     private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>): Result<Unit> {
         val statements = buildList {
-            add("INSERT INTO main.sync_merging (flag) VALUES (1)")
             addAll(MergeSql.transportFolded)
             // Local changes the merge has overwritten or matched are not sent again.
             addAll(OutboxPruneSql.foldedStatements)
@@ -4072,11 +4395,16 @@ internal class DeltaSync(
                         "ON CONFLICT(device) DO UPDATE SET seq = MAX(seq, excluded.seq)",
                 )
             }
-            add(MARK_INDEX_PENDING_SQL)
-            add("DELETE FROM main.sync_merging")
         }
+        return mergeTransportFile(accumulator, statements)
+    }
+
+    /** Merges the transport file at [path] of this device's generation with [statements], as a merge ([mergeFolded]). */
+    private suspend fun mergeTransportFile(path: String, statements: List<String>): Result<Unit> {
+        val merge = listOf("INSERT INTO main.sync_merging (flag) VALUES (1)") + statements +
+            MARK_INDEX_PENDING_SQL + "DELETE FROM main.sync_merging"
         return mergeAndRefresh {
-            DatabaseMerger.mergeTransport(localDbPath = localDbPath, transportPath = accumulator, mergeStatements = statements)
+            DatabaseMerger.mergeTransport(localDbPath = localDbPath, transportPath = path, mergeStatements = merge)
         }
     }
 
@@ -4191,7 +4519,7 @@ internal class DeltaSync(
      * from the departure copies writes nothing.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
-        val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.fileName } + listing.bases.keys.map { it.fileName }
+        val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         val namedByBases = known.flatMapTo(mutableSetOf()) { it.covered.keys }
         val now = clock.nowMillis()
         val applied = appliedNames()
@@ -4281,8 +4609,6 @@ internal class DeltaSync(
             sendDelta(cloud, generation)
         }
     }
-
-    private fun fileSize(path: String): Long = SystemFileSystem.metadataOrNull(Path(path))?.size ?: 0L
 
     /**
      * Once per generation, queues what an earlier build may have left unsent and nothing else would send: every exposed
@@ -4988,11 +5314,15 @@ internal class DeltaSync(
             Log.warn(TAG, "Sync: reading what to prune from the download cache failed: ${e.message}")
             return
         }
-        val listed = (listing.deltaNames + listing.bases.keys).mapTo(mutableSetOf()) { it.fileName }
+        val listed = (listing.deltaNames + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         // A file of a generation this device still receives from stays until it has been seen.
         val trailingUnseen = try {
             val record = trailingRecord()
-            listing.trailing.flatMap { (generation, files) -> files.names - record[generation].orEmpty() }.toSet()
+            listing.trailing.flatMap { (generation, files) ->
+                val unseen = files.names - record[generation].orEmpty()
+                // A base left to receive needs its segments.
+                if (files.bases.keys.any { it.fileName in unseen }) unseen + files.segments.keys.map { it.fileName } else unseen
+            }.toSet()
         } catch (e: Exception) {
             Log.warn(TAG, "Sync: reading the trailing-receive record to prune the download cache failed: ${e.message}")
             emptySet()
@@ -5103,21 +5433,6 @@ internal class DeltaSync(
         fun deleteDb(path: String) {
             FileIO.delete(path)
             FileIO.delete("$path-journal")
-        }
-
-        /** [deleteDb], each file tried on its own ([deleteBestEffort]). */
-        fun deleteDbBestEffort(path: String) {
-            deleteBestEffort(path)
-            deleteBestEffort("$path-journal")
-        }
-
-        /** Removes the temporary file at [path], a failure logged rather than thrown. */
-        fun deleteBestEffort(path: String) {
-            try {
-                FileIO.delete(path)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: removing the temporary file $path failed: ${e.message}")
-            }
         }
     }
 }

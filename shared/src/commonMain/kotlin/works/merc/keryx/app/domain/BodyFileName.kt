@@ -1,0 +1,27 @@
+package works.merc.keryx.app.domain
+
+import works.merc.keryx.app.core.SyncFileNames
+
+/**
+ * The name of a body file, `ks-p-<createdAt>-<hash>.db.gz`: a file of article bodies ([BodyFileSchema]), written once and
+ * never rewritten. It names no generation, since the bodies stay where they are when the generation changes. [hash] is the
+ * start of the SHA-256 of the uncompressed file, as in a [TransportFileName].
+ */
+data class BodyFileName(val createdAt: Long, val hash: String) {
+    init {
+        require(SyncFileNames.BODY_FILE.matches(fileName)) { "Not a body file's name" }
+    }
+
+    /** The file name. */
+    val fileName: String get() = "ks-p-$createdAt-$hash.db.gz"
+
+    override fun toString(): String = fileName
+
+    companion object {
+        /** Parses [name], or returns `null` for anything that is not exactly a body file's name. */
+        fun parse(name: String): BodyFileName? {
+            val (createdAt, hash) = SyncFileNames.BODY_FILE.matchEntire(name)?.destructured ?: return null
+            return BodyFileName(createdAt.toLong(), hash)
+        }
+    }
+}

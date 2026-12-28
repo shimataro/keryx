@@ -1,0 +1,48 @@
+package works.merc.keryx.app.domain
+
+import kotlin.test.Test
+
+/**
+ * [SyncSimulationTest]'s random operations on devices whose clocks are apart, with clones, and with listings that miss
+ * files.
+ *
+ * A class of its own only to share the time out: these runs take about half of the simulation's, Gradle hands the test
+ * classes, in order of name, to its two JVMs (`maxParallelForks`) by turns, and a class is never split. Named so that it
+ * comes right before [SyncSimulationTest], the two always run in different JVMs.
+ */
+class SyncSimulationFaultTest {
+
+    private val simulation = SyncSimulationTest()
+
+    /**
+     * The random operations with every device on a clock of its own, offset from the shared time by up to half a
+     * day (see `Sim.offsets`), so stamps from different devices interleave out of real-time order and
+     * cross-device ties become possible. The oracle breaks a stamp tie exactly as the merge does.
+     */
+    @Test
+    fun devicesConvergeUnderRandomOperationsWithSkewedClocks() {
+        for (seed in listOf(11, 23, 37, 101, 202)) simulation.runSimulation(seed, operations = 400, skew = SyncSimulationTest.Skew.HOURS)
+    }
+
+    /**
+     * The same, with the devices' clocks days apart (see `Sim.offsets`) — further than the grace period between the
+     * fastest and the slowest — so a delta's creation time can be days off the server's when it is written: no change
+     * may be lost to garbage collection or to a vector implying a delta it never folded.
+     */
+    @Test
+    fun devicesConvergeUnderRandomOperationsWithClocksDaysApart() {
+        for (seed in listOf(11, 23, 37, 101, 202)) simulation.runSimulation(seed, operations = 400, skew = SyncSimulationTest.Skew.DAYS)
+    }
+
+    /**
+     * The same, with clones and listings that miss files: now and then a device's database is copied and the copy,
+     * whose listing shows nothing written so far, makes a change, syncs once and is never seen again — its delta a
+     * duplicate of a `(device, seq)` the original also writes — and now and then a sync's listing leaves out a random
+     * part of the transport files, the bases folding them included. No change may be lost (transport format 4's
+     * chained vectors, "Bases and Garbage Collection" in `docs/sync-architecture.md`).
+     */
+    @Test
+    fun devicesConvergeWithClonesAndListingsThatMissFiles() {
+        for (seed in listOf(11, 23, 37)) simulation.runSimulation(seed, operations = 400, clonesAndGaps = true)
+    }
+}
