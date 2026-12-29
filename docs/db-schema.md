@@ -20,8 +20,9 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
 - Logical deletion uses `deleted_at` (NULL = alive). A row's last-write-wins stamps are listed below.
 - **Last-write-wins stamps only move forward.** Every local write that sets a last-write-wins stamp writes
   `MAX(now, previous + 1)` on its row, and a per-field stamp moves only when its own field actually
-  changes — except a feed's, which move whenever the user makes the edit, also to the value already there: naming a feed what it is
-  already named wins over another device's earlier rename. The merge orders only differing stamps; an equal one falls to its value-based tie rule (see
+  changes — except those of the user's own edits of a feed (its name, folder, subscription, and the position of the feed moved), which move
+  with every edit, also to the value already there: naming a feed what it is already named wins over another device's earlier rename.
+  `feeds.updated_at` moves only with the feed's content (see `feeds` below). The merge orders only differing stamps; an equal one falls to its value-based tie rule (see
   [sync-architecture.md](sync-architecture.md)), which knows nothing of which write came later — so a write stamped
   at the row's current value (two writes in one millisecond, or one right after a merge brought that stamp in)
   could lose to the older value. In particular, a delete and the event that undoes it never share a stamp:
@@ -295,20 +296,20 @@ outcome is known, so a creation whose response was lost is still found, or else 
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_server_at`
 (the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_reset_since` (when the first try of the reset under way was made), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_unreferenced` (JSON: the bases listed that are not known to be gone, and the segments and body files no base names with the server's time each was first seen so),
-`ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost body files whose bodies this
-device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)), `ks_body_places_read` (the listed bases and segments whose body
+`ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost or damaged body files whose bodies this
+device has put into others), `ks_lost_bodies_searched` (JSON: the deltas looked through for them, and when; for these four see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)), `ks_body_places_read` (the listed bases and segments whose body
 places were read again, comma-separated), `ks_unusable_body_files` (JSON: the body files a sync does not download again for now; for both see "Bodies" there),
 `ks_body_places_in` (the generations left for new ones no pointer is known to name yet, comma-separated; see "Bases and Garbage Collection" there),
 `ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
 time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed; see "Never pointed
 at again" in [sync-architecture.md](sync-architecture.md)),
-`ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation; see
-"Self-repair" there),
+`ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation) and
+`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, comma-separated; for both see "Self-repair" there),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
 line: step 2's clone detection never counts a listed file of one of these names; cleared by a join — see step 2 of
 "Sync Flow" and step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
-`ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
+`ks_retire_pending` (`<old>|<new>`: the generation a reset, a self-repair or a move replaced, to be retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
 `ks_retire_lost`; a move from transport format 3, and a self-repair, add a

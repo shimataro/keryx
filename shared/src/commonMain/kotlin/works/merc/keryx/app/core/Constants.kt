@@ -633,6 +633,18 @@ const val SYNC_STATE_KS_FAILED_DOWNLOADS = "ks_failed_downloads"
 const val SYNC_STATE_KS_CHANGES_LOST_SINCE = "ks_changes_lost_since"
 
 /**
+ * The deltas this device has merged that a listing showed no more while no whole base known here held them: comma-separated file
+ * names. `DeltaSync.changesAreLost` looks them up before it takes their changes for lost.
+ */
+const val SYNC_STATE_KS_UNLISTED_DELTAS = "ks_unlisted_deltas"
+
+/**
+ * What the fold that recorded [SYNC_STATE_KS_LOST_BODY_FILES] searched for their texts (JSON; see `domain/BodySearch`): only of a
+ * delta among those is it known that it holds no text still missing.
+ */
+const val SYNC_STATE_KS_LOST_BODIES_SEARCHED = "ks_lost_bodies_searched"
+
+/**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
  * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
  * server-time rule step 2's clone detection judges a listed file by.

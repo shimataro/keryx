@@ -13,6 +13,9 @@ import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_LOST_SINCE
+import works.merc.keryx.app.core.SYNC_STATE_KS_FAILED_DOWNLOADS
+import works.merc.keryx.app.core.SYNC_STATE_KS_TRAILING_RECEIVE
+import works.merc.keryx.app.core.SYNC_STATE_KS_UNLISTED_DELTAS
 import works.merc.keryx.app.domain.TransportFixtures.article
 import works.merc.keryx.app.insertFeed
 
@@ -109,6 +112,59 @@ internal class LostChangesSyncTest : StaleCloudFilesSyncTestBase() {
         a.syncDaily(1)
         assertNull(a.state(SYNC_STATE_KS_CHANGES_LOST_SINCE))
         assertEquals(g1, generationOf(cloud))
+    }
+
+    /** Nor is it for another device's delta that no base holds yet. */
+    @Test
+    fun aDeltaOnlyTheListingMissesReplacesNothing() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.db.insertFeed("f", now = 1)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val x = ids()
+        val hidden = cloud.plantDelta(g1, x, 1, feedRow("fx")).fileName
+        now += 60_000
+        a.syncOk()
+        assertTrue(a.db.hasFeed("fx"))
+        var hiding = true
+        a.cloudOverride = { MissingListing(cloud) { hiding && it == hidden } }
+        a.syncDaily(20)
+        assertEquals(g1, generationOf(cloud))
+        assertEquals(hidden, a.state(SYNC_STATE_KS_UNLISTED_DELTAS))
+        hiding = false
+        a.syncDaily(1)
+        assertNull(a.state(SYNC_STATE_KS_UNLISTED_DELTAS))
+        assertNull(a.state(SYNC_STATE_KS_CHANGES_LOST_SINCE))
+
+        cloud.files.remove(hidden)
+        a.syncDaily(9)
+        assertNotEquals(g1, generationOf(cloud), "gone for good, it is made up for")
+        val c = folder("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fx"))
+    }
+
+    /** A device that never merged the base whose segment is gone ends receiving from the generation left all the same. */
+    @Test
+    fun aBaseWithoutItsSegmentHoldsTheReceiveFromTheGenerationLeftForADay() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folded(cloud)
+        val g1 = generationOf(cloud)
+        val base = cloud.transportNames().filter { it.kind == TransportFileKind.BASE }.maxBy { it.createdAt }.fileName
+        cloud.segments().forEach(cloud.files::remove)
+        val e = folder("e", cloud)
+        e.syncOk()
+        assertEquals(emptySet(), e.articles())
+        a.syncDaily(9)
+        assertNotEquals(g1, generationOf(cloud))
+        fun seen() = base in TrailingReceiveRecord.decode(e.state(SYNC_STATE_KS_TRAILING_RECEIVE)).getValue(g1)
+        e.syncOk()
+        assertTrue(!seen(), "it may only be missing for a while")
+        e.syncDaily(3)
+        assertTrue(seen())
+        assertEquals(all, e.articles())
+        assertNull(e.state(SYNC_STATE_KS_FAILED_DOWNLOADS))
     }
 
     /** With a base whose coverage could not be read, nothing is known to be lost. */
