@@ -1135,8 +1135,12 @@ stamp of the feed's URL, site URL, title, description and favicon URL. When anot
 title that the editing device had not received yet, the edit made the old values win on every device. A later refresh
 that meets the redirect or the changed title again repairs it, unless the old URL no longer redirects.
 
-Later builds move that stamp only when one of those values changes. What an earlier build has already stamped cannot be
-told from a real content change, so the only remedy is to update every device.
+Later builds move that stamp only when one of those values changes.
+
+### What a real fix would need
+
+Updating every device. Nothing on the receiving side can do it: what an earlier build has stamped cannot be told from a real
+content change.
 
 ## Delta sync: a row's search tokens are not replaced when its text changes
 
@@ -2154,14 +2158,18 @@ A device leaves a generation only once it has received its files ("Never pointed
 - a refusal that reads as rejected credentials (HTTP 403) is not counted, since nothing tells the two apart: Keryx asks to
   reconnect, and the generation is not left until the file is removed by hand.
 
-Which change is in a file that cannot be read is unknown, so nothing better can be done in Keryx; a storage that serves the
-file again ends all of it.
+### What a real fix would need
+
+A storage that serves the file again, which ends all of it. Which change is in a file that cannot be read is unknown, so
+nothing better can be done in Keryx.
 
 ## Delta sync: changes in a lost base come back only from a device that holds them
 
-**Triage**: `Not fixable (external)`
+**Triage**: `Fixable with a redesign`, `Not fixable (external)`
 
 **Status**: a base or segment deleted from the cloud storage by something other than Keryx (by hand, say), or lost by the storage.
+`Fixable with a redesign` covers the last item of the list only, the lost delta of a cloned database; the change in it can be missing from
+devices that join later. The rest is external.
 
 Once the deltas a base folded are deleted, the base and its segments are the only copy in the cloud. When one of them is lost, a device that
 merged it replaces the sync data after about a week ("Self-repair" in [sync-architecture.md](sync-architecture.md)), and every device
@@ -2170,9 +2178,18 @@ sends what it holds. What this cannot bring back, or not at once:
 - a change held only by devices that never sync again is gone for every device that had not received it;
 - until the replacement, a device that joins, or was away for longer than the deltas stay, lacks those changes;
 - where every device syncs automatically on a metered network only, the replacement, a full send, waits for another network, a manual sync,
-  or the mobile-data setting "Always".
+  or the mobile-data setting "Always";
+- where two copies of a cloned database (a restored backup, say) each sent a change under the same number, and one of the two files is lost
+  after a base folded the other, a device that knows the folded one's name no more, and sees no base naming it, takes that base to hold the lost one.
+
+### Workaround
 
 Restoring the file from the storage's trash within the week, where the storage has one, ends all of it.
+
+### What a real fix would need
+
+A storage that keeps every file until Keryx deletes it. A change whose only copy is gone cannot be had back from anywhere else.
+For the last item, each device would have to remember, for every delta it merged, which bases did not hold it, even once the delta is deleted.
 
 ## Sync: a failed automatic sync is not tried again by itself
 
