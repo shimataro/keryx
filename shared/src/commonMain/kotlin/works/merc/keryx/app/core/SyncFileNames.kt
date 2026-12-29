@@ -39,6 +39,13 @@ internal object SyncFileNames {
     val BODY_FILE = Regex("^ks-p-(0|[1-9][0-9]{0,17})-(0|[1-9][0-9]{0,8})-([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS})\\.db\\.gz$")
 
     /**
+     * `ks-p-<createdAt>-<pieces>-<hash>-unusable.json`: says that the body file of that name does not hold what its name tells,
+     * so that whoever has its texts puts them into another; groups as [BODY_FILE]'s.
+     */
+    val UNUSABLE_BODY_FILE_MARKER =
+        Regex("^ks-p-(0|[1-9][0-9]{0,17})-(0|[1-9][0-9]{0,8})-([0-9a-f]{$TRANSPORT_HASH_HEX_DIGITS})-unusable\\.json$")
+
+    /**
      * `ks-<gen>-retired.json` or `ks-<gen>-<new>-retired.json` — an earlier build's form, or with
      * [KS_RETIRED_MARKER_CURRENT_TAG] before the suffix (`ks-<gen>-v4-retired.json`, `ks-<gen>-<new>-v4-retired.json`),
      * the form this build places; group 1 is the retired generation, group 2 `-<new>` (empty in the fixed form), group 3

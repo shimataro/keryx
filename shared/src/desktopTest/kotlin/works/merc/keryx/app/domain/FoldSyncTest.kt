@@ -1321,6 +1321,116 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         }
     }
 
+    /** Changes the contents of the body files [packs], and nothing a listing shows of them. */
+    private fun FakeCloudStorage.damage(packs: Collection<BodyFileName>) = packs.forEach { pack ->
+        files.computeIfPresent(pack.fileName) { _, f ->
+            FakeCloudStorage.StoredFile(ByteArray(f.bytes.size) { 7 }, f.rev, f.visibleFromListing, f.modifiedAt, f.id)
+        }
+    }
+
+    private fun FakeCloudStorage.unusableMarkers() = names().filter { BodyFileName.parseUnusableMarker(it) != null }.toSet()
+
+    /**
+     * A body file damaged without a change of size: the device that downloads it marks it, and one holding its texts puts
+     * them into another at its next fold, so both that device and one joining later get them.
+     */
+    @Test
+    fun aDamagedBodyFileIsMadeAnewByADeviceHoldingItsTexts() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(5)
+        a.syncOk()
+        val damaged = cloud.packs()
+        cloud.damage(damaged)
+        val b = reader("b", cloud)
+        b.syncOk()
+        assertEquals(null, b.content("a100"))
+        assertEquals(damaged.map { it.unusableMarker }.toSet(), cloud.unusableMarkers())
+
+        a.sendArticles(cloud, 1)
+        a.fold()
+        assertEquals(emptyList(), damaged.filter { it.fileName in cloud.query(cloud.newestBase(), "SELECT name FROM ks_body_file") })
+        later()
+        b.syncOk()
+        val c = reader("c", cloud)
+        c.syncOk()
+        for (d in listOf(b, c)) assertEquals((0 until 5).map { text(it, 8_000) }, (0 until 5).map { d.content("a${it + 100}") }, d.label)
+    }
+
+    @Test
+    fun aMarkerNamesItsBodyFileAndNoOtherNameIsOne() {
+        val file = BodyFileName(1_700_000_000_000, 3, "0123456789abcdef".repeat(2))
+        assertEquals(file, BodyFileName.parseUnusableMarker(file.unusableMarker))
+        assertEquals(null, BodyFileName.parse(file.unusableMarker), "a marker is no body file")
+        for (name in listOf(file.fileName, "x${file.unusableMarker}", "${file.unusableMarker}.gz")) assertEquals(null, BodyFileName.parseUnusableMarker(name), name)
+    }
+
+    /** With nobody left who has the texts, the marked file is given up: folded deltas and old bases go on being deleted. */
+    @Test
+    fun aDamagedBodyFileNobodyHasTheTextsOfStopsNoDeletion() = slowTest {
+        val cloud = FakeCloudStorage()
+        reader("a", cloud).also { it.library(5); it.syncOk() }
+        val first = cloud.newestBase()
+        cloud.damage(cloud.packs())
+        val b = folder("b", cloud)
+        b.syncOk()
+        assertTrue(cloud.unusableMarkers().isNotEmpty())
+        val deltas = b.sendArticles(cloud, 2)
+        b.fold()
+        b.collect()
+        assertEquals(emptyList(), deltas.filter { it in cloud.of(TransportFileKind.DELTA) })
+        assertTrue(first !in cloud.names())
+        val c = reader("c", cloud)
+        c.syncOk()
+        assertEquals((0 until 2).map { text(500 + it) }, (0 until 2).map { c.content("n$it") })
+    }
+
+    /** While a delta may hold the only copy of a marked file's text, the base that names the file is no reason to delete it. */
+    @Test
+    fun aDeltaCarryingATextOfADamagedBodyFileStaysUntilTheTextIsInAnother() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(5)
+        a.syncOk()
+        val packs = cloud.packs().toSet()
+        a.sendArticles(cloud, 2)
+        a.fold()
+        val damaged = cloud.packs() - packs
+        cloud.damage(damaged)
+        val b = folder("b", cloud)
+        b.syncOk()
+        assertEquals(damaged.map { it.unusableMarker }.toSet(), cloud.unusableMarkers())
+        // Only b goes on, which never had the texts but finds them in the deltas.
+        b.collect()
+        val c = reader("c", cloud)
+        c.syncOk()
+        assertEquals((0 until 2).map { text(500 + it) }, (0 until 2).map { c.content("n$it") })
+    }
+
+    /** A marker goes a month after its body file, and never before it. */
+    @Test
+    fun theMarkerOfADamagedBodyFileGoesAfterTheFile() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(5)
+        a.syncOk()
+        val damaged = cloud.packs()
+        cloud.damage(damaged)
+        reader("b", cloud).syncOk()
+        a.sendArticles(cloud, 1)
+        a.fold()
+        var weeks = 0
+        while (cloud.unusableMarkers().isNotEmpty()) {
+            check(weeks++ < 40)
+            val there = cloud.packs().filter { it in damaged }
+            assertTrue(cloud.unusableMarkers().containsAll(there.map { it.unusableMarker }), "a file outlives its marker")
+            now += 6 * MILLIS_PER_DAY
+            a.exec("INSERT INTO global_settings (key, value, updated_at) VALUES ('w$now', 'v', $now)")
+            a.fold()
+        }
+        assertEquals(emptyList(), cloud.packs().filter { it in damaged })
+    }
+
     /** [inner] with the files [names] listed but not to be downloaded. */
     private class Unreachable(private val inner: CloudStorage, private val names: List<String>) : CloudStorage by inner {
         override suspend fun download(path: String, destPath: String): Result<CloudFileMeta> =

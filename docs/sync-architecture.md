@@ -161,6 +161,7 @@ encoded in its name rather than in a folder.
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz     ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /ks-<gen>-s-<dev>-<n>-<createdAt>-<hash>.db.gz       ← segment: a part of a base, holding article rows (immutable)
 /ks-p-<createdAt>-<pieces>-<hash>.db.gz              ← body file: article bodies by their hash, of no generation (immutable)
+/ks-p-<createdAt>-<pieces>-<hash>-unusable.json      ← marks the body file of that name as damaged ("Bodies")
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-v4-retired.json                            ← retirement marker: empty; generation <gen> is never pointed at again
 /ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
@@ -928,6 +929,11 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   alone (`domain/UnusableBodyFiles`) until the listing shows another revision or size, the app reads another format, or a day
   has passed. A copy the storage gave in place of the listed one (Google Drive can, when that is gone) says nothing about it and is not remembered. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
   only spares downloads: it never counts as a lost body.
+- **A damaged body file** can keep its size, so no listing shows the damage. A device that finds one whose contents are not what its name
+  says, in two downloads and with one copy listed, places the marker `ks-p-…-unusable.json` beside it, best effort: whoever downloads the
+  file next tries again. From then on nothing new names the file, and a fold makes it anew as one that is gone ("Bases and Garbage
+  Collection"), so the texts are there again as soon as a device holding them, or finding them in a delta, folds. A file that is
+  only too large or of a newer format is not marked.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
   device fetches it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. While that cannot be had for now, the
@@ -1022,12 +1028,13 @@ and a base that is not there is built again by a later fold. If any input fails 
 - at such a rewrite, moves what is left of a body file of which less than half (`KS_REPACK_FRACTION`) is in use into new
   ones. **What is in use is judged by the articles of the cloud alone, never by the local database**, so a change not sent
   yet cannot cost others the text it replaces. A body cut over several files stays where it is;
-- replaces a body file that is gone (not listed and not found by name, or of another size): its texts are taken from this device's
+- replaces a body file that is gone (not listed and not found by name, or of another size) or marked as damaged ("Bodies"): its texts are taken from this device's
   articles, or from the deltas still there. Each device does so once per file (`ks_lost_body_files`).
 
 **Garbage collection** keeps "no change is ever unreachable" true. A base is a reason to delete another base or a delta only
 while every segment and body file it names is listed with the size it was uploaded with: what it would replace may hold the only
-copy of those rows or texts.
+copy of those rows or texts. A body file marked as damaged counts as missing until this device has made it anew as far as it can
+(`ks_lost_body_files`): a delta may hold the only good copy of a text in it, but a text nobody has must not stop deletions for good.
 
 
 - A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
@@ -1088,7 +1095,8 @@ copy of those rows or texts.
   the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for). A
   reset that cannot read them for now fails too, with nothing changed, and can be tried again. One that stops later on has already joined
   its new generation, while the others are still in the one it left, and can move bodies there: until a pointer is known to name
-  its generation, a device looks through the ones it left as well (`ks_body_places_in`).
+  its generation, a device looks through the ones it left as well (`ks_body_places_in`). Its marker, if it is damaged, goes only after it, once 30 days old
+  too.
 
 At most `KS_STALE_DELETE_MAX_PER_SYNC` of each kind go in one sync. The bodies of current versions are never deleted, so the data grows with the library;
 only superseded versions and duplicates are reclaimed.

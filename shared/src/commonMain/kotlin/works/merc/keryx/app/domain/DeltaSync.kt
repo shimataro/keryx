@@ -493,6 +493,8 @@ internal class DeltaSync(
         val bodyFiles: Map<BodyFileName, CloudFileEntry> = emptyMap(),
         /** Every listing entry of each of them, for garbage collection's age check. */
         val bodyCopies: Map<BodyFileName, List<CloudFileEntry>> = emptyMap(),
+        /** The body files a listed marker says are unusable ([markUnusable]), listed themselves or not, with the marker's entries. */
+        val unusableBodies: Map<BodyFileName, List<CloudFileEntry>> = emptyMap(),
         /** Whether the listing shows a transport file of any generation but this one. */
         val otherGenerations: Boolean = false,
         /** The generation's segments the listing shows, deduplicated as [bases]. */
@@ -506,9 +508,15 @@ internal class DeltaSync(
         fun isWhole(base: BaseCoverage): Boolean =
             base.parts.all { (name, size) -> TransportFileName.parseSegment(name)?.let { segments[it]?.size } == size }
 
-        /** Whether every body file [base] has texts in is listed as it was uploaded: a base with one of unknown size is not. */
-        fun hasBodies(base: BaseCoverage): Boolean =
-            base.bodyFiles.all { (name, size) -> size > 0 && BodyFileName.parse(name)?.let { bodyFiles[it]?.size } == size }
+        /**
+         * Whether every body file [base] has texts in is listed as it was uploaded: a base with one of unknown size is not. One
+         * marked unusable counts as missing, since a delta may hold the only good copy of a text in it, until this device has
+         * put into others what could be had of it ([replaced]).
+         */
+        fun hasBodies(base: BaseCoverage, replaced: Set<BodyFileName>): Boolean = base.bodyFiles.all { (name, size) ->
+            val file = BodyFileName.parse(name)
+            size > 0 && file != null && bodyFiles[file]?.size == size && (file !in unusableBodies || file in replaced)
+        }
 
         /**
          * What this listing shows of the delta [name], for [BaseCoverage.covers]: its listed copies' server-side
@@ -1943,9 +1951,39 @@ internal class DeltaSync(
             mayTransfer = { bulkTransferAllowed().also { if (it) setPhase(SyncPhase.FETCHING_BODIES) } },
             reread = { rereadBodyLocations(cloud, listing, downloads, search, bulkTransferAllowed) },
             hiddenToo = hiddenToo,
+            onCorrupt = { file ->
+                // Of several copies of the name only one was seen to be damaged.
+                if (listing.bodyCopies[file]?.size == 1 && file !in listing.unusableBodies) markUnusable(cloud, file)
+            },
         )
         return if (stored) finishIndexing() else Result.Ok(Unit)
     }
+
+    /**
+     * Tells every device that the contents of the body file [file] are not what its name says, which no listing shows: from then
+     * on nothing new names it ([reusable]), and a device holding its texts, or finding them in a delta, puts them into another
+     * file at its next fold ([lostBodyFiles]). Best effort: whoever downloads the file next tries again.
+     */
+    private suspend fun markUnusable(cloud: CloudStorage, file: BodyFileName) {
+        val path = FileIO.join(tempDir, "ks-unusable-marker.json")
+        try {
+            FileIO.writeText(path, "{}")
+            val created = cloud.create(cloudPathOf(file.unusableMarker), path)
+            if (created is Result.Err && created.exception !is SyncConflictException) {
+                Log.warn(TAG, "Sync: marking body file $file as unusable failed: ${created.exception.message}")
+            } else {
+                Log.warn(TAG, "Sync: body file $file is damaged; marked as unusable")
+            }
+        } catch (e: IOException) {
+            Log.warn(TAG, "Sync: writing the marker of body file $file failed: ${e.message}")
+        } finally {
+            deleteBestEffort(path)
+        }
+    }
+
+    /** The marked body files among [entries], each with its marker's entries ([markUnusable]). */
+    private fun unusableBodiesIn(entries: List<CloudFileEntry>): Map<BodyFileName, List<CloudFileEntry>> =
+        entries.mapNotNull { entry -> BodyFileName.parseUnusableMarker(entry.name)?.let { it to entry } }.groupBy({ it.first }, { it.second })
 
     /** [BodyFetcher.storedBodies]. */
     val storedBodies: StateFlow<Int> get() = bodyFetcher.storedBodies
@@ -2082,11 +2120,14 @@ internal class DeltaSync(
         val elsewhere = if (knownPointerRev() == null) generationsLeftUnnamed() - own else emptyList()
         val listings = (listOf(own) + elsewhere).map { generation -> list(cloud, generation).valueOrElse { return it } }
         val bodyFiles = listings.map { it.bodyFiles }.reduce { files, more -> files + more }
+        val unusable = listings.flatMapTo(mutableSetOf()) { it.unusableBodies.keys }
         val downloads = Downloads(tempDir, "ks-places")
         val search = PlaceSearch()
         val bases = loadBases()
         val named = listings.first().bases.keys.mapNotNull { bases[it.fileName] }.flatMapTo(mutableSetOf()) { it.bodyFiles.keys }
-        fun staying() = bodyFiles.filter { (file, entry) -> isReusable(entry) || file.fileName in named || file.fileName in search.named }.keys
+        fun staying() = bodyFiles.filter { (file, entry) ->
+            file !in unusable && (isReusable(entry) || file.fileName in named || file.fileName in search.named)
+        }.keys
         var forbidden = false
         val mayTransfer = suspend { bulkTransferAllowed().also { if (!it) forbidden = true } }
         try {
@@ -3620,6 +3661,7 @@ internal class DeltaSync(
                 segments = segments[generation].orEmpty(),
                 bodyFiles = bodyFilesIn(entries),
                 bodyCopies = entries.mapNotNull { entry -> BodyFileName.parse(entry.name)?.let { it to entry } }.groupBy({ it.first }, { it.second }),
+                unusableBodies = unusableBodiesIn(entries),
                 otherGenerations = entries.any { entry -> TransportFileName.parseAny(entry.name)?.let { it.generation != generation } == true },
             ),
         )
@@ -4743,7 +4785,7 @@ internal class DeltaSync(
 
     /** [OutboxPruneSql] for the transport file at [path], given the body files [listing] shows. */
     private fun pruneStatements(path: String, listing: Listing): List<String> =
-        OutboxPruneSql.statements(gone = BaseExporter.namedBodyFiles(path).mapNotNull(BodyFileName::parse).filter { it !in listing.bodyFiles })
+        OutboxPruneSql.statements(gone = BaseExporter.namedBodyFiles(path).mapNotNull(BodyFileName::parse).filter { it !in listing.bodyFiles || it in listing.unusableBodies })
 
     /** Merges the transport file at [path] of this device's generation with [statements], as a merge ([mergeFolded]). */
     private suspend fun mergeTransportFile(path: String, statements: List<String>): Result<Unit> {
@@ -4984,7 +5026,7 @@ internal class DeltaSync(
         val full = sendIsFull()
         val gate = SendGate(DeferralStage.FULL_SEND) { !full || bulkTransferAllowed() }
         val until = db.sync_bookkeepingQueries.lastOutboxSeq().executeAsOne().seq ?: 0L
-        val usable = reusable(listing.bodyFiles).toMutableSet()
+        val usable = reusable(listing).toMutableSet()
         var uploads = 0
         // How much fits, one delta tells the next.
         var target = sendLimits.mostRowBytes
@@ -5128,8 +5170,11 @@ internal class DeltaSync(
     private fun bodyFilesIn(entries: List<CloudFileEntry>): Map<BodyFileName, CloudFileEntry> =
         entries.sortedBy { it.size }.mapNotNull { entry -> BodyFileName.parse(entry.name)?.let { it to entry } }.toMap()
 
-    /** The files of [bodyFiles] something new may name as the place of a body whose text is at hand ([isReusable]). */
-    private fun reusable(bodyFiles: Map<BodyFileName, CloudFileEntry>): Set<BodyFileName> = bodyFiles.filterValues(::isReusable).keys
+    /** The files of [bodyFiles] something new may name as the place of a body whose text is at hand ([isReusable]): none [unusable]. */
+    private fun reusable(bodyFiles: Map<BodyFileName, CloudFileEntry>, unusable: Set<BodyFileName>): Set<BodyFileName> =
+        bodyFiles.filterValues(::isReusable).keys - unusable
+
+    private fun reusable(listing: Listing): Set<BodyFileName> = reusable(listing.bodyFiles, listing.unusableBodies.keys)
 
     private fun sizes(bodyFiles: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, Long> = bodyFiles.mapValues { it.value.size }
 
@@ -5168,14 +5213,15 @@ internal class DeltaSync(
         val vector = listOf(VectorHead(device, n, TransportChain.ownEntry(TransportChain.origin(device), meta.namePrefix, newId())))
         try {
             // Nothing is listed while this device knows of no place.
-            val listed = if (db.sync_bookkeepingQueries.hasBodyLocations().executeAsOne()) {
-                bodyFilesIn(cloud.list("").valueOrElse { return it })
+            val entries = if (db.sync_bookkeepingQueries.hasBodyLocations().executeAsOne()) {
+                cloud.list("").valueOrElse { return it }
             } else {
-                emptyMap()
+                emptyList()
             }
+            val listed = bodyFilesIn(entries)
             // Of a body not held here every place known is named, listed or not, unless it is wholly in files that are sure to stay:
             // a listing can miss a file, and an older one it shows can be about to go ([refreshBodyLocations]).
-            val staying = reusable(listed)
+            val staying = reusable(listed, unusableBodiesIn(entries).keys)
             val usable = staying.filterTo(mutableSetOf()) { bodiesSince == null || it.createdAt >= bodiesSince }
             val bodies = bodyUploader.Run(cloud, usable, sendLimits, gate)
             sendHeldBodies(bodies).valueOrElse { return it }
@@ -5611,7 +5657,7 @@ internal class DeltaSync(
             val bodies = if (rewrite) {
                 moveBodies(cloud, accumulator, listing, lost, downloads, onCopiesFound).valueOrElse { return it } ?: return Result.Ok(null)
             } else {
-                bodyUploader.Run(cloud, reusable(listing.bodyFiles), sendLimits, foldGate)
+                bodyUploader.Run(cloud, reusable(listing), sendLimits, foldGate)
             }
             setPhase(SyncPhase.UPLOADING)
             sendLeftovers(bodies, accumulator).valueOrElse { return it }
@@ -5673,7 +5719,7 @@ internal class DeltaSync(
     private fun bodyFilesReplaced(): Set<BodyFileName> =
         state(SYNC_STATE_KS_LOST_BODY_FILES).orEmpty().split(',').mapNotNullTo(mutableSetOf(), BodyFileName::parse)
 
-    /** The body files [bases] name that are gone: not listed and not found by name, or listed with another size. */
+    /** The body files [bases] name that are gone: not listed and not found by name, listed with another size, or marked unusable. */
     private suspend fun lostBodyFiles(cloud: CloudStorage, bases: List<BaseCoverage>, listing: Listing): Set<BodyFileName> {
         val replaced = bodyFilesReplaced()
         return bases.flatMap { it.bodyFiles.entries }.mapNotNullTo(mutableSetOf()) { (name, size) ->
@@ -5681,6 +5727,7 @@ internal class DeltaSync(
             val file = BodyFileName.parse(name) ?: return@mapNotNullTo null
             val listed = listing.bodyFiles[file]
             val gone = when {
+                file in listing.unusableBodies -> true
                 listed != null -> size > 0 && listed.size != size
                 // Not asked about again: it matters no more, as long as no listing shows it.
                 file in replaced -> true
@@ -5707,7 +5754,7 @@ internal class DeltaSync(
     ): Result<BodyUploader.Run?> {
         val moves = building(snapshotPath) { BaseExporter.chooseBodies(snapshotPath, listing.bodyFiles.keys - lost, lost) }
             .valueOrElse { return it }
-        val bodies = bodyUploader.Run(cloud, reusable(listing.bodyFiles) - moves.sparse.keys - lost, sendLimits, foldGate)
+        val bodies = bodyUploader.Run(cloud, reusable(listing) - moves.sparse.keys - lost, sendLimits, foldGate)
         for ((file, hashes) in moves.sparse) {
             currentCoroutineContext().ensureActive()
             if (!compactionAllowed()) return Result.Ok(null)
@@ -5811,8 +5858,9 @@ internal class DeltaSync(
         // period to show it. A base this listing does not show (one this sync just folded) never is.
         // Nor is one a segment ([Listing.isWhole]) or a body file ([Listing.hasBodies]) is missing from: what it is to stand
         // in for may hold the only copy of those rows or texts.
+        val replaced = bodyFilesReplaced()
         fun mayReplace(base: BaseCoverage): Boolean =
-            listing.isWhole(base) && listing.hasBodies(base) && listedCopiesOldEnough(listing.baseCopies[base.fileName].orEmpty())
+            listing.isWhole(base) && listing.hasBodies(base, replaced) && listedCopiesOldEnough(listing.baseCopies[base.fileName].orEmpty())
         val deleted = mutableSetOf<String>()
         for (base in bases.sortedBy { it.name }) {
             currentCoroutineContext().ensureActive()
@@ -5911,7 +5959,18 @@ internal class DeltaSync(
         val due = record.due(serverNow, KS_DELTA_GRACE_MS)
         val old = segments().filter { it.fileName in due && listedCopiesOldEnough(listing.baseCopies[it].orEmpty()) }
         for (segment in old.sortedBy { it.fileName }.take(KS_STALE_DELETE_MAX_PER_SYNC)) deleteUnnamed(cloud, segment.fileName)
+        collectUnusableMarkers(cloud, listing)
         return collectBodyFiles(cloud, listing, downloads, bodyFiles(), record, serverNow, onCopiesFound)
+    }
+
+    /**
+     * Deletes the markers ([markUnusable]) whose body file is no longer listed, and only after it: while the file is there, the
+     * marker is all that tells of its damage. Each once as old as a body file has to be; one deleted too early, by a listing
+     * that misses the file, is made again by whoever downloads the file.
+     */
+    private suspend fun collectUnusableMarkers(cloud: CloudStorage, listing: Listing) {
+        val left = listing.unusableBodies.filter { (file, markers) -> file !in listing.bodyFiles && listedCopiesOldEnough(markers, KS_BODY_FILE_GRACE_MS) }
+        for (file in left.keys.sortedBy { it.fileName }.take(KS_STALE_DELETE_MAX_PER_SYNC)) deleteUnnamed(cloud, file.unusableMarker)
     }
 
     /**

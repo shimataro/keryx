@@ -2136,13 +2136,14 @@ file again ends all of it.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. Needs a body file that is deleted from the cloud storage by something other than Keryx (by hand, say), or damaged there,
+**Status**: open. Needs a body file that is deleted from the cloud storage by something other than Keryx (by hand, say),
 and a body in it that no device still syncing holds and no listed delta carries.
 
 ### Symptom
 
 The article shows its title without its text. From then on no sync file of that generation is deleted, so the cloud storage fills faster.
-Syncing goes on, and nothing else is lost.
+Syncing goes on, and nothing else is lost. (A body file that is still there but damaged is marked, and stops deletions only until a
+folding device has made anew what it can: see "Bodies" in [sync-architecture.md](sync-architecture.md#bodies).)
 
 ### Diagnosis
 

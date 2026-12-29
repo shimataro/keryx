@@ -78,6 +78,8 @@ internal class BodyFetcher(
         skipped: Set<BodyFileName> = emptySet(),
         /** Called with the listed copy of a file whose contents this build cannot use. */
         private val onUnusable: (BodyFileName, CloudFileEntry) -> Unit = { _, _ -> },
+        /** Called, after [onUnusable], with a listed file that is damaged: no build can use it, whoever downloads it. */
+        private val onCorrupt: suspend (BodyFileName) -> Unit = {},
     ) {
         val unpacked = mutableMapOf<BodyFileName, String>()
         val failed = skipped.toMutableSet()
@@ -177,7 +179,10 @@ internal class BodyFetcher(
                 val problem = verdict.toString()
                 Log.warn(TAG, "Sync: body file $name failed its check: $problem")
             }
-            listed[name]?.takeIf { !another }?.let { onUnusable(name, it) }
+            listed[name]?.takeIf { !another }?.let {
+                onUnusable(name, it)
+                onCorrupt(name)
+            }
             return false
         }
 
@@ -200,6 +205,7 @@ internal class BodyFetcher(
      * the rest waits. A file whose contents were found unusable is not downloaded again until that may have changed
      * ([UnusableBodyFiles]); this alone goes by it, never [fetchOne], [read], or whether a body is lost.
      * [reread] is asked for more places when a body has none that can be used, and returns whether it looked at anything new.
+     * [onCorrupt] is told of each listed file whose contents are not what its name says, in two downloads.
      */
     suspend fun fetchWanted(
         cloud: CloudStorage,
@@ -207,13 +213,20 @@ internal class BodyFetcher(
         mayTransfer: suspend () -> Boolean,
         reread: suspend () -> Boolean = { false },
         hiddenToo: Boolean = false,
+        onCorrupt: suspend (BodyFileName) -> Unit = {},
     ): Boolean {
         if (wanted(hiddenToo).isEmpty()) return false
         val unusable = unusableFiles(listed).toMutableMap()
-        val files = Files(cloud, listed, skipped = unusable.keys.toSet()) { name, entry ->
-            unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, BodyFileSchema.VERSION, clock.nowMillis())
-            saveUnusableFiles(unusable)
-        }
+        val files = Files(
+            cloud,
+            listed,
+            skipped = unusable.keys.toSet(),
+            onUnusable = { name, entry ->
+                unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, BodyFileSchema.VERSION, clock.nowMillis())
+                saveUnusableFiles(unusable)
+            },
+            onCorrupt = onCorrupt,
+        )
         // The bodies settled in this call: found as their hash names them, and stored where still wanted.
         val settled = mutableSetOf<String>()
         try {
