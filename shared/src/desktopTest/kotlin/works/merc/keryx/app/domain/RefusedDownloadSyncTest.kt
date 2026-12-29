@@ -7,6 +7,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.CloudAuthException
@@ -234,6 +235,36 @@ internal class RefusedDownloadSyncTest : StaleCloudFilesSyncTestBase() {
         assertNotEquals(g1, a.generation())
         assertEquals("text", a.db.articlesQueries.getById("a1").executeAsOne().content)
         assertNull(a.state(SYNC_STATE_KS_FAILED_DOWNLOADS))
+    }
+
+    /** Nor is it when another segment of the same batch then ends the receive. */
+    @Test
+    fun aDownloadedSegmentForgetsItsFailuresThoughAnotherEndsTheReceive() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1) = deviceIn(cloud)
+        val segments = (1L..2L).map { segmentFile(g1, gone, it, TransportFixtures.article("a$it", "fx", content = "text")) }
+        segments.forEach { (name, bytes) -> cloud.put(name.fileName, bytes) }
+        val (first, second) = segments.map { it.first.fileName }
+        cloud.plantDelta(g1, gone, 2, feedRow("fy"))
+        cloud.plantBase(g1, gone, mapOf(gone to 1L), feedRow("fx"), *segments.map(::partRow).toTypedArray())
+        cloud.files.remove(pointerName)
+        cloud.refuse { it == first }
+        assertIs<Result.Err>(a.repo.sync())
+        assertEquals(setOf(first), failures(a).keys)
+
+        // Fails only once the first is under way: a failure keeps others from starting.
+        val started = CompletableDeferred<Unit>()
+        cloud.downloadHook = {
+            if (it == first) started.complete(Unit)
+            if (it == second) {
+                started.await()
+                cloud.queueDownload(Result.Err(CloudAuthException("expired")))
+            }
+        }
+        a.db.sync_bookkeepingQueries.appliedAll().executeAsList().filter { it == second }.forEach { a.db.sync_bookkeepingQueries.deleteApplied(it) }
+        now += 60_000
+        assertIs<CloudAuthException>(assertIs<Result.Err>(a.repo.sync()).exception)
+        assertEquals(emptySet(), failures(a).keys)
     }
 
     /** A segment merged before and asked again where a text is, refused each time: its failures add up over the syncs. */

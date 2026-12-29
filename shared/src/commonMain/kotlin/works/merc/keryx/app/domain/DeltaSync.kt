@@ -1757,6 +1757,7 @@ internal class DeltaSync(
         val fetched = fetchEach(
             cloud, segments, listing, downloads, mayStart = { bulkTransferAllowed().also { if (!it) forbidden = true } }, stopAt = { it !is CloudDataIncompatibleException },
         )
+        clearFailedDownloads(segments.filter { downloads.pathFor(it) != null }.map { it.fileName })
         for ((segment, result) in fetched) {
             when {
                 result is Result.Err && result.exception !is CloudDataIncompatibleException -> return result
@@ -1767,7 +1768,6 @@ internal class DeltaSync(
                 else -> usable += segment
             }
         }
-        clearFailedDownloads(usable.map { it.fileName })
         if (missing.isNotEmpty()) {
             // Whether one is missing or was not asked for is not told apart then.
             if (!forbidden) noteFailedDownloads(missing, serverNow)
@@ -4484,8 +4484,10 @@ internal class DeltaSync(
         mergeTransportFile(path, MergeSql.transport + pruneStatements(path, listing)).valueOrElse { return it }
         for (names in missing.sortedWith(failures?.order ?: BY_NAME).chunked(KS_DOWNLOAD_CONCURRENCY)) {
             if (!bulkTransferAllowed()) return Result.Ok(SegmentsReceived.DEFERRED)
-            val fetched = fetchDeltas(cloud, names, listing, downloads, failures = failures).valueOrElse { return it }
-            clearFailedDownloads(fetched.filter { (_, coverage) -> coverage != null }.map { (name, _) -> name.fileName })
+            val result = fetchDeltas(cloud, names, listing, downloads, failures = failures)
+            // Also of those had before another one ended the receive.
+            clearFailedDownloads(names.filter { downloads.pathFor(it) != null }.map { it.fileName })
+            val fetched = result.valueOrElse { return it }
             for ((name, coverage) in fetched) {
                 if (coverage == null) {
                     Log.warn(TAG, "Sync: base $base names segment $name, which is not in the cloud (yet); leaving the base")
