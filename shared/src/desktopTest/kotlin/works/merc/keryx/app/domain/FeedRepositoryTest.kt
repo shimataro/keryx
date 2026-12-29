@@ -838,7 +838,7 @@ class FeedRepositoryTest {
                 subscriberDriver.close()
                 val (other, otherDriver, otherDb) = fileDb()
                 otherDb.insertFeed(id, now = 100L, url = "https://ex.com/feed")
-                otherDb.feedsQueries.softDelete(unsubscribedAt, unsubscribedAt, unsubscribedAt, id)
+                otherDb.feedsQueries.softDelete(unsubscribedAt, unsubscribedAt, id)
                 otherDriver.close()
 
                 val (local, cloud) = if (intoSubscriber) subscriber to other else other to subscriber
@@ -2197,7 +2197,7 @@ class FeedRepositoryTest {
         try {
             db.insertFeed("f1", url = "https://ex.com/feed")
             val snapshot = db.feedsQueries.getById("f1").executeAsOne()
-            db.feedsQueries.softDelete(500L, 500L, 500L, "f1")
+            db.feedsQueries.softDelete(500L, 500L, "f1")
             val repo = newRepo(db, driver, fetcherWith { respond(RSS, HttpStatusCode.OK) })
 
             val result = repo.refreshFeed(snapshot)
@@ -2406,7 +2406,7 @@ class FeedRepositoryTest {
             // before phase 2 (serial applies) begins, so the soft-delete is already committed when
             // applyFetch runs against the pre-unsubscribe snapshot.
             val fetcher = fetcherWith {
-                db.feedsQueries.softDelete(1L, 1L, 1L, id)
+                db.feedsQueries.softDelete(1L, 1L, id)
                 respond(RSS_WITH_NEW_SEARCHABLE_ARTICLE, HttpStatusCode.OK)
             }
             val results = newRepo(db, driver, fetcher).refreshAll()
@@ -2429,7 +2429,7 @@ class FeedRepositoryTest {
 
             // Simulate the user reordering this feed during the concurrent fetch phase (see above).
             val fetcher = fetcherWith {
-                db.feedsQueries.updateSortOrder(99L, 1L, 1L, id)
+                db.feedsQueries.updateSortOrder(99L, 1L, id)
                 respond(RSS_WITH_NEW_SEARCHABLE_ARTICLE, HttpStatusCode.OK)
             }
             val results = newRepo(db, driver, fetcher).refreshAll()
@@ -3244,7 +3244,7 @@ class FeedRepositoryTest {
     }
 
     @Test
-    fun moveFeedReordersWithinTheSameGroupWithoutTouchingUpdatedAtOfUnaffectedFeeds(): Unit = runBlocking {
+    fun moveFeedReordersWithinTheSameGroupWithoutStampingUnaffectedFeeds(): Unit = runBlocking {
         val (driver, db) = inMemoryDb()
         try {
             db.insertFeed("f1", now = 0L, sortOrder = 0L)
@@ -3261,13 +3261,11 @@ class FeedRepositoryTest {
             assertEquals(listOf("f1", "f4", "f2", "f3"), ordered.map { it.id })
             assertEquals(1, syncCount)
 
-            // f1 keeps index 0 (unchanged), so it must be left completely untouched — this is the
-            // "don't bump unrelated updated_at" guarantee moveFeed exists to preserve. f2 and f3
-            // both shift down by one index, so they (like the dragged f4 itself) do get rewritten.
-            assertEquals(0L, db.feedsQueries.getById("f1").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f4").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().updated_at)
+            // f1 keeps index 0, so its position is not stamped. f2 and f3 both shift down by one index, so they (like the
+            // dragged f4 itself) are. None of it is a change of the feeds' content, whose stamp stays.
+            val feeds = db.feedsQueries.getByFolder(null).executeAsList().associateBy { it.id }
+            assertEquals(setOf("f2", "f3", "f4"), feeds.values.filter { it.sort_order_updated_at == 999L }.map { it.id }.toSet())
+            assertEquals(setOf(0L), feeds.values.map { it.updated_at }.toSet())
         } finally {
             driver.close()
         }
@@ -3384,9 +3382,9 @@ class FeedRepositoryTest {
             // shift down by one index, so they (like the new feed's own row) get rewritten. (f1's stamp
             // is 1, not the seeded 0: the fixture's own folder write at that same stamp moves it forward
             // one, MAX(now, previous + 1) — and the subscribe must not move it further.)
-            assertEquals(1L, db.feedsQueries.getById("f1").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().updated_at)
+            assertNull(db.feedsQueries.getById("f1").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().sort_order_updated_at)
         } finally {
             driver.close()
         }
@@ -3485,9 +3483,9 @@ class FeedRepositoryTest {
 
             // f1 and f2 keep their indices (unchanged), so they must be left untouched; f3 shifts
             // down by one index and gets rewritten (like the new feed's own row).
-            assertEquals(0L, db.feedsQueries.getById("f1").executeAsOne().updated_at)
-            assertEquals(0L, db.feedsQueries.getById("f2").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().updated_at)
+            assertNull(db.feedsQueries.getById("f1").executeAsOne().sort_order_updated_at)
+            assertNull(db.feedsQueries.getById("f2").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().sort_order_updated_at)
         } finally {
             driver.close()
         }
@@ -3584,9 +3582,9 @@ class FeedRepositoryTest {
             assertEquals(listOf(newFeed.id, "f1", "f2", "f3"), ordered.map { it.id })
 
             // Every existing sibling shifts down by one index, so all three get rewritten.
-            assertEquals(999L, db.feedsQueries.getById("f1").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f1").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().sort_order_updated_at)
             assertEquals(listOf(1L, 2L, 3L), listOf("f1", "f2", "f3").map { db.feedsQueries.getById(it).executeAsOne().sort_order })
         } finally {
             driver.close()
@@ -3613,9 +3611,9 @@ class FeedRepositoryTest {
             assertEquals(listOf("f1", newFeed.id, "f2", "f3"), ordered.map { it.id })
 
             // f1 keeps index 0, so it is left untouched; f2 and f3 shift down and get rewritten.
-            assertEquals(0L, db.feedsQueries.getById("f1").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().updated_at)
-            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().updated_at)
+            assertNull(db.feedsQueries.getById("f1").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f2").executeAsOne().sort_order_updated_at)
+            assertEquals(999L, db.feedsQueries.getById("f3").executeAsOne().sort_order_updated_at)
         } finally {
             driver.close()
         }

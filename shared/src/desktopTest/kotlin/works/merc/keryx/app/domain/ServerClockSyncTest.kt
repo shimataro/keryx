@@ -1534,7 +1534,7 @@ class ServerClockSyncTest {
         repeat(12) { round ->
             now += interval
             // A change to every feed: a delta about the size of the base, enough for a fold on the next sync.
-            feeds.forEach { a.db.feedsQueries.updateCustomTitle("r$round", now, now, it) }
+            feeds.forEach { a.db.feedsQueries.updateCustomTitle("r$round", now, it) }
             val before = basesOf(cloud).toSet()
             a.syncOk()
             sent += deltasOf(cloud, a.deviceId())

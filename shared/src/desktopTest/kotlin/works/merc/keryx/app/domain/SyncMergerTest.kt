@@ -484,7 +484,7 @@ class SyncMergerTest {
         // A's order even though the feeds row is skipped by the content-gated merge.
         val (cloudFile, cloudDriver, cloudDb) = fileDb()
         cloudDb.insertFeed("f1", now = 100, sortOrder = 1L)
-        cloudDb.feedsQueries.updateSortOrder(5L, 200L, 200L, "f1") // reordered at sort_order_updated_at = 200
+        cloudDb.feedsQueries.updateSortOrder(5L, 200L, "f1") // reordered at sort_order_updated_at = 200
         cloudDriver.close()
 
         val (localFile, localDriver, localDb) = fileDb()
@@ -502,12 +502,12 @@ class SyncMergerTest {
     fun feedSortOrderKeptWhenLocalReorderIsNewer() {
         val (cloudFile, cloudDriver, cloudDb) = fileDb()
         cloudDb.insertFeed("f1", now = 100, sortOrder = 1L)
-        cloudDb.feedsQueries.updateSortOrder(5L, 100L, 100L, "f1")
+        cloudDb.feedsQueries.updateSortOrder(5L, 100L, "f1")
         cloudDriver.close()
 
         val (localFile, localDriver, localDb) = fileDb()
         localDb.insertFeed("f1", now = 100, sortOrder = 1L)
-        localDb.feedsQueries.updateSortOrder(9L, 300L, 300L, "f1") // local reorder is newer
+        localDb.feedsQueries.updateSortOrder(9L, 300L, "f1") // local reorder is newer
         localDriver.close()
 
         DatabaseMerger.merge(localFile.absolutePath, cloudFile.absolutePath, 1L, MergeSql.all)
@@ -559,7 +559,7 @@ class SyncMergerTest {
     fun customTitlePropagatesEvenWhenLocalRowIsNewer() {
         val (cloudFile, cloudDriver, cloudDb) = fileDb()
         cloudDb.insertFeed("f1", now = 100)
-        cloudDb.feedsQueries.updateCustomTitle("My Name", 200L, 200L, "f1")
+        cloudDb.feedsQueries.updateCustomTitle("My Name", 200L, "f1")
         cloudDriver.close()
 
         val (localFile, localDriver, localDb) = fileDb()
@@ -577,12 +577,12 @@ class SyncMergerTest {
     fun localCustomTitleKeptWhenNewer() {
         val (cloudFile, cloudDriver, cloudDb) = fileDb()
         cloudDb.insertFeed("f1", now = 100)
-        cloudDb.feedsQueries.updateCustomTitle("Cloud Name", 100L, 100L, "f1")
+        cloudDb.feedsQueries.updateCustomTitle("Cloud Name", 100L, "f1")
         cloudDriver.close()
 
         val (localFile, localDriver, localDb) = fileDb()
         localDb.insertFeed("f1", now = 100)
-        localDb.feedsQueries.updateCustomTitle("Local Name", 300L, 300L, "f1")
+        localDb.feedsQueries.updateCustomTitle("Local Name", 300L, "f1")
         localDriver.close()
 
         DatabaseMerger.merge(localFile.absolutePath, cloudFile.absolutePath, 1L, MergeSql.all)
@@ -877,7 +877,7 @@ class SyncMergerTest {
         assertEquals("100|d-cloud", folderRaw(localFile, "f1"))
 
         reopen(localFile).let { (_, driver, db) ->
-            db.feedsQueries.updateFolder(folderId = "d-other", updatedAt = 100L, folderUpdatedAt = 100L, id = "f1") // stamps MAX(100, 100 + 1) = 101
+            db.feedsQueries.updateFolder(folderId = "d-other", folderUpdatedAt = 100L, id = "f1") // stamps MAX(100, 100 + 1) = 101
             driver.close()
         }
         assertEquals("101|d-other", folderRaw(localFile, "f1"), "the local move writes the raw assignment")
@@ -900,7 +900,7 @@ class SyncMergerTest {
         // still has it assigned. The removal must propagate.
         val (cloudFile, cloudDriver, cloudDb) = fileDb()
         cloudDb.insertFeed("f1", now = 50)
-        cloudDb.feedsQueries.updateFolder(folderId = null, updatedAt = 200L, folderUpdatedAt = 200L, id = "f1") // removed at folder_updated_at = 200
+        cloudDb.feedsQueries.updateFolder(folderId = null, folderUpdatedAt = 200L, id = "f1") // removed at folder_updated_at = 200
         cloudDriver.close()
 
         val (localFile, localDriver, localDb) = fileDb()
@@ -2232,13 +2232,13 @@ class SyncMergerTest {
             it.insertFolder("d1", "One", now = 100)
             it.insertFolder("d2", "Two", now = 100)
             it.insertFeed("f1", now = 500)
-            it.feedsQueries.updateFolder(folderId = "d1", updatedAt = 500L, folderUpdatedAt = 100L, id = "f1")
+            it.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = 100L, id = "f1")
         },
         cloud = {
             it.insertFolder("d1", "One", now = 100)
             it.insertFolder("d2", "Two", now = 100)
             it.insertFeed("f1", now = 400)
-            it.feedsQueries.updateFolder(folderId = "d2", updatedAt = 400L, folderUpdatedAt = 100L, id = "f1")
+            it.feedsQueries.updateFolder(folderId = "d2", folderUpdatedAt = 100L, id = "f1")
         },
         verify = { assertEquals("d2", it.feedsQueries.getById("f1").executeAsOne().folder_id) },
     )
@@ -2247,11 +2247,11 @@ class SyncMergerTest {
     fun tieOnFeedSortOrderIsDecidedByValue() = mergeThenVerify(
         local = {
             it.insertFeed("f1", now = 500)
-            it.feedsQueries.updateSortOrder(1L, 500L, 100L, "f1")
+            it.feedsQueries.updateSortOrder(1L, 100L, "f1")
         },
         cloud = {
             it.insertFeed("f1", now = 400)
-            it.feedsQueries.updateSortOrder(9L, 400L, 100L, "f1")
+            it.feedsQueries.updateSortOrder(9L, 100L, "f1")
         },
         verify = { assertEquals(9L, it.feedsQueries.getById("f1").executeAsOne().sort_order) },
     )
@@ -2260,11 +2260,11 @@ class SyncMergerTest {
     fun tieOnFeedCustomTitleIsDecidedByValue() = mergeThenVerify(
         local = {
             it.insertFeed("f1", now = 500)
-            it.feedsQueries.updateCustomTitle("Local name", 500L, 100L, "f1")
+            it.feedsQueries.updateCustomTitle("Local name", 100L, "f1")
         },
         cloud = {
             it.insertFeed("f1", now = 400)
-            it.feedsQueries.updateCustomTitle("Cloud name", 400L, 100L, "f1")
+            it.feedsQueries.updateCustomTitle("Cloud name", 100L, "f1")
         },
         verify = { assertEquals("Local name", it.feedsQueries.getById("f1").executeAsOne().custom_title) },
     )
@@ -2277,7 +2277,7 @@ class SyncMergerTest {
         },
         cloud = {
             it.insertFeed("f1", now = 400)
-            it.feedsQueries.softDelete(77L, 400L, 100L, "f1") // unsubscribed at the same stamp
+            it.feedsQueries.softDelete(77L, 100L, "f1") // unsubscribed at the same stamp
         },
         verify = { assertEquals(77L, it.feedsQueries.getById("f1").executeAsOne().deleted_at) },
     )
@@ -2289,16 +2289,16 @@ class SyncMergerTest {
             it.insertTag("t1", "Local tag", now = 200)
             it.insertGlobalSetting("k1", "local-value", now = 200)
             it.insertFeed("f1", now = 500, url = "https://local/feed")
-            it.feedsQueries.updateCustomTitle("Local title", 500L, 200L, "f1")
-            it.feedsQueries.updateSortOrder(1L, 500L, 200L, "f1")
+            it.feedsQueries.updateCustomTitle("Local title", 200L, "f1")
+            it.feedsQueries.updateSortOrder(1L, 200L, "f1")
         },
         cloud = {
             it.insertFolder("d1", "Cloud name", now = 100)
             it.insertTag("t1", "Cloud tag", now = 100)
             it.insertGlobalSetting("k1", "cloud-value", now = 100)
             it.insertFeed("f1", now = 400, url = "https://cloud/feed")
-            it.feedsQueries.updateCustomTitle("Cloud title", 400L, 100L, "f1")
-            it.feedsQueries.updateSortOrder(9L, 400L, 100L, "f1")
+            it.feedsQueries.updateCustomTitle("Cloud title", 100L, "f1")
+            it.feedsQueries.updateSortOrder(9L, 100L, "f1")
         },
         verify = {
             assertEquals("Local name", it.foldersQueries.getById("d1").executeAsOne().name)
@@ -2316,12 +2316,12 @@ class SyncMergerTest {
         fun deviceA(db: KeryxDatabase) {
             db.insertGlobalSetting("k1", "value-A", now = 100)
             db.insertFeed("f1", now = 500)
-            db.feedsQueries.updateCustomTitle("Title A", 500L, 100L, "f1")
+            db.feedsQueries.updateCustomTitle("Title A", 100L, "f1")
         }
         fun deviceB(db: KeryxDatabase) {
             db.insertGlobalSetting("k1", "value-B", now = 100)
             db.insertFeed("f1", now = 500)
-            db.feedsQueries.updateCustomTitle("Title B", 500L, 100L, "f1")
+            db.feedsQueries.updateCustomTitle("Title B", 100L, "f1")
         }
 
         // Step 1: the cloud holds B's database; A merges it and adopts B's values, the greater ones.
@@ -2525,9 +2525,9 @@ class SyncMergerTest {
     fun sameMillisecondRenameBeatsTheCloudsOlderCustomTitle() = localWriteThenMerge(
         setup = {
             it.insertFeed("f1", now = 100)
-            it.feedsQueries.updateCustomTitle("Old", 500L, 500L, "f1")
+            it.feedsQueries.updateCustomTitle("Old", 500L, "f1")
         },
-        write = { it.feedsQueries.updateCustomTitle("New", 500L, 500L, "f1") },
+        write = { it.feedsQueries.updateCustomTitle("New", 500L, "f1") },
         afterWrite = { db, _ -> assertEquals(501L, db.feedsQueries.getById("f1").executeAsOne().custom_title_updated_at) },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -2541,9 +2541,9 @@ class SyncMergerTest {
         // The cloud already holds the first rename (uploaded between the two renames).
         setup = {
             it.insertFeed("f1", now = 100)
-            it.feedsQueries.updateCustomTitle("First", 500L, 500L, "f1")
+            it.feedsQueries.updateCustomTitle("First", 500L, "f1")
         },
-        write = { it.feedsQueries.updateCustomTitle("Second", 500L, 500L, "f1") },
+        write = { it.feedsQueries.updateCustomTitle("Second", 500L, "f1") },
         afterWrite = { db, _ -> assertEquals(501L, db.feedsQueries.getById("f1").executeAsOne().custom_title_updated_at) },
         verify = { db, _ -> assertEquals("Second", db.feedsQueries.getById("f1").executeAsOne().custom_title) },
     )
@@ -2552,10 +2552,10 @@ class SyncMergerTest {
     fun twoRenamesWithinOneTickOnTheSameDbStampStrictlyIncreasing() {
         val (_, driver, db) = fileDb()
         db.insertFeed("f1", now = 100)
-        db.feedsQueries.updateCustomTitle("A", 500L, 500L, "f1")
-        db.feedsQueries.updateCustomTitle("B", 500L, 500L, "f1")
+        db.feedsQueries.updateCustomTitle("A", 500L, "f1")
+        db.feedsQueries.updateCustomTitle("B", 500L, "f1")
         assertEquals(501L, db.feedsQueries.getById("f1").executeAsOne().custom_title_updated_at)
-        db.feedsQueries.updateCustomTitle("C", 500L, 500L, "f1")
+        db.feedsQueries.updateCustomTitle("C", 500L, "f1")
         assertEquals(502L, db.feedsQueries.getById("f1").executeAsOne().custom_title_updated_at)
         driver.close()
     }
@@ -2564,8 +2564,8 @@ class SyncMergerTest {
     fun renameStampNeverMovesBackwardsWhenTheClockIsBehindTheStoredStamp() {
         val (_, driver, db) = fileDb()
         db.insertFeed("f1", now = 100)
-        db.feedsQueries.updateCustomTitle("A", 900L, 900L, "f1")
-        db.feedsQueries.updateCustomTitle("B", 400L, 400L, "f1")
+        db.feedsQueries.updateCustomTitle("A", 900L, "f1")
+        db.feedsQueries.updateCustomTitle("B", 400L, "f1")
         assertEquals(901L, db.feedsQueries.getById("f1").executeAsOne().custom_title_updated_at)
         driver.close()
     }
@@ -2576,9 +2576,9 @@ class SyncMergerTest {
             it.insertFolder("d1", "One", now = 100)
             it.insertFolder("d2", "Two", now = 100)
             it.insertFeed("f1", now = 100)
-            it.feedsQueries.updateFolder(folderId = "d1", updatedAt = 500L, folderUpdatedAt = 500L, id = "f1")
+            it.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = 500L, id = "f1")
         },
-        write = { it.feedsQueries.updateFolder(folderId = "d2", updatedAt = 500L, folderUpdatedAt = 500L, id = "f1") },
+        write = { it.feedsQueries.updateFolder(folderId = "d2", folderUpdatedAt = 500L, id = "f1") },
         afterWrite = { db, _ -> assertEquals(501L, db.feedsQueries.getById("f1").executeAsOne().folder_updated_at) },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -2591,9 +2591,9 @@ class SyncMergerTest {
     fun sameMillisecondSortOrderBeatsTheCloudsOlderSortOrder() = localWriteThenMerge(
         setup = {
             it.insertFeed("f1", now = 100)
-            it.feedsQueries.updateSortOrder(5L, 500L, 500L, "f1")
+            it.feedsQueries.updateSortOrder(5L, 500L, "f1")
         },
-        write = { it.feedsQueries.updateSortOrder(9L, 500L, 500L, "f1") },
+        write = { it.feedsQueries.updateSortOrder(9L, 500L, "f1") },
         afterWrite = { db, _ -> assertEquals(501L, db.feedsQueries.getById("f1").executeAsOne().sort_order_updated_at) },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -2608,9 +2608,9 @@ class SyncMergerTest {
             it.insertFolder("d1", "One", now = 100)
             it.insertFolder("d2", "Two", now = 100)
             it.insertFeed("f1", now = 100)
-            it.feedsQueries.updateFolderAndSortOrder(folderId = "d1", sortOrder = 5L, updatedAt = 500L, folderUpdatedAt = 500L, sortOrderUpdatedAt = 500L, id = "f1")
+            it.feedsQueries.updateFolderAndSortOrder(folderId = "d1", sortOrder = 5L, folderUpdatedAt = 500L, sortOrderUpdatedAt = 500L, id = "f1")
         },
-        write = { it.feedsQueries.updateFolderAndSortOrder(folderId = "d2", sortOrder = 9L, updatedAt = 500L, folderUpdatedAt = 500L, sortOrderUpdatedAt = 500L, id = "f1") },
+        write = { it.feedsQueries.updateFolderAndSortOrder(folderId = "d2", sortOrder = 9L, folderUpdatedAt = 500L, sortOrderUpdatedAt = 500L, id = "f1") },
         afterWrite = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
             assertEquals(501L, feed.folder_updated_at)

@@ -69,7 +69,7 @@ class StaleFeedArticleIdWriteTest {
     @Test
     fun softDeleteByStaleFeedIdDeletesTheCanonicalFeed() = withDb { driver, db ->
         staleFeed(driver, db)
-        db.feedsQueries.softDelete(500L, 500L, 500L, "f-old")
+        db.feedsQueries.softDelete(500L, 500L, "f-old")
         val row = db.feedsQueries.getById("f-new").executeAsOne()
         assertEquals(500L, row.deleted_at)
         assertEquals(500L, row.deleted_updated_at)
@@ -86,7 +86,7 @@ class StaleFeedArticleIdWriteTest {
     @Test
     fun updateCustomTitleByStaleFeedIdRenamesTheCanonicalFeed() = withDb { driver, db ->
         staleFeed(driver, db)
-        db.feedsQueries.updateCustomTitle("Mine", 600L, 600L, "f-old")
+        db.feedsQueries.updateCustomTitle("Mine", 600L, "f-old")
         val row = db.feedsQueries.getById("f-new").executeAsOne()
         assertEquals("Mine", row.custom_title)
         assertEquals(600L, row.custom_title_updated_at)
@@ -119,7 +119,7 @@ class StaleFeedArticleIdWriteTest {
     @Test
     fun updateSortOrderByStaleFeedIdReordersTheCanonicalFeed() = withDb { driver, db ->
         staleFeed(driver, db)
-        db.feedsQueries.updateSortOrder(9L, 600L, 600L, "f-old")
+        db.feedsQueries.updateSortOrder(9L, 600L, "f-old")
         val row = db.feedsQueries.getById("f-new").executeAsOne()
         assertEquals(9L, row.sort_order)
         assertEquals(600L, row.sort_order_updated_at)
@@ -131,7 +131,7 @@ class StaleFeedArticleIdWriteTest {
         staleFeed(driver, db)
         db.insertFolder("d1", "Work")
 
-        db.feedsQueries.updateFolder(folderId = "d1", updatedAt = 600L, folderUpdatedAt = 600L, id = "f-old")
+        db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = 600L, id = "f-old")
 
         val row = db.feedsQueries.getById("f-new").executeAsOne()
         assertEquals("d1", row.folder_id)
@@ -147,7 +147,7 @@ class StaleFeedArticleIdWriteTest {
         db.insertFolder("d1", "Work")
 
         db.feedsQueries.updateFolderAndSortOrder(
-            folderId = "d1", sortOrder = 7L, updatedAt = 600L, sortOrderUpdatedAt = 600L, folderUpdatedAt = 600L, id = "f-old",
+            folderId = "d1", sortOrder = 7L, sortOrderUpdatedAt = 600L, folderUpdatedAt = 600L, id = "f-old",
         )
 
         val row = db.feedsQueries.getById("f-new").executeAsOne()
@@ -322,8 +322,8 @@ class StaleFeedArticleIdWriteTest {
         db.insertFeed("f1")
         db.addArticle("a1", "f1")
 
-        db.feedsQueries.updateSortOrder(4L, 600L, 600L, "f1")
-        db.feedsQueries.updateCustomTitle("T", 600L, 600L, "f1")
+        db.feedsQueries.updateSortOrder(4L, 600L, "f1")
+        db.feedsQueries.updateCustomTitle("T", 600L, "f1")
         db.articlesQueries.updateReadStatus(1L, 500L, 500L, "a1")
         db.putValidators("f1", "e", "m")
 
@@ -346,7 +346,7 @@ class StaleFeedArticleIdWriteTest {
         driver.remap("feed", "f1", "f2")
         driver.remap("article", "a1", "a2")
 
-        db.feedsQueries.updateSortOrder(8L, 600L, 600L, "f1")
+        db.feedsQueries.updateSortOrder(8L, 600L, "f1")
         db.articlesQueries.updateReadStatus(1L, 500L, 500L, "a1")
 
         assertEquals(8L, db.feedsQueries.getById("f1").executeAsOne().sort_order)

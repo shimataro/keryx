@@ -266,7 +266,7 @@ class FeedListInlineRenameTest {
     fun committingABlankFeedTitleResetsItToTheFeedsOwnTitle() = runDesktopComposeUiTest {
         val (driver, db) = inMemoryDb()
         db.insertFeed("a", sortOrder = 0L)
-        db.feedsQueries.updateCustomTitle("Custom", 0L, 0L, "a")
+        db.feedsQueries.updateCustomTitle("Custom", 0L, "a")
         useHomeViewModel(driver, db) { fixture ->
             val vm = fixture.vm
             setInlineRenameContent(vm)

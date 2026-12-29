@@ -1104,6 +1104,20 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 Every device on a build that judges implication by the server's time too; bases could then be dated by the
 listing's server time alone, and the remaining bases dated by a clock running behind are replaced by the next folds.
 
+## Sync: v0.30.0 and earlier can put a feed's old URL or title back
+
+**Triage**: `Expires over time`
+
+**Status**: fixed in this version; it remains while a device on v0.30.0 or earlier syncs.
+
+Up to v0.30.0, renaming, moving, reordering, unsubscribing or resubscribing a feed also moved `feeds.updated_at`, the
+stamp of the feed's URL, site URL, title, description and favicon URL. When another device had stored a newer URL or
+title that the editing device had not received yet, the edit made the old values win on every device. A later refresh
+that meets the redirect or the changed title again repairs it, unless the old URL no longer redirects.
+
+This version moves that stamp only when one of those values changes. What an earlier build has already stamped cannot be
+told from a real content change, so the only remedy is to update every device.
+
 ## Delta sync: a row's search tokens are not replaced when its text changes
 
 **Triage**: `Fixable with a redesign`

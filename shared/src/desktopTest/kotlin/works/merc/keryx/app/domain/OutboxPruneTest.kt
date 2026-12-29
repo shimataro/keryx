@@ -220,11 +220,11 @@ class OutboxPruneTest {
     fun overwrittenSettingTitleAndLinkChangesAreNotSent() = slowTest {
         val (a, b) = joined()
         a.db.insertGlobalSetting("k", "a", now = now)
-        a.db.feedsQueries.updateCustomTitle("A", now, now, "f1")
+        a.db.feedsQueries.updateCustomTitle("A", now, "f1")
         a.db.insertFeedTag("f1", "t1", now = now, deletedAt = now)
         tick()
         b.db.insertGlobalSetting("k", "b", now = now)
-        b.db.feedsQueries.updateCustomTitle("B", now, now, "f1")
+        b.db.feedsQueries.updateCustomTitle("B", now, "f1")
         b.db.insertFeedTag("f1", "t1", now = now, deletedAt = now)
         b.syncOk()
         tick()
@@ -368,9 +368,9 @@ class OutboxPruneTest {
     @Test
     fun aFeedMoveANewerOneOverwroteIsNotSent() = slowTest {
         val (a, b) = joined()
-        a.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        a.db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = now, id = "f1")
         tick()
-        b.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        b.db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = now, id = "f1")
         b.syncOk()
         tick()
 
@@ -384,10 +384,10 @@ class OutboxPruneTest {
     @Test
     fun aFeedMoveThatWinsIsStillSent() = slowTest {
         val (a, b) = joined()
-        b.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        b.db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = now, id = "f1")
         b.syncOk()
         tick()
-        a.db.feedsQueries.updateFolder(folderId = "d1", updatedAt = now, folderUpdatedAt = now, id = "f1")
+        a.db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = now, id = "f1")
 
         val (outbox, creates) = syncObserving(a)
 
