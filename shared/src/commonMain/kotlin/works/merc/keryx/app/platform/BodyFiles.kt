@@ -107,12 +107,20 @@ object BodyFiles {
     }
 
     /** Every piece in the body file at [path]. */
-    fun pieces(path: String): List<BodyPiece> = TransportConnections.open(path, TransportOpenMode.READ_ONLY).use(::pieces)
+    fun pieces(path: String): List<BodyPiece> = TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { pieces(it) }
 
-    private fun pieces(connection: TransportConnection): List<BodyPiece> =
-        connection.queryRows("SELECT hash, kind, size, seq, count FROM bodies ORDER BY hash, count, seq").map { row ->
+    private fun pieces(connection: TransportConnection, where: String = ""): List<BodyPiece> =
+        connection.queryRows("SELECT hash, kind, size, seq, count FROM bodies $where ORDER BY hash, count, seq").map { row ->
             BodyPiece(row[0].orEmpty(), row[1]!!.toLong(), row[2]!!.toLong(), row[3]!!.toLong(), row[4]!!.toLong())
         }
+
+    /** Piece [seq] of the body [hash] cut into [count], in the body file at [path]; `null` if it is not there. */
+    fun piece(path: String, hash: String, seq: Long, count: Long): BodyPiece? {
+        if (!HASH.matches(hash)) return null
+        return TransportConnections.open(path, TransportOpenMode.READ_ONLY).use { connection ->
+            pieces(connection, "WHERE hash = '$hash' AND seq = $seq AND count = $count").singleOrNull()
+        }
+    }
 
     /** The bytes of [piece] in the body file at [path], or `null` if it is not there. */
     fun readPiece(path: String, piece: BodyPiece): ByteArray? =

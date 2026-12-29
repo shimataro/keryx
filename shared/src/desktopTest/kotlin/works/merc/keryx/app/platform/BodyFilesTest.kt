@@ -54,6 +54,17 @@ class BodyFilesTest {
     }
 
     @Test
+    fun onePieceIsFoundByItsBodyItsNumberAndTheCut() {
+        val split = body("x".repeat(2 * BodyFileSchema.PIECE_BYTES))
+        val path = file(split, body("other")).absolutePath
+        assertEquals(BodyPiece(split.hash, split.kind, split.bytes.size.toLong(), 1, 2), BodyFiles.piece(path, split.hash, 1, 2))
+        assertNull(BodyFiles.piece(path, split.hash, 2, 2), "beyond the last")
+        assertNull(BodyFiles.piece(path, split.hash, 0, 3), "another cut")
+        assertNull(BodyFiles.piece(path, body("absent").hash, 0, 1))
+        assertNull(BodyFiles.piece(path, "' OR 1 = 1 --", 0, 1), "no hash at all")
+    }
+
+    @Test
     fun everyByteValueIsStoredAsItIs() {
         val bytes = ByteArray(2 * 256) { it.toByte() }
         val body = StoredBody(ArticleBody.hashOf(ArticleBody.KIND_CONTENT, bytes), ArticleBody.KIND_CONTENT, bytes)

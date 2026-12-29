@@ -418,7 +418,7 @@ internal class BodyFetcher(
     private fun assemble(hash: String, chosen: List<Place>, files: Files): StoredBody? {
         val bytes = chosen.map { place ->
             val path = files.unpacked.getValue(place.pack)
-            BodyFiles.pieces(path).singleOrNull { it.hash == hash && it.seq == place.seq && it.count == place.count }?.let { it to path }
+            BodyFiles.piece(path, hash, place.seq, place.count)?.let { it to path }
         }
         val pieces = bytes.filterNotNull().toMap()
         val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
