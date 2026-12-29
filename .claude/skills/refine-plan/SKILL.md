@@ -1,6 +1,6 @@
 ---
 name: refine-plan
-description: Iteratively review and refine a drafted plan (implementation plan, design doc, or the active Claude Code Plan Mode plan) against a fixed checklist — open questions, data integrity, UI/UX friction, redundant/inefficient steps, drift from the current codebase, scope creep, risk/reversibility, verification coverage, step sequencing, and consistency between changes. Auto-fixes each issue found and restarts the checklist from the top until a full pass is clean or a genuine user decision is needed, then trims the plan down to only the finally-agreed content. Invoke explicitly with /refine-plan — e.g. right before ExitPlanMode — or when asked to "review/refine/refactor this plan" or "check the plan for issues".
+description: Iteratively review and refine a drafted plan (implementation plan, design doc, or the active Claude Code Plan Mode plan) against a fixed checklist — open questions, data integrity, UI/UX friction, redundant/inefficient steps, drift from the current codebase, scope creep, risk/reversibility, verification coverage, step sequencing, consistency between changes, and regressions in existing behavior. Auto-fixes each issue found and restarts the checklist from the top until a full pass is clean or a genuine user decision is needed, then trims the plan down to only the finally-agreed content. Invoke explicitly with /refine-plan — e.g. right before ExitPlanMode — or when asked to "review/refine/refactor this plan" or "check the plan for issues".
 model: opus
 effort: medium
 ---
@@ -60,7 +60,23 @@ Resolve which document to work on, in this order:
 
     Revise the plan to remove what you find; where one change
     intentionally builds on or affects another, say so in the plan.
-11. **Commit strategy** — every plan includes a Commit Strategy section:
+11. **No regressions** — nothing that works today breaks, except behavior
+    the plan intentionally changes, which it states explicitly:
+    - **Dependents** — find what uses the code, schema, settings, or
+      resources the plan changes or removes (on every platform and UI that
+      shares them), and check that what it relies on still holds.
+    - **Past fixes** — before removing or rewriting a guard, special case,
+      or workaround, find out why it is there (comments, tests, git
+      history, `docs/known-issues.md`) and keep what it protects.
+    - **Tests** — behavior at risk is covered by an existing test, or the
+      plan adds a test or manual check. What an existing test asserts is
+      changed, weakened, or removed only when that behavior changes
+      intentionally, never just to make the test pass. Adapting a test to
+      a changed API, or strengthening it, is fine as long as it still
+      checks the same behavior.
+
+    Revise the plan to remove any regression you find.
+12. **Commit strategy** — every plan includes a Commit Strategy section:
     - For multi-phase plans, the default is to create commits automatically
       in revertible units (one per phase or logical step) so each can be
       reverted independently without breaking the build or leaving the
