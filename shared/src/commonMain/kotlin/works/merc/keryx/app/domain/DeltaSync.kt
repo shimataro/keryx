@@ -42,6 +42,7 @@ import works.merc.keryx.app.core.KS_DOWNLOAD_CONCURRENCY
 import works.merc.keryx.app.core.KS_DOWNLOAD_FAILURES_IN_ROW
 import works.merc.keryx.app.core.KS_ORPHAN_SETTLE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_STALE_MARGIN_MS
+import works.merc.keryx.app.core.KS_REJOIN_RETRY_MS
 import works.merc.keryx.app.core.KS_RESUME_MAX_AGE_MS
 import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.Log
@@ -66,6 +67,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_LEFT_OUT
 import works.merc.keryx.app.core.SYNC_STATE_KS_RESET_SINCE
+import works.merc.keryx.app.core.SYNC_STATE_KS_MERGED_EVIDENCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER
@@ -75,6 +77,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
 import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_LOST_SINCE
+import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_FAILED_DOWNLOADS
 import works.merc.keryx.app.core.SYNC_STATE_KS_LOST_BODIES_SEARCHED
 import works.merc.keryx.app.core.SYNC_STATE_KS_LOST_BODY_FILES
@@ -932,21 +935,39 @@ internal class DeltaSync(
                 .valueOrElse { return it }
             if (received !is Received.Done) return deferred("downloading a base")
             receivedAll = received.complete
-            if (!joining && cloneDetectedInBases(listing)) {
-                if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
-                Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
+            suspend fun rejoinAndReceive(): Result<Received> {
                 rejoin(generation)
                 // The rejoin cleared `sync_applied`: every listed delta is unmerged again.
                 applied = appliedNames()
                 recordUnmerged()
-                val again = receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
-                    .valueOrElse { return it }
-                if (again !is Received.Done) return deferred("downloading a base")
-                receivedAll = again.complete
+                return receive(cloud, listing, joining = true, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
+                    .onOk { if (it is Received.Done) receivedAll = it.complete }
+            }
+            if (!joining && cloneDetectedInBases(listing)) {
+                if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
+                Log.warn(TAG, "Sync: a base covers deltas this device never wrote; rejoining")
+                if (rejoinAndReceive().valueOrElse { return it } !is Received.Done) return deferred("downloading a base")
             }
             // Not with pre-delta files still to be settled, which the rest of this sync does: the next one looks again.
             if (!joining && handoff.absorbed == null && changesAreLost(cloud, listing, downloads, bulkTransferAllowed, recordDepartureCopy)) {
                 return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, why = "changes are in no file of the current generation any more")
+            }
+            // Of a base only read for this, a copy is recorded only if the record holds that file already, as with compaction's.
+            val recordKnownCopy: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
+                if (departureCopies(generation).let { name.fileName in it.copies || name.fileName in it.pending }) recordDepartureCopy(name, revs)
+            }
+            // Asked again after the lookups: once rejoined, a device that may not receive the bases exchanges nothing at all.
+            val unproven = if (joining || handoff.absorbed != null) {
+                UnprovenChanges.NONE
+            } else {
+                changesAreUnproven(cloud, listing, downloads, bulkTransferAllowed, recordKnownCopy)
+            }
+            if (unproven == UnprovenChanges.LOST) {
+                return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, why = "a base of the current generation has lost a segment for good")
+            }
+            if (unproven == UnprovenChanges.UNKNOWN && bulkTransferAllowed()) {
+                Log.warn(TAG, "Sync: nothing tells whether some changes merged before are in a file still; rejoining to send what the cloud lacks")
+                if (rejoinAndReceive().valueOrElse { return it } !is Received.Done) return deferred("downloading a base")
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
@@ -3492,6 +3513,8 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_LOST_BODIES_SEARCHED)
             deleteState(SYNC_STATE_KS_CHANGES_LOST_SINCE)
             deleteState(SYNC_STATE_KS_UNLISTED_DELTAS)
+            deleteState(SYNC_STATE_KS_MERGED_EVIDENCE)
+            deleteState(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE)
             // What held the generation left has been let go of; a later leaving counts anew.
             clearFailedDownloads(failedDownloads().keys.filter { BodyFileName.parse(it) != null })
             deleteState(SYNC_STATE_KS_OWN_LISTED)
@@ -4223,6 +4246,234 @@ internal class DeltaSync(
     /** [SYNC_STATE_KS_UNLISTED_DELTAS]. */
     private fun unlistedDeltas(): Set<String> = state(SYNC_STATE_KS_UNLISTED_DELTAS).orEmpty().split(',').filterTo(mutableSetOf()) { it.isNotEmpty() }
 
+    private fun saveUnlistedDeltas(names: Set<String>) =
+        if (names.isEmpty()) deleteState(SYNC_STATE_KS_UNLISTED_DELTAS) else setState(SYNC_STATE_KS_UNLISTED_DELTAS, names.joinToString(","))
+
+    /** [SYNC_STATE_KS_MERGED_EVIDENCE]. */
+    private fun evidence(): MergedEvidence =
+        MergedEvidence.decode(state(SYNC_STATE_KS_MERGED_EVIDENCE)).let { record -> state(SYNC_STATE_KS_GENERATION)?.let(record::of) ?: record }
+
+    private fun saveEvidence(evidence: MergedEvidence) = setState(SYNC_STATE_KS_MERGED_EVIDENCE, evidence.encode())
+
+    /** What [changesAreUnproven] makes of the changes this device has merged. */
+    private enum class UnprovenChanges {
+        /** Nothing to do, or not yet. */
+        NONE,
+
+        /** Whether some are in a file still is not known: this device sends what the cloud lacks. */
+        UNKNOWN,
+
+        /**
+         * A base has lost a segment, and no other is known to hold what it did. It can never be received whole again, nor folded,
+         * so no device joining the generation would ever be done receiving: only a new generation ends that.
+         */
+        LOST,
+    }
+
+    /** What the storage says of an unproven file. */
+    private enum class Fate {
+        /** There, with all it names. */
+        THERE,
+
+        /** Not known: a lookup failed. */
+        UNKNOWN,
+
+        /** Found nowhere. */
+        GONE,
+
+        /** A base that is there, one of its segments found nowhere. */
+        BROKEN,
+    }
+
+    /** [SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE]; one that cannot be read counts anew. */
+    private fun unprovenSince(): Map<String, Long> = state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE)
+        ?.let { runCatching { Json.decodeFromString<Map<String, Long>>(it) }.getOrNull() }.orEmpty()
+
+    private fun saveUnprovenSince(since: Map<String, Long>) =
+        if (since.isEmpty()) deleteState(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE) else setState(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE, Json.encodeToString(since))
+
+    /** What this device has merged of which nothing tells it that it is in the cloud still ([MergedEvidence]). */
+    private class Unproven(val deltas: Set<String>, val bases: List<BaseCoverage>, val broken: Boolean) {
+        fun isEmpty() = names().isEmpty()
+
+        /** The files concerned, with an empty name for a record that could not be read. */
+        fun names(): Set<String> = deltas + bases.map { it.name } + if (broken) setOf("") else emptySet()
+    }
+
+    /** The deltas this device has merged whose names it still knows. */
+    private fun mergedDeltas(): Set<String> =
+        (appliedNames() + unlistedDeltas()).filterTo(mutableSetOf()) { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
+
+    /** Brings the evidence up to [listing], with the coverage of the bases [read] beside those known, and returns what is left without any. */
+    private fun followEvidence(listing: Listing, read: Collection<BaseCoverage>): Unproven {
+        val before = evidence()
+        val listedBases = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val whole = (loadBases().values + read + before.bases).distinctBy { it.name }.filter { it.name in listedBases && listing.isWhole(it) }
+        val deltas = mergedDeltas()
+        val after = before.follow(whole, deltas, listing::seen).let { it.copy(settled = it.settled intersect deltas) }
+        if (after != before) saveEvidence(after)
+        val listedDeltas = listing.deltas.keys.mapTo(mutableSetOf()) { it.fileName }
+        val gone = after.gone(whole.mapTo(mutableSetOf()) { it.name })
+        return Unproven(deltas - after.settled - listedDeltas, after.bases.filter { it.name in gone }, after.broken)
+    }
+
+    /**
+     * Whether nothing has told this device for a week that some change it has merged is in a file of its generation still, so
+     * that the change may be in none: the listing shows neither its delta nor a base known to have folded that very file
+     * ([MergedEvidence]). A base whose vector reaches the number may have folded another copy of it, a cloned database's. The
+     * device then joins its generation anew, which sends what the cloud does not have, and nothing else.
+     * A base that has lost a segment for good is the exception ([UnprovenChanges.LOST]): the generation is replaced.
+     *
+     * What proves it does not last: a base replaced by another is deleted a week later. So the coverage of the listed bases
+     * is read as soon as something is unproven, until nothing is, for this alone: known to the receive ([SYNC_STATE_KS_BASES]), such a base would
+     * count as merged by its vector ([MergedState.lacks]), though it may hold a copy this device never had.
+     *
+     * It joins only with everything it then has to receive at hand ([canReceiveAnew]); otherwise it tries again a day later.
+     *
+     * As with [changesAreLost], which goes first and whose wait this one leaves alone, a listing is not taken at its word, and
+     * where a transfer is not allowed or fails, the sync goes on as usual.
+     */
+    private suspend fun changesAreUnproven(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
+    ): UnprovenChanges {
+        fun proven(): UnprovenChanges {
+            if (state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE) != null) deleteState(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE)
+            return UnprovenChanges.NONE
+        }
+        if (followEvidence(listing, emptyList()).isEmpty()) return proven()
+        val known = loadBases().keys + evidence().bases.map { it.name }
+        val read = mutableListOf<BaseCoverage>()
+        var allRead = true
+        // The newest first, and no more than it takes: it has most likely folded what the others hold.
+        for (name in listing.bases.keys.filter { it.fileName !in known }.sortedWith(compareByDescending<TransportFileName> { it.createdAt }.thenBy { it.fileName })) {
+            val coverage = if (bulkTransferAllowed()) {
+                fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) }).valueOrNull
+            } else {
+                null
+            }
+            if (coverage == null) {
+                allRead = false
+                continue
+            }
+            read += coverage
+            if (followEvidence(listing, read).isEmpty()) return proven()
+        }
+        val unproven = followEvidence(listing, read)
+        if (unproven.isEmpty()) return proven()
+        val serverNow = listing.serverNow ?: return UnprovenChanges.NONE
+        val revs = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED)).bases
+        val listedBases = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val coverages = (loadBases().values + read + evidence().bases).associateBy { it.name }
+        val whole = coverages.values.filter { it.name in listedBases && listing.isWhole(it) }
+        val names = unproven.names()
+        // A base this device relies on for nothing, but which nothing replaces, would hold up a rejoin just the same.
+        val lackingParts = coverages.values.filter { base ->
+            base.name in listedBases && base.name !in names && !listing.isWhole(base) && whole.none { it.replaces(base, listing::seen) }
+        }.map { it.name }
+        suspend fun fate(name: String): Fate {
+            currentCoroutineContext().ensureActive()
+            if (name.isEmpty()) return Fate.GONE
+            when (lookUpCopies(cloud, name, revs[name].orEmpty(), "that may alone hold changes merged here")) {
+                // A base can still be listed for a while after it was deleted, its segments before it: that is one gone, not broken.
+                CopyLookup.Gone -> return Fate.GONE
+                CopyLookup.Unknown -> return Fate.UNKNOWN
+                else -> Unit
+            }
+            val lacking = coverages[name]?.takeIf { name in listedBases }?.parts?.keys?.filter { part -> listing.segments.keys.none { it.fileName == part } }.orEmpty()
+            val parts = lacking.map { lookUpCopies(cloud, it, emptySet(), "that a base there names") }
+            return when {
+                parts.any { it == CopyLookup.Gone } -> Fate.BROKEN
+                parts.any { it == CopyLookup.Unknown } -> Fate.UNKNOWN
+                else -> Fate.THERE
+            }
+        }
+        fun concerns(name: String, fate: Fate) = fate == Fate.BROKEN || fate == Fate.GONE && name in names
+        // Each waits from when it was itself found gone: a new file can be listed late, and one unproven a week ago says nothing of another.
+        val before = unprovenSince()
+        val since = (names + lackingParts).mapNotNull { name ->
+            val known = before[name]?.takeIf { it <= serverNow }
+            if (known == null && !concerns(name, fate(name))) null else name to (known ?: serverNow)
+        }.toMap()
+        if (since != before) saveUnprovenSince(since)
+        val due = since.filterValues { serverNow - it >= KS_DELTA_GRACE_MS }.keys
+        if (due.isEmpty() || state(SYNC_STATE_KS_CHANGES_LOST_SINCE) != null) return UnprovenChanges.NONE
+        if (!allRead || sendIsFull() || !bulkTransferAllowed()) return UnprovenChanges.NONE
+        // A base seen before that the listing misses may be what tells of them.
+        for ((name, copies) in revs - listedBases - names) {
+            if (lookUpCopies(cloud, name, copies, "that a listing no longer shows") != CopyLookup.Gone) return UnprovenChanges.NONE
+        }
+        val fates = since.keys.associateWith { fate(it) }
+        // A lookup that failed tells nothing: what was found before stands.
+        val left = since.filterKeys { name -> fates.getValue(name).let { it == Fate.UNKNOWN || concerns(name, it) } }
+        if (left != since) saveUnprovenSince(left)
+        val dueFates = due.mapTo(mutableSetOf()) { fates.getValue(it) }
+        return when {
+            Fate.BROKEN in dueFates -> UnprovenChanges.LOST
+            // One whose week still runs could not be received whole after a rejoin.
+            Fate.BROKEN in fates.values || Fate.UNKNOWN in fates.values || Fate.GONE !in dueFates -> UnprovenChanges.NONE
+            else -> when (canReceiveAnew(cloud, listing, downloads, bulkTransferAllowed, onCopiesFound)) {
+                true -> UnprovenChanges.UNKNOWN
+                null -> UnprovenChanges.NONE
+                false -> {
+                    // Not with every sync: finding out can take downloading nearly everything.
+                    val again = serverNow - KS_DELTA_GRACE_MS + KS_REJOIN_RETRY_MS
+                    saveUnprovenSince(left.mapValues { (name, at) -> if (name in due) again else at })
+                    UnprovenChanges.NONE
+                }
+            }
+        }
+    }
+
+    /**
+     * Downloads and checks everything [listing] shows that a device joining its generation receives ([receive]), and returns whether
+     * all of it can be received, or `null` once the network does not allow going on. A device that joined with one file it cannot
+     * get would neither receive nor send any more, though it did without that file before. What is had stays in [downloads] and
+     * [syncCacheDir], where the receive after the rejoin takes it from, whatever becomes of the files in the cloud meanwhile.
+     */
+    private suspend fun canReceiveAnew(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
+    ): Boolean? {
+        fun not(file: TransportFileName, why: String): Boolean {
+            Log.warn(TAG, "Sync: not rejoining to send what the cloud may lack: $file $why")
+            return false
+        }
+        val bases = mutableListOf<BaseCoverage>()
+        // Per segment, the feeds of each base naming it.
+        val segments = mutableMapOf<TransportFileName, MutableList<Set<String>>>()
+        for (name in listing.bases.keys.sortedWith(BY_NAME)) {
+            if (downloads.pathFor(name) == null && !bulkTransferAllowed()) return null
+            val fetched = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) })
+            // One gone though listed is passed over by the receive too.
+            bases += fetched.valueOrElse { return not(name, "cannot be had: ${it.exception.message}") } ?: continue
+            val path = checkNotNull(downloads.pathFor(name))
+            val feeds = TransportFiles.feedIds(path)
+            for (segment in TransportFiles.segments(path)) segments.getOrPut(segment) { mutableListOf() } += feeds
+        }
+        for (names in segments.keys.sortedWith(BY_NAME).chunked(KS_DOWNLOAD_CONCURRENCY)) {
+            if (!bulkTransferAllowed()) return null
+            val fetched = fetchDeltas(cloud, names, listing, downloads).valueOrElse { return not(names.first(), "or one after it cannot be had: ${it.exception.message}") }
+            for ((name, coverage) in fetched) {
+                if (coverage == null) return not(name, "is gone")
+                val articleFeeds = TransportFiles.articleFeeds(checkNotNull(downloads.pathFor(name)))
+                if (!segments.getValue(name).all { it.containsAll(articleFeeds) }) return not(name, "has articles of no feed")
+                // The download itself stays in the cache.
+                downloads.discard(name)
+            }
+        }
+        val deltas = listing.deltas.keys.filter { name -> bases.none { it.covers(name, listing.seen(name)) } }
+        fetchDeltas(cloud, deltas, listing, downloads, onCopiesFound = onCopiesFound)
+            .valueOrElse { return not(deltas.first(), "or another delta cannot be had: ${it.exception.message}") }
+        return true
+    }
+
     /** What [receive] made of a base it set out to fetch. */
     private sealed interface BaseReceipt {
         /** Folded in, its segments merged. */
@@ -4331,7 +4582,7 @@ internal class DeltaSync(
                 gone += name
                 return Result.Ok(BaseReceipt.Missing)
             }
-            when (receiveSegments(cloud, name, listing, downloads, bulkTransferAllowed, failures).valueOrElse { return it }) {
+            when (receiveSegments(cloud, name, coverage, listing, downloads, bulkTransferAllowed, failures).valueOrElse { return it }) {
                 SegmentsReceived.ALL -> Unit
                 SegmentsReceived.DEFERRED -> return Result.Ok(BaseReceipt.Deferred)
                 SegmentsReceived.MISSING -> {
@@ -4426,7 +4677,7 @@ internal class DeltaSync(
                     }
                     seq
                 }.filter { (device, seq) -> seq > (cursor[device] ?: 0L) }
-                mergeFolded(accumulator, merged, cursorUpdates, listing).valueOrElse { return it }
+                mergeFolded(accumulator, merged, cursorUpdates, fetchedBases, listing).valueOrElse { return it }
             } else if (state(SYNC_STATE_INDEX_PENDING) != null) {
                 // An earlier merge committed but its indexing failed: retry it now.
                 finishIndexing().valueOrElse { return it }
@@ -4464,13 +4715,14 @@ internal class DeltaSync(
     /**
      * Merges the segments of the downloaded base [base] this device has not merged, each in a transaction of its own that
      * records its name, so a receive stopped half-way goes on from there and none holds the write lock for the whole base.
-     * The base's own rows go first, unrecorded: a segment's articles need their feeds. Nothing is recorded for the base —
-     * neither its name nor what it covers — until [receive] merges it with everything else, which it does only when this
+     * The base's own rows go first, unrecorded: a segment's articles need their feeds. Nothing tells the receive of the
+     * base — neither its name nor what it covers, only [MergedEvidence] does — until [receive] merges it with everything else, which it does only when this
      * returns [SegmentsReceived.ALL]; the rows merged by then are ones the base holds, and merging them again changes nothing.
      */
     private suspend fun receiveSegments(
         cloud: CloudStorage,
         base: TransportFileName,
+        coverage: BaseCoverage,
         listing: Listing,
         downloads: Downloads,
         bulkTransferAllowed: suspend () -> Boolean,
@@ -4481,7 +4733,8 @@ internal class DeltaSync(
         val applied = appliedNames()
         val missing = TransportFiles.segments(path).filter { it.fileName !in applied }
         if (missing.isEmpty()) return Result.Ok(SegmentsReceived.ALL)
-        mergeTransportFile(path, MergeSql.transport + pruneStatements(path, listing)).valueOrElse { return it }
+        // Recorded from its first part on, not once it is whole: what is pruned here counts on the base to hold it.
+        mergeTransportFile(path, MergeSql.transport + pruneStatements(path, listing) + evidenceStatement(listOf(coverage))).valueOrElse { return it }
         for (names in missing.sortedWith(failures?.order ?: BY_NAME).chunked(KS_DOWNLOAD_CONCURRENCY)) {
             if (!bulkTransferAllowed()) return Result.Ok(SegmentsReceived.DEFERRED)
             val result = fetchDeltas(cloud, names, listing, downloads, failures = failures)
@@ -4924,10 +5177,16 @@ internal class DeltaSync(
     /**
      * Step 4 of "Receiving": one [DatabaseMerger.mergeTransport] transaction that marks itself as a
      * merge (so the capture triggers record nothing), merges, drops the outbox entries the merge made
-     * redundant ([OutboxPruneSql]), records what it merged and marks the
+     * redundant ([OutboxPruneSql]), records what it merged, the whole [bases] in it among them, and marks the
      * search index as behind ([SYNC_STATE_INDEX_PENDING]) — then the post-commit steps (step 5).
      */
-    private suspend fun mergeFolded(accumulator: String, merged: List<String>, cursorUpdates: Map<String, Long>, listing: Listing): Result<Unit> {
+    private suspend fun mergeFolded(
+        accumulator: String,
+        merged: List<String>,
+        cursorUpdates: Map<String, Long>,
+        bases: List<BaseCoverage>,
+        listing: Listing,
+    ): Result<Unit> {
         val statements = buildList {
             addAll(MergeSql.transport)
             // Local changes the merge has overwritten or matched are not sent again.
@@ -4944,8 +5203,16 @@ internal class DeltaSync(
                         "ON CONFLICT(device) DO UPDATE SET seq = MAX(seq, excluded.seq)",
                 )
             }
+            if (bases.isNotEmpty()) add(evidenceStatement(bases))
         }
         return mergeTransportFile(accumulator, statements)
+    }
+
+    /** Records [bases] as merged ([MergedEvidence]), within the merge: what only a base brings has no name to look for later. */
+    private fun evidenceStatement(bases: List<BaseCoverage>): String {
+        val value = evidence().plus(bases).encode().replace("'", "''")
+        return "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_KS_MERGED_EVIDENCE', '$value') " +
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     }
 
     /** [OutboxPruneSql] for the transport file at [path], given the body files [listing] shows. */
@@ -5084,10 +5351,12 @@ internal class DeltaSync(
      * compaction's recording ([syncAttempt]) starts only after [receive] has returned; the record is read again inside
      * the transaction all the same.
      *
-     * A delta whose name leaves `sync_applied` while no whole base known here holds its change is kept in
-     * [SYNC_STATE_KS_UNLISTED_DELTAS], until one does or a listing shows it again (that very file: another copy of its number
-     * makes up for nothing): it may only be missing from the listing, which
-     * [changesAreLost] asks the storage about by that name. A sync that changes none of this writes nothing.
+     * A delta whose name leaves `sync_applied` while no whole base known here holds its change ([deltasHeldByNone]), or none is
+     * known to have folded it ([MergedEvidence]), is kept in [SYNC_STATE_KS_UNLISTED_DELTAS], until one is or it is
+     * merged again (that very file: another copy of its number makes up for nothing; a listing can show it that lags behind its
+     * deletion): it may only be missing from the listing, which
+     * [changesAreLost] and [changesAreUnproven] ask the storage about by that name. A sync that changes none of this writes
+     * nothing.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
         val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
@@ -5115,10 +5384,15 @@ internal class DeltaSync(
         fun storedDeparture() = generation?.let { g ->
             TrailingReceiveRecord.decodeDepartureCopies(state(SYNC_STATE_KS_DEPARTURE_COPIES))?.takeIf { it.generation == g }
         }
-        val whole = known.filter(listing::isWhole)
         val unlistedBefore = unlistedDeltas()
+        val evidence = evidence()
         // Judged beside the names staying in `sync_applied`, which can be other copies of the same number.
-        val unlisted = deltasHeldByNone(applied + unlistedBefore, listing, whole).filterTo(mutableSetOf()) { it in unlistedBefore || it in stale }
+        val heldByNone = deltasHeldByNone(applied + unlistedBefore, listing, known.filter(listing::isWhole))
+        val unlisted = (unlistedBefore + stale).filterTo(mutableSetOf()) { name ->
+            name in heldByNone || (name in stale || name !in applied) && name !in evidence.settled && evidence.bases.none { it.names(name) } &&
+                TransportFileName.parse(name)?.kind == TransportFileKind.DELTA
+        }
+        val left = stale + unlistedBefore - unlisted
         if (stale.isEmpty() && record == before && unlisted == unlistedBefore && settled(storedDeparture()).isEmpty()) return
         db.transaction {
             val departure = storedDeparture()
@@ -5132,9 +5406,8 @@ internal class DeltaSync(
                 setState(SYNC_STATE_KS_DEPARTURE_COPIES, TrailingReceiveRecord.encodeDepartureCopies(pruned))
             }
             stale.forEach { db.sync_bookkeepingQueries.deleteApplied(it) }
-            if (unlisted != unlistedBefore) {
-                if (unlisted.isEmpty()) deleteState(SYNC_STATE_KS_UNLISTED_DELTAS) else setState(SYNC_STATE_KS_UNLISTED_DELTAS, unlisted.joinToString(","))
-            }
+            if (unlisted != unlistedBefore) saveUnlistedDeltas(unlisted)
+            if (left.any { it in evidence.settled }) saveEvidence(evidence.copy(settled = evidence.settled - left))
             saveOwnListed(record)
         }
     }
@@ -5638,7 +5911,10 @@ internal class DeltaSync(
             addOwnWritten(name)
             db.sync_bookkeepingQueries.upsertCursor(attempt.name.device, attempt.number)
             // Of the deltas after a join only the last does ([sendDeltas]).
-            if (attempt.name.kind == TransportFileKind.BASE) db.sync_bookkeepingQueries.clearFullPending()
+            if (attempt.name.kind == TransportFileKind.BASE) {
+                db.sync_bookkeepingQueries.clearFullPending()
+                saveEvidence(evidence().plus(listOfNotNull(loadBases()[name])))
+            }
             deleteState(SYNC_STATE_KS_ATTEMPT)
         }
         testHook?.invoke(SyncHookPoint.AFTER_SEND_COMMIT, name)
@@ -5724,11 +6000,15 @@ internal class DeltaSync(
             saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
             if (thresholdMet(listedKnown())) {
                 val listedHeads = listedKnown().flatMapTo(mutableSetOf()) { it.heads }
-                val built = buildBase(cloud, generation, self, nonDominated(listedKnown()), listedHeads, listing, downloads, onCopiesFound)
+                val inputs = nonDominated(listedKnown())
+                val built = buildBase(cloud, generation, self, inputs, listedHeads, listing, downloads, onCopiesFound)
                     .valueOrElse { return it }
                 if (built != null) {
                     cache[built.first.name] = built.first
                     listing.bases[built.first.fileName] = built.second
+                    val evidence = evidence()
+                    val folded = evidence.folded(built.first, inputs.mapTo(mutableSetOf()) { it.name }, mergedDeltas())
+                    if (folded != evidence) saveEvidence(folded)
                     saveBases(cache.values.filter { b -> listing.bases.keys.any { it.fileName == b.name } })
                 }
             }

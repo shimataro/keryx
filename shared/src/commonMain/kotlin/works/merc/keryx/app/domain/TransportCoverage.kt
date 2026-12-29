@@ -184,12 +184,15 @@ data class BaseCoverage(
      * listed one too: a base names it on its chain only if the fold's own listing showed it, and that can have missed it.
      */
     fun holds(delta: TransportFileName, others: Set<String>): Boolean {
-        if (delta.fileName in covered || delta.fileName in seenNames) return true
+        if (names(delta.fileName)) return true
         if (delta.number > (vector[delta.device] ?: 0L)) return false
         fun isOther(name: String) = name != delta.fileName &&
             TransportFileName.parse(name)?.let { it.device == delta.device && it.number == delta.number } == true
         return (covered.keys + seenNames - forks).none(::isOther) && (others - forks).none(::isOther)
     }
+
+    /** Whether this base names the delta file [name] as one it folded, which alone proves that it did. */
+    fun names(name: String): Boolean = name in covered || name in seenNames
 
     /** Whether this base covers `(device, seq)` by any delta — for the receiving cursor and gaps. */
     fun coversSeq(device: String, seq: Long): Boolean =
@@ -241,6 +244,30 @@ data class BaseCoverage(
     }
 
     /**
+     * The deltas shown to be on this base's chains, following on from the heads of [other], which it has folded: a chain value
+     * names every copy before it, so where the names both bases know, put on [other]'s chain one after the other, give a
+     * value this base knows ([knowsHead]), it folded those very copies.
+     */
+    fun chainsThrough(other: BaseCoverage): Set<String> {
+        val next = (other.covered.keys + covered.keys + seenNames).mapNotNull(TransportFileName::parse)
+            .filter { it.kind == TransportFileKind.DELTA }.groupBy { it.device to it.number }
+        val shown = mutableSetOf<String>()
+        for (device in next.keys.mapTo(mutableSetOf()) { it.first }) {
+            var ends = listOf((other.heads.find { it.device == device } ?: VectorHead(device, 0, TransportChain.origin(device))) to emptyList<String>())
+            // Several copies of a number, a cloned database's, are each tried: all but one on this base's chain lead nowhere.
+            while (ends.isNotEmpty() && ends.size <= MAX_CHAINS_TRIED) {
+                ends = ends.flatMap { (head, path) ->
+                    next[device to head.seq + 1].orEmpty().map { copy ->
+                        VectorHead(device, head.seq + 1, TransportChain.next(head.chain, copy.fileName)) to path + copy.fileName
+                    }
+                }
+                ends.filter { (head, _) -> knowsHead(head) }.forEach { (_, path) -> shown += path }
+            }
+        }
+        return shown
+    }
+
+    /**
      * Whether this base folded every copy on the chain up to [head], its chain known: [head] is its head for its device,
      * one of its [checkpoints] (a base it folded), or a value one of its [seen] copies records (its chain passed
      * through it) — [CoverageState.knows].
@@ -249,6 +276,9 @@ data class BaseCoverage(
         head.chain != TransportChain.UNKNOWN &&
             (head in heads || head in checkpoints || seen.any { it.device == head.device && it.seq == head.seq && it.chain == head.chain })
 }
+
+/** The most chains [BaseCoverage.chainsThrough] follows at once; past it, what they would show is left unshown. */
+private const val MAX_CHAINS_TRIED = 16
 
 /** The bases this device knows of in its generation, persisted in `sync_state.ks_bases`. */
 object SyncBaseCache {

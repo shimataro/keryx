@@ -1,0 +1,671 @@
+package works.merc.keryx.app.domain
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
+import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_LOST_SINCE
+import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE
+import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_MERGED_EVIDENCE
+import works.merc.keryx.app.data.cloud.CloudFileEntry
+import works.merc.keryx.app.data.cloud.CloudStorage
+
+/**
+ * Changes a device has merged of which nothing says any more that a file holds them: a base's vector reaches their delta's
+ * number, but it may have folded the other copy of it, a cloned database's. The device joins the generation anew, and what the
+ * cloud lacks is sent.
+ */
+internal class UnprovenChangesSyncTest : StaleCloudFilesSyncTestBase() {
+    private var folding = false
+    private val scope = MutableStateFlow(AutoSyncScope.FULL)
+
+    private fun TestScope.folder(label: String, cloud: FakeCloudStorage, hook: suspend (SyncHookPoint, String) -> Unit = { _, _ -> }) =
+        device(label, cloud, compactionAllowed = { folding }, automaticSyncScopeFlow = { scope }, hook = hook)
+
+    private fun SyncDevice.id() = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID))
+    private fun FakeCloudStorage.of(kind: TransportFileKind) = transportNames().filter { it.kind == kind }
+
+    /** Days of [this] syncing once a day, with a change each day and folds allowed. */
+    private suspend fun List<SyncDevice>.useDaily(days: Int) {
+        folding = true
+        repeat(days) {
+            now += MILLIS_PER_DAY
+            for (d in this) {
+                now += 60_000
+                d.db.global_settingsQueries.upsert("k-${d.label}", "$now", now)
+                d.syncOk()
+            }
+        }
+        folding = false
+    }
+
+    private suspend fun SyncDevice.syncDaily(days: Int) = repeat(days) {
+        now += MILLIS_PER_DAY
+        syncOk()
+    }
+
+    /** What [awayWithTheLostCopy] leaves. */
+    private class Scene(val a: SyncDevice, val holders: List<SyncDevice>, val generation: String)
+
+    /**
+     * Of the two copies of one delta, each of [holders] merged the one holding fx1, which then was lost. a, which never had it,
+     * merged the other and used the sync data until neither that one nor a base naming it is left.
+     */
+    private suspend fun TestScope.awayWithTheLostCopy(cloud: FakeCloudStorage, vararg holders: SyncDevice): Scene {
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        holders.forEach { it.syncOk() }
+        val x = ids()
+        val lost = cloud.plantDelta(g, x, 1, feedRow("fx1"))
+        holders.forEach { it.syncOk() }
+        cloud.files.remove(lost.fileName)
+        val other = cloud.plantDelta(g, x, 1, feedRow("fx2"))
+        listOf(a).useDaily(40)
+        assertTrue(other !in cloud.transportNames(), "folded and deleted")
+        assertEquals(g, generationOf(cloud))
+        assertEquals(setOf("fx2"), feedIds(a))
+        return Scene(a, holders.toList(), g)
+    }
+
+    private suspend fun TestScope.assertEveryoneHasBoth(cloud: FakeCloudStorage, scene: Scene) {
+        scene.a.syncOk()
+        val late = folder("late", cloud)
+        late.syncOk()
+        for (d in scene.holders + scene.a + late) {
+            d.syncOk()
+            assertEquals(setOf("fx1", "fx2"), feedIds(d), d.label)
+        }
+        assertEquals(scene.generation, generationOf(cloud), "nobody else has to send anything")
+    }
+
+    @Test
+    fun aDeviceBackAfterTheOtherCopyWasFoldedAndForgottenSendsWhatWasLost() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        val scene = awayWithTheLostCopy(cloud, h)
+        val before = h.id()
+        h.syncOk()
+        h.syncDaily(6)
+        assertEquals(before, h.id(), "not before a week has passed")
+        assertNotNull(h.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE))
+        h.syncDaily(1)
+        val after = h.id()
+        assertNotEquals(before, after)
+        assertEveryoneHasBoth(cloud, scene)
+        h.syncDaily(20)
+        assertEquals(after, h.id(), "once is enough")
+        assertNull(h.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE))
+    }
+
+    /** Two bases, each of one copy only: with one gone, the vector of the other says nothing about it. */
+    @Test
+    fun aLostBaseIsNotMadeUpForByOneThatFoldedTheOtherCopy() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val x = ids()
+        fun baseOf(feed: String): String {
+            val delta = cloud.plantDelta(g, x, 1, feedRow(feed))
+            cloud.files.remove(delta.fileName)
+            return cloud.plantBase(g, ids(), emptyMap(), feedRow(feed), *TransportFixtures.chainedRows(delta)).fileName
+        }
+        val lost = baseOf("fx1")
+        baseOf("fx2")
+        now += 8 * MILLIS_PER_DAY
+        a.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(a))
+        cloud.files.remove(lost)
+        val before = a.id()
+        a.syncDaily(7)
+        assertEquals(before, a.id())
+        a.syncDaily(1)
+        assertNotEquals(before, a.id())
+        assertEveryoneHasBoth(cloud, Scene(a, emptyList(), g))
+    }
+
+    /** Folds and deletions by whichever device leave every device that keeps syncing sure of all it merged. */
+    @Test
+    fun devicesInRegularUseNeverRejoin() = slowTest {
+        val cloud = FakeCloudStorage()
+        val daily = listOf(folder("a", cloud), folder("b", cloud))
+        val weekly = folder("w", cloud)
+        (daily + weekly).forEach { it.syncOk() }
+        val before = (daily + weekly).map { it.id() }
+        repeat(12) {
+            daily.useDaily(5)
+            weekly.db.global_settingsQueries.upsert("k-w", "$now", now)
+            weekly.syncOk()
+        }
+        val gone = cloud.written.mapNotNull(TransportFileName::parse).filter { it.fileName !in cloud.names() }
+        assertTrue(gone.count { it.kind == TransportFileKind.BASE } > 3 && gone.count { it.kind == TransportFileKind.DELTA } > 30, "$gone")
+        assertEquals(before, (daily + weekly).map { it.id() })
+        assertEquals(1, cloud.transportNames().map { it.generation }.distinct().size)
+    }
+
+    /** Away for up to two weeks at a time, a device can still tell from what it knew before that the bases it finds hold it all. */
+    @Test
+    fun devicesAwayForLessThanTwoWeeksDoNotRejoin() = slowTest {
+        for (days in listOf(8, 9, 10, 13)) {
+            val cloud = FakeCloudStorage()
+            val daily = listOf(folder("a$days", cloud), folder("b$days", cloud))
+            val away = folder("w$days", cloud)
+            (daily + away).forEach { it.syncOk() }
+            daily.useDaily(20)
+            away.syncOk()
+            val before = away.id()
+            repeat(5) {
+                daily.useDaily(days)
+                away.db.global_settingsQueries.upsert("k-w", "$now", now)
+                away.syncOk()
+            }
+            assertEquals(before, away.id(), "every $days days")
+        }
+    }
+
+    /** A listing that lags behind a deletion shows the file lost once more: it has not come back, and is still looked for. */
+    @Test
+    fun aLostDeltaAnOutdatedListingShowsIsStillLookedFor() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        h.syncOk()
+        val g = generationOf(cloud)
+        val x = ids()
+        val lost = cloud.plantDelta(g, x, 1, feedRow("fx1"))
+        val bytes = cloud.files.getValue(lost.fileName)
+        h.syncOk()
+        cloud.files.remove(lost.fileName)
+        val other = cloud.plantDelta(g, x, 1, feedRow("fx2"))
+        cloud.files.remove(other.fileName)
+        cloud.plantBase(g, ids(), emptyMap(), feedRow("fx2"), *TransportFixtures.chainedRows(other).filter { "ks_vector" in it }.toTypedArray())
+        h.syncOk()
+        cloud.files[lost.fileName] = bytes
+        var asked = false
+        cloud.downloadHook = { if (it == lost.fileName) { asked = true; cloud.files.remove(it) } }
+        h.syncOk()
+        assertTrue(asked)
+        val before = h.id()
+        h.syncDaily(8)
+        assertNotEquals(before, h.id())
+        val late = folder("late", cloud)
+        late.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(late))
+    }
+
+    /** The one base that would tell, seen before but never read, is missing from the listing when the week is over. */
+    @Test
+    fun aBaseTheListingMissesIsLookedUpBeforeARejoin() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        h.syncOk()
+        val g = generationOf(cloud)
+        val delta = cloud.plantDelta(g, ids(), 1, feedRow("fx1"))
+        h.syncOk()
+        cloud.files.remove(delta.fileName)
+        val other = cloud.plantDelta(g, delta.device, 1, feedRow("fx2"))
+        cloud.files.remove(other.fileName)
+        cloud.plantBase(g, ids(), emptyMap(), feedRow("fx2"), *TransportFixtures.chainedRows(other))
+        val telling = cloud.plantBase(g, ids(), emptyMap(), feedRow("fx1"), *TransportFixtures.chainedRows(delta)).fileName
+        scope.value = AutoSyncScope.NO_BULK_TRANSFER
+        assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        now += 6 * MILLIS_PER_DAY
+        assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        now += MILLIS_PER_DAY
+        scope.value = AutoSyncScope.FULL
+        val before = h.id()
+        var hiding = true
+        h.cloudOverride = { MissingListing(cloud) { hiding && it == telling } }
+        assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        assertEquals(before, h.id())
+        hiding = false
+        h.syncDaily(8)
+        assertEquals(before, h.id())
+    }
+
+    /** A listing that misses files for however long is not taken at its word. */
+    @Test
+    fun filesOnlyTheListingMissesMakeNobodyRejoin() = slowTest {
+        val cloud = FakeCloudStorage()
+        val devices = listOf(folder("a", cloud), folder("b", cloud))
+        devices.forEach { it.syncOk() }
+        devices.useDaily(20)
+        val a = devices.first()
+        val before = a.id()
+        val hidden = cloud.of(TransportFileKind.BASE).map { it.fileName } + cloud.of(TransportFileKind.DELTA).map { it.fileName }
+        var hiding = true
+        a.cloudOverride = { MissingListing(cloud) { hiding && it in hidden } }
+        a.syncDaily(20)
+        assertEquals(before, a.id())
+        hiding = false
+        a.syncDaily(1)
+        assertNull(a.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE))
+        assertEquals(before, a.id())
+    }
+
+    /** A loss found while something else has long been unproven waits its own week. */
+    @Test
+    fun aLossFoundLaterStillWaitsAWeek() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val delta = cloud.plantDelta(g, ids(), 1, feedRow("fx1"))
+        a.syncOk()
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE, """{"${delta.fileName}":${now - 30 * MILLIS_PER_DAY}}""")
+        cloud.files.remove(delta.fileName)
+        val before = a.id()
+        a.syncOk()
+        a.syncDaily(6)
+        assertNotNull(a.state(SYNC_STATE_KS_CHANGES_LOST_SINCE))
+        assertEquals(g to before, generationOf(cloud) to a.id())
+        a.syncDaily(1)
+        assertNotEquals(g, generationOf(cloud))
+    }
+
+    /** A base read only for what it tells is not taken as merged: what it holds of a copy this device never had is received later. */
+    @Test
+    fun aBaseReadAsEvidenceIsStillReceived() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        h.syncOk()
+        val g = generationOf(cloud)
+        val x = ids()
+        val mine = cloud.plantDelta(g, x, 1, feedRow("fx1"))
+        h.syncOk()
+        cloud.files.remove(mine.fileName)
+        val other = cloud.plantDelta(g, x, 1, feedRow("fx2"))
+        cloud.files.remove(other.fileName)
+        val base = cloud.plantBase(g, ids(), emptyMap(), feedRow("fx2"), *TransportFixtures.chainedRows(other)).fileName
+        var read = false
+        cloud.downloadHook = { if (it == base) read = true }
+        h.syncOk()
+        assertTrue(read)
+        assertTrue(base !in h.state(SYNC_STATE_KS_BASES).orEmpty())
+        assertEquals(setOf("fx1"), feedIds(h))
+        now += 6 * MILLIS_PER_DAY + 60_000
+        h.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(h))
+    }
+
+    /** On a network that allows only changes nothing large is read, and changes go both ways; the rest waits. */
+    @Test
+    fun aMeteredNetworkPutsTheRejoinOffButNotTheChanges() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        val scene = awayWithTheLostCopy(cloud, h)
+        h.syncOk()
+        val before = h.id()
+        scope.value = AutoSyncScope.NO_BULK_TRANSFER
+        val downloads = mutableListOf<String>()
+        cloud.downloadHook = { downloads += it }
+        repeat(5) { day ->
+            now += 2 * MILLIS_PER_DAY
+            h.db.global_settingsQueries.upsert("k-h", "$day", now)
+            assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay(), "day $day")
+            assertTrue(h.outbox().isEmpty(), "sent all the same")
+        }
+        assertEquals(before, h.id())
+        assertEquals(emptyList(), downloads.filter { TransportFileName.parse(it)?.kind == TransportFileKind.BASE })
+        scope.value = AutoSyncScope.FULL
+        assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        assertNotEquals(before, h.id())
+        assertEveryoneHasBoth(cloud, scene)
+    }
+
+    /** The network turns metered while the files are looked up: the rejoin waits, and nothing else does. */
+    @Test
+    fun aNetworkThatTurnsMeteredDuringTheLookupsPutsTheRejoinOff() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        val scene = awayWithTheLostCopy(cloud, h)
+        h.syncOk()
+        now += 7 * MILLIS_PER_DAY
+        val before = h.id()
+        h.db.global_settingsQueries.upsert("k-h", "v", now)
+        var turned = false
+        cloud.metadataHook = { path ->
+            if (TransportFileName.parse(path.removePrefix("/")) != null && path.removePrefix("/") !in cloud.files) {
+                turned = true
+                scope.value = AutoSyncScope.NO_BULK_TRANSFER
+            }
+        }
+        assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        assertTrue(turned)
+        assertEquals(before, h.id())
+        assertTrue(h.outbox().isEmpty())
+        scope.value = AutoSyncScope.FULL
+        cloud.metadataHook = null
+        assertTrue(h.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        assertNotEquals(before, h.id())
+        assertEveryoneHasBoth(cloud, scene)
+    }
+
+    /**
+     * A base that lost a segment can never be received whole: a device joining this generation anew would wait for it with every
+     * sync, and on a metered network exchange nothing. So the generation is replaced.
+     */
+    @Test
+    fun aBaseWithoutOneOfItsSegmentsEndsItsGeneration() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val x = ids()
+        val segment = segmentFile(g, ids(), 1, TransportFixtures.article("s1", "fx1"))
+        fun baseOf(feed: String, vararg more: String) {
+            val delta = cloud.plantDelta(g, x, 1, feedRow(feed))
+            cloud.files.remove(delta.fileName)
+            cloud.plantBase(g, ids(), emptyMap(), feedRow(feed), *more, *TransportFixtures.chainedRows(delta))
+        }
+        cloud.put(segment.first.fileName, segment.second)
+        baseOf("fx1", partRow(segment))
+        baseOf("fx2")
+        now += 8 * MILLIS_PER_DAY
+        a.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(a))
+        cloud.files.remove(segment.first.fileName)
+        a.syncDaily(9)
+        assertNotEquals(g, generationOf(cloud))
+        scope.value = AutoSyncScope.NO_BULK_TRANSFER
+        repeat(3) {
+            now += MILLIS_PER_DAY
+            a.db.global_settingsQueries.upsert("k-a", "$now", now)
+            assertTrue(a.repo.sync(SyncTrigger.AUTOMATIC).isOkay())
+        }
+        assertTrue(a.outbox().isEmpty())
+        val late = folder("late", cloud)
+        late.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(late))
+        assertNotNull(late.db.articlesQueries.getById("s1").executeAsOneOrNull())
+    }
+
+    /**
+     * A file the storage does not deliver, or delivers damaged, is one a device that has merged it does without: rejoining would make
+     * it wait for that file with every sync. It goes on exchanging changes, and rejoins once the file can be had.
+     */
+    @Test
+    fun aRejoinWaitsUntilAllItReceivesCanBeHad() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        val scene = awayWithTheLostCopy(cloud, h)
+        val segment = segmentFile(scene.generation, ids(), 1, TransportFixtures.article("s1", "fx3"))
+        cloud.put(segment.first.fileName, segment.second)
+        cloud.plantBase(scene.generation, ids(), emptyMap(), feedRow("fx3"), partRow(segment))
+        h.syncOk()
+        assertNotNull(h.db.articlesQueries.getById("s1").executeAsOneOrNull())
+        val before = h.id()
+        cloud.files.remove(segment.first.fileName)
+        cloud.put(segment.first.fileName, ByteArray(segment.second.size))
+        var asked = 0
+        cloud.downloadHook = { if (it == segment.first.fileName) asked++ }
+        repeat(9) {
+            now += MILLIS_PER_DAY
+            h.db.global_settingsQueries.upsert("k-h", "$now", now)
+            h.syncOk()
+            assertEquals(before, h.id())
+            assertTrue(h.outbox().isEmpty())
+        }
+        assertTrue(asked > 0, "it was tried")
+        val tries = asked
+        repeat(5) { h.syncOk() }
+        assertEquals(tries, asked, "not with every sync")
+        cloud.files.remove(segment.first.fileName)
+        cloud.put(segment.first.fileName, segment.second)
+        h.syncDaily(2)
+        assertNotEquals(before, h.id())
+        scene.a.syncOk()
+        assertTrue(feedIds(scene.a).containsAll(setOf("fx1", "fx2")))
+    }
+
+    /** With a delta gone longer than a base's segment, the device does not rejoin a generation whose base it could never receive whole. */
+    @Test
+    fun aSegmentGoneLaterThanADeltaStillEndsTheGeneration() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        val scene = awayWithTheLostCopy(cloud, h)
+        val segment = segmentFile(scene.generation, ids(), 1, TransportFixtures.article("s1", "fx3"))
+        cloud.put(segment.first.fileName, segment.second)
+        val delta = cloud.plantDelta(scene.generation, ids(), 1, feedRow("fx3"))
+        cloud.files.remove(delta.fileName)
+        cloud.plantBase(scene.generation, ids(), emptyMap(), feedRow("fx3"), partRow(segment), *TransportFixtures.chainedRows(delta))
+        // Another copy of that number in a whole base: by the numbers alone, nothing is missing.
+        val twin = cloud.plantDelta(scene.generation, delta.device, 1, feedRow("fx4"))
+        cloud.files.remove(twin.fileName)
+        cloud.plantBase(scene.generation, ids(), emptyMap(), feedRow("fx4"), *TransportFixtures.chainedRows(twin))
+        h.syncOk()
+        val before = h.id()
+        h.syncDaily(3)
+        cloud.files.remove(segment.first.fileName)
+        h.syncDaily(7)
+        assertEquals(before, h.id())
+        assertEquals(scene.generation, generationOf(cloud))
+        h.syncDaily(2)
+        assertNotEquals(scene.generation, generationOf(cloud))
+        val late = folder("late", cloud)
+        late.syncOk()
+        assertTrue(feedIds(late).containsAll(setOf("fx1", "fx2", "fx3", "fx4")))
+        assertNotNull(late.db.articlesQueries.getById("s1").executeAsOneOrNull())
+    }
+
+    /** A lookup that fails on the day the week is over tells nothing, and does not start the week anew. */
+    @Test
+    fun aFailedLookupDoesNotStartTheWeekAnew() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        awayWithTheLostCopy(cloud, h)
+        h.syncOk()
+        val since = h.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE)
+        val before = h.id()
+        now += 7 * MILLIS_PER_DAY
+        var failed = false
+        cloud.metadataHook = { path ->
+            if (TransportFileName.parse(path.removePrefix("/")) != null) {
+                failed = true
+                cloud.queueMetadata(works.merc.keryx.app.core.Result.Err(CloudStorageException("offline")))
+            }
+        }
+        h.syncOk()
+        assertTrue(failed)
+        assertEquals(since, h.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE))
+        assertEquals(before, h.id())
+        cloud.metadataHook = null
+        h.syncOk()
+        assertNotEquals(before, h.id())
+    }
+
+    /** Two files found gone in turn, the first made up for as the second goes, are not one that was gone all along. */
+    @Test
+    fun eachFileWaitsItsOwnWeek() = slowTest {
+        val cloud = FakeCloudStorage()
+        val h = folder("h", cloud)
+        h.syncOk()
+        val g = generationOf(cloud)
+        suspend fun merged(feed: String, device: String) = cloud.plantDelta(g, device, 1, feedRow(feed)).also { h.syncOk() }
+        /** A base whose vector alone reaches a copy of the number of [device]'s delta that nobody has merged. */
+        fun baseOfAnother(device: String, feed: String) {
+            val delta = cloud.plantDelta(g, device, 1, feedRow(feed))
+            cloud.files.remove(delta.fileName)
+            cloud.plantBase(g, ids(), emptyMap(), feedRow(feed), *TransportFixtures.chainedRows(delta).filter { "ks_vector" in it }.toTypedArray())
+        }
+        val (x, y) = ids() to ids()
+        val first = merged("fx1", x)
+        cloud.files.remove(first.fileName)
+        baseOfAnother(x, "fx2")
+        h.syncOk()
+        assertTrue(first.fileName in h.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE).orEmpty())
+        val before = h.id()
+        val second = merged("fy1", y)
+        now += 7 * MILLIS_PER_DAY
+        cloud.plantBase(g, ids(), emptyMap(), feedRow("fx1"), *TransportFixtures.chainedRows(first))
+        cloud.files.remove(second.fileName)
+        baseOfAnother(y, "fy2")
+        h.syncOk()
+        assertEquals(before, h.id())
+        val waiting = h.state(SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE).orEmpty()
+        assertTrue(second.fileName in waiting && first.fileName !in waiting, waiting)
+    }
+
+    /** A listing can show a base for a while after it was deleted, its segments before it: that is no lost segment. */
+    @Test
+    fun aDeletedBaseStillListedWithoutItsSegmentsDoesNotEndTheGeneration() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val segment = segmentFile(g, ids(), 1, TransportFixtures.article("s1", "fx1"))
+        cloud.put(segment.first.fileName, segment.second)
+        val delta = cloud.plantDelta(g, ids(), 1, feedRow("fx1"))
+        cloud.files.remove(delta.fileName)
+        val base = cloud.plantBase(g, ids(), emptyMap(), feedRow("fx1"), partRow(segment), *TransportFixtures.chainedRows(delta)).fileName
+        val stored = cloud.files.getValue(base)
+        now += 8 * MILLIS_PER_DAY
+        a.syncOk()
+        assertEquals(setOf("fx1"), feedIds(a))
+        cloud.files.remove(segment.first.fileName)
+        cloud.files.remove(base)
+        val other = cloud.plantDelta(g, delta.device, 1, feedRow("fx1"), TransportFixtures.setting("other", "1"))
+        cloud.files.remove(other.fileName)
+        cloud.plantBase(g, ids(), emptyMap(), feedRow("fx1"), *TransportFixtures.chainedRows(other).filter { "ks_vector" in it }.toTypedArray())
+        a.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun list(prefix: String): works.merc.keryx.app.core.Result<List<CloudFileEntry>> {
+                    cloud.files[base] = stored
+                    return try {
+                        cloud.list(prefix)
+                    } finally {
+                        cloud.files.remove(base)
+                    }
+                }
+            }
+        }
+        val before = a.id()
+        a.syncDaily(8)
+        assertEquals(g, generationOf(cloud))
+        assertNotEquals(before, a.id(), "what the base held is sent again")
+    }
+
+    /** Whatever its coverage shows, a base this device folded itself holds what went into it, however long ago that was. */
+    @Test
+    fun aDeviceKnowsWhatItFoldedItself() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val before = a.id()
+        repeat(4) {
+            listOf(a).useDaily(10)
+            now += 40 * MILLIS_PER_DAY
+        }
+        listOf(a).useDaily(10)
+        assertEquals(before, a.id())
+    }
+
+    /** What a base merged in part made needless to send is sent after all, once the base is gone before the rest of it was merged. */
+    @Test
+    fun whatABaseMergedInPartVouchedForIsSentOnceItIsGone() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val segments = (1..2).map { segmentFile(g, ids(), it.toLong(), TransportFixtures.article("s$it", "fx1")) }
+        segments.forEach { (name, bytes) -> cloud.put(name.fileName, bytes) }
+        val delta = cloud.plantDelta(g, ids(), 1, feedRow("fx1"))
+        cloud.files.remove(delta.fileName)
+        val base = cloud.plantBase(g, ids(), emptyMap(), feedRow("fx1"), *segments.map(::partRow).toTypedArray(), *TransportFixtures.chainedRows(delta))
+        now += 8 * MILLIS_PER_DAY
+        a.syncOk()
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_MERGED_EVIDENCE, "{")
+        a.syncOk()
+        now += 7 * MILLIS_PER_DAY
+        var merged = 0
+        a.repo.testHook = { point, _ -> if (point == SyncHookPoint.BEFORE_SEGMENT_MERGE && ++merged == 2) throw SimulatedCrash() }
+        assertFailsWith<SimulatedCrash> { a.repo.sync() }
+        a.restart()
+        (segments.map { it.first } + base).forEach { cloud.files.remove(it.fileName) }
+        a.syncDaily(20)
+        val late = folder("late", cloud)
+        late.syncOk()
+        assertEquals(setOf("fx1"), feedIds(late))
+        for (id in listOf("s1", "s2")) assertNotNull(late.db.articlesQueries.getById(id).executeAsOneOrNull(), id)
+    }
+
+    private fun works.merc.keryx.app.core.Result<Unit>.isOkay() = this is works.merc.keryx.app.core.Result.Ok
+
+    /** Stopped anywhere in the rejoin's receive or send, the next sync goes on from there. */
+    @Test
+    fun aRejoinStoppedHalfwayIsFinishedByTheNextSync() = slowTest {
+        for (at in listOf(SyncHookPoint.AFTER_RECEIVE, SyncHookPoint.BEFORE_SEND_UPLOAD, SyncHookPoint.AFTER_SEND_UPLOAD, SyncHookPoint.AFTER_SEND_COMMIT)) {
+            val cloud = FakeCloudStorage()
+            val h = folder("h-$at", cloud)
+            val scene = awayWithTheLostCopy(cloud, h)
+            h.syncOk()
+            now += 7 * MILLIS_PER_DAY
+            val before = h.id()
+            h.repo.testHook = { point, _ -> if (point == at && h.id() != before) throw SimulatedCrash() }
+            assertFailsWith<SimulatedCrash>("$at") { h.repo.sync() }
+            h.restart()
+            h.syncOk()
+            assertEveryoneHasBoth(cloud, scene)
+        }
+    }
+
+    /** What a base brought is recorded with its merge, so a stop right after it forgets nothing. */
+    @Test
+    fun aBaseMergedRightBeforeAStopIsRecorded() = slowTest {
+        val cloud = FakeCloudStorage()
+        folder("a", cloud).syncOk()
+        val b = folder("b", cloud)
+        b.repo.testHook = { point, _ -> if (point == SyncHookPoint.AFTER_RECEIVE) throw SimulatedCrash() }
+        assertFailsWith<SimulatedCrash> { b.repo.sync() }
+        val base = cloud.of(TransportFileKind.BASE).single().fileName
+        assertEquals(listOf(base), MergedEvidence.decode(b.state(SYNC_STATE_KS_MERGED_EVIDENCE)).bases.map { it.name })
+    }
+
+    /** Two devices back at once: the second's whole sync runs inside the first's rejoin. */
+    @Test
+    fun twoDevicesRejoiningAtOnceEndWithTheSame() = slowTest {
+        val cloud = FakeCloudStorage()
+        val (h1, h2) = folder("h1", cloud) to folder("h2", cloud)
+        val scene = awayWithTheLostCopy(cloud, h1, h2)
+        h1.syncOk()
+        h2.syncOk()
+        now += 7 * MILLIS_PER_DAY
+        val before = listOf(h1.id(), h2.id())
+        var nested = false
+        h1.repo.testHook = { point, _ ->
+            if (point == SyncHookPoint.AFTER_RECEIVE && h1.id() != before[0] && !nested) {
+                nested = true
+                h2.syncOk()
+            }
+        }
+        h1.syncOk()
+        assertTrue(nested)
+        assertTrue(h1.id() != before[0] && h2.id() != before[1])
+        assertEveryoneHasBoth(cloud, scene)
+    }
+
+    /** A record that cannot be read vouches for nothing. */
+    @Test
+    fun anUnreadableRecordEndsInARejoin() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val before = a.id()
+        a.db.sync_stateQueries.upsert(SYNC_STATE_KS_MERGED_EVIDENCE, "{")
+        a.syncOk()
+        a.syncDaily(7)
+        assertNotEquals(before, a.id())
+        val after = a.id()
+        a.syncDaily(10)
+        assertEquals(after, a.id())
+    }
+}

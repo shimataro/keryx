@@ -305,7 +305,9 @@ time a listing showed it with, or `null` once one showed it without a time — s
 `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed; see "Never pointed
 at again" in [sync-architecture.md](sync-architecture.md)),
 `ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation) and
-`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, comma-separated; for both see "Self-repair" there),
+`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, or none is known to have folded them, comma-separated; for both see "Self-repair" there),
+`ks_merged_evidence` (JSON: the bases that prove that what this device has merged is in the cloud still, and the merged deltas they named) and
+`ks_changes_unproven_since` (JSON: the files found gone for which that proof is wanting, each with the server's time since when; for both see "Changes that may be in no file any more" there),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
 line: step 2's clone detection never counts a listed file of one of these names; cleared by a join — see step 2 of
 "Sync Flow" and step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),

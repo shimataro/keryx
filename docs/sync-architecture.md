@@ -517,7 +517,9 @@ bases are learned again — so it can tell what a base covers without downloadin
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
 without a time — see step 6 of "Receiving"), `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed, each with the
 server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation — "Changes in no file any more"),
-`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, comma-separated; same section), `ks_own_written` (the exact name of every file this device uploaded in
+`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, or none is known to have folded them, comma-separated; same section),
+`ks_merged_evidence` (JSON: the latest of the bases this device has merged, also in part, and of those naming a delta it has merged, with their coverage, and the merged deltas so named — "Changes that may be in no file any more"),
+`ks_changes_unproven_since` (JSON: the files found gone for which that evidence is wanting, each with the server's time since when; same section), `ks_own_written` (the exact name of every file this device uploaded in
 its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: the generation a reset, a
 self-repair or a move replaced, to be retired once its pointer write is known to have won — the last two by a receipt marker; see "Stale Generations and
@@ -652,7 +654,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
    for that receive first ("Orphaned generations" under "Stale Generations and Archives"). Between the two, a sync that finds changes
-   merged before to have been in no file for a week replaces the generation and ends there ("Changes in no file any more" under "Self-repair").
+   merged before to have been in no file for a week replaces the generation and ends there ("Changes in no file any more" under "Self-repair"),
+   and one that has not known for a week whether some are rejoins the generation and receives again, or replaces it too where a base has lost a segment ("Changes that may be in no file any more" there).
 4. **Send** (see "Sending"); then replace the pre-delta files step 1 merged ("Migration"), and place a receipt marker for every generation this device receives from that is
    unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
    (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
@@ -1487,6 +1490,28 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     number holds the delta only if the copy it folded is not known to be, or possibly, another one (`BaseCoverage.holds`). Every device then sends all it holds into the
     new generation. It does not judge while its own full send is unfinished, nor start on a network that forbids the full
     send. Changes that only devices no longer syncing hold do not come back; see [known-issues.md](known-issues.md).
+  - **Changes that may be in no file any more.** A vector that reaches a number does not say which copy of it was folded: where two
+    copies of a cloned database each wrote one, a base can hold one while the other is lost. So a device keeps evidence of what it
+    has merged (`ks_merged_evidence`, `MergedEvidence`). A delta no listing shows any more counts as held only if a whole base was
+    seen naming it (in `ks_covered` or `ks_seen`). Such a base, and every base merged (recorded in the transaction of the merge, of its first
+    part already, since what only a base brings has no name), gives way to one that replaces it: a whole base that dominates it
+    (`BaseCoverage.dominates`) and also names every delta it has in `ks_covered` and on none of its chains, which domination alone takes for
+    folded by their number, or whose own chain comes out of those names (`BaseCoverage.chainsThrough`); or one this device folded it into itself. What proves this does not last, a replaced base being deleted a week after the
+    one replacing it was listed, so as soon as a delta or a base is unproven, the coverage of the listed bases not known is read (the
+    directory only, no segment), the newest first, until nothing is unproven. It is used for this alone and does not go into `ks_bases`,
+    where a base counts as merged once its vector reaches no further than the
+    cursors. A device that syncs at least weekly thus knows, folds and deletions notwithstanding. One away for about two weeks or longer, or
+    only on a metered network for that long, may not.
+    Each unproven file waits for itself from when a lookup first finds it gone, not merely unlisted, as a new one can be (`ks_changes_unproven_since`).
+    When it has been so for `KS_DELTA_GRACE_MS` (7 days) by the server's clock, every listed base has been read, and a lookup finds it gone again, the device rejoins its own generation, as after a detected clone (`DeltaSync.changesAreUnproven`): it receives
+    the bases with their segments again and sends what they lack, usually nothing. Nobody else has to do anything. Since a device that joined with one
+    file it cannot get would exchange nothing any more, it first downloads and checks everything it would receive, which the receive after the rejoin then
+    uses (`DeltaSync.canReceiveAnew`). If something cannot be had, it does not rejoin, goes on syncing, and tries again a day later (`KS_REJOIN_RETRY_MS`). If what is gone is a segment of
+    a base that a lookup finds still there, the generation is replaced instead, as above: that base can never be received whole again, so a device joining would
+    never be done receiving, and on a metered network would exchange nothing. This goes for any listed base that no other replaces, merged here or not,
+    after a week of its own, and until then nothing rejoins. A lookup that fails changes nothing: it is asked again with the next sync. While a base seen before is there
+    but not listed, the listing is not relied on. "Changes in no file any more" goes first, and this waits while that one's week runs. Without a server time,
+    during a full send, and on a network that forbids one, the device goes on syncing and keeps the record. An unreadable record vouches for nothing.
   - **No false start.** A marker is positive evidence, and a marker is never deleted, so a listing that lags only
     delays the repair to a later sync; a base missing from the listing is never taken as a sign of retirement, since
     Drive's and OneDrive's lag cannot be told from it, and on its own never sets off a replacement (the item above asks for a week and
@@ -1682,7 +1707,7 @@ again" in [known-issues.md](known-issues.md).
 
 ### Joining, Reset, Disconnect
 
-- **Joining** (connecting, switching provider, a generation change, a detected clone): issue a new `ks_device_id`
+- **Joining** (connecting, switching provider, a generation change, a detected clone, changes that may be in no file any more): issue a new `ks_device_id`
   and clear the cursors, `sync_applied`, the outbox and `ks_attempt` — in the same transaction, set
   `sync_capture = (enabled 1, full_pending 1)`, so every write from then on is recorded, and queue everything held here in it. Then receive everything and
   make the full send (what the cloud does not hold; "Sending"). The result is what the pre-delta "merge, then upload the whole database" produced.
@@ -2047,7 +2072,8 @@ before every bulk transfer, before any local state is changed for it, and once i
   generation by a reset, before receiving from it);
 - the recorded send to resume (step 0) is a full send — before its upload;
 - the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and, after the send, before its archive is uploaded;
-- a clone detected in the listing or in the bases — before rejoining;
+- a clone detected in the listing or in the bases — before rejoining (for changes that may be in no file any more, the sync does not stop:
+  it goes on without reading bases or rejoining);
 - the listing shows that the pointer names a retired generation — before replacing it ("Self-repair"), and again once
   its receive is done, before the replacement's full send: what that receive merged stays (merging is idempotent), and
   the repair resumes on a network that allows it;
