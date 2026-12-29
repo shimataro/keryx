@@ -469,7 +469,13 @@ records what it writes (the feed identity edge trigger on `ks_feed_edge` alone h
 - `cached_at` is recorded only when its day (`cached_at / 86400000`) changes — a refresh bumps it on every article
   still in the feed, and sending that every 30 minutes would dwarf every other change (see "Sync Target Article
   Range" for what this means for cache cleanup);
-- a change to `updated_at` or `search_text` alone is not recorded.
+- a change to `updated_at` or `search_text` alone, or of `created_at`, is not recorded.
+
+No local write moves those stamps on their own, but a merge can. A merge run with capture on — the trailing receive
+("Receiving afterwards"), the pre-delta merge — therefore queues, right before it writes them, every feed whose content group
+or `created_at` it takes from the file and every article whose `created_at` it does (`MergeSql.queueFeedStamps` /
+`queueArticleCreationTimes`), under the same condition the triggers have. Otherwise a stamp that changes no content would stay
+on this device, and the devices in the current generation could rank later content differently.
 
 For feeds, `folder_id` / `folder_updated_at` are left out of the feeds trigger: they are resolved from
 `ks_feed_folder_raw`, and a send carries the raw value, so a trigger on that table records a change of a feed's raw
@@ -1281,7 +1287,8 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     listing's, is absent and its name finds nothing ("Gone meanwhile"), and a revision whose lookup finds nothing is
     dropped once another copy is found. It updates no `sync_applied` or `sync_cursor` and prunes no outbox entries, so what
     it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
-    brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
+    brings unchanged records nothing (a stamp the triggers do not watch is queued by the merge itself, see "Local
+    Bookkeeping"). It never fails the sync, since the generation left is not the current one: a
     transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
     transfer ("Network Gate"), while deltas are still received on a restricted one, and it stays unseen while a segment of it is
     missing or waits for such a network (the base and its other segments are merged all the same); and unusable cloud data offers no

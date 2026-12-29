@@ -307,12 +307,53 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(g1 in trailing(a))
 
         // "fb" with an older stamp than a's copy: the merge keeps a's row, which changes nothing.
-        cloud.plantNextDeltaOf(b, g1, feedRow("fbLate"), feedRow("fb"))
+        val held = a.db.feedsQueries.getById("fb").executeAsOne()
+        cloud.plantNextDeltaOf(
+            b, g1, feedRow("fbLate"),
+            "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) " +
+                "VALUES ('fb', '${held.url}', 'Older', ${held.updated_at - 1}, ${held.created_at}, ${held.sort_order})",
+        )
         aRef = a
         now += 60_000
         a.syncOk()
         assertTrue(a.db.hasFeed("fbLate"))
         assertEquals(listOf("fbLate"), captured, "only the changed row is recorded for sending")
+    }
+
+    /**
+     * A delta left in g1 holds a feed's content as every device has it, under a later stamp: a row the capture triggers see
+     * no change in. a passes the stamp on all the same, so c, in the new generation only, ranks later content as a does;
+     * then nothing more is sent back and forth.
+     */
+    @Test
+    fun aStampAloneReceivedLaterReachesTheNewGeneration() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, b, g1) = twoDevicesInOneGeneration(cloud)
+        cloud.files.remove(pointerName)
+        now += 60_000
+        a.syncOk()
+        val c = device("c", cloud)
+        c.syncOk()
+
+        val held = a.db.feedsQueries.getById("fa").executeAsOne()
+        cloud.plantNextDeltaOf(
+            b, g1,
+            "INSERT INTO feeds (id, url, title, updated_at, created_at, sort_order) " +
+                "VALUES ('fa', '${held.url}', '${held.title}', 5000, ${held.created_at}, ${held.sort_order})",
+        )
+        fun stamps() = listOf(a, c).map { it.db.feedsQueries.getById("fa").executeAsOne().updated_at }
+        now += 60_000
+        a.syncOk()
+        c.syncOk()
+        assertEquals(listOf(5000L, 5000L), stamps())
+
+        val files = cloud.names()
+        repeat(3) {
+            now += 60_000
+            a.syncOk()
+            c.syncOk()
+        }
+        assertEquals(files, cloud.names(), "nothing is left to pass on")
     }
 
     // ---- Failures ----

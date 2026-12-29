@@ -154,6 +154,31 @@ object MergeSql {
     """.trimIndent()
 
     /**
+     * The condition a capture trigger records under (`sync_bookkeeping.sq`): capture is on and the merge is not one whose
+     * changes every other device receives too. False in an ordinary receive.
+     */
+    private const val CAPTURING =
+        "(SELECT enabled FROM main.sync_capture WHERE id = 1) = 1 AND NOT EXISTS (SELECT 1 FROM main.sync_merging)"
+
+    /**
+     * Before the feeds statement: queues the feeds of which it is about to change only what no capture trigger watches,
+     * `updated_at` or `created_at` (any other it queues as well, which costs nothing: a send reads each row once). The
+     * triggers leave those two alone because a local write never moves them on their own, but a merge does — the file holds the
+     * same content under a later stamp, say. A merge run with capture on passes on what it receives to devices that never
+     * see the file; without this the stamp would stay here, and content those devices rank by the older one could win there
+     * and lose here.
+     */
+    private val queueFeedStamps = """
+        INSERT INTO main.sync_outbox (tbl, pk)
+        SELECT 'feeds', l.id
+        FROM $CLOUD_FEEDS c
+        INNER JOIN main.feeds l ON l.id = c.id
+        WHERE $CAPTURING
+          AND NOT EXISTS (SELECT 1 FROM main.feeds l2 WHERE l2.url = c.url AND l2.id <> c.id)
+          AND (${SyncLww.wins("c", "l", SyncLww.FEED_CONTENT)} OR c.created_at < l.created_at);
+    """.trimIndent()
+
+    /**
      * Merges a feed's folder assignment independently of its content row, by `folder_updated_at`
      * ([SyncLww.FEED_FOLDER]). Runs after `folders` and `feeds`, so every folder and feed row the
      * file carries exists in `main`, and applies whether or not the `feeds` statement rewrote the row
@@ -354,6 +379,19 @@ object MergeSql {
     """.trimIndent()
 
     /**
+     * Before the articles statement, as [queueFeedStamps]: queues the articles whose `created_at` it is about to take from the
+     * file, which no capture trigger watches. Without their bodies: those have not changed.
+     */
+    private val queueArticleCreationTimes = """
+        INSERT INTO main.sync_outbox (tbl, pk, heavy)
+        SELECT 'articles', l.id, 0
+        FROM $cloudArticles
+        INNER JOIN main.articles l ON l.id = c.id
+        WHERE $CAPTURING
+          AND c.created_at < l.created_at;
+    """.trimIndent()
+
+    /**
      * After the articles statement: registers every merged article that has a body but no
      * `search_text` yet — a new article starts with `''`. (An existing article whose body converts to
      * `''` is registered again; recomputing it is harmless.)
@@ -492,14 +530,15 @@ object MergeSql {
      * collisions recorded as edges, then the same three parts for feeds and articles), folders, feeds,
      * the folder merge and the other three `mergeFeed*`, tags,
      * articles (with the `ks_search_pending` / `ks_search_awaiting_body` registrations around it),
-     * feed_tags, global_settings, and main's own rows' identity edges again.
+     * feed_tags, global_settings, and main's own rows' identity edges again. Right before the feeds and the articles
+     * statement, what they change unseen by the capture triggers is queued ([queueFeedStamps], [queueArticleCreationTimes]).
      */
     private fun statements(preDelta: Boolean): List<String> =
         recordCloudRowEdges + recordMainRowEdges + V2IdentitySql.statements + FeedIdentitySql.statements(preDelta) +
             folders + listOf(
-            feeds, mergeFeedFolder(preDelta), mergeFeedSortOrder, mergeFeedCustomTitle, mergeFeedDeletedAt,
+            queueFeedStamps, feeds, mergeFeedFolder(preDelta), mergeFeedSortOrder, mergeFeedCustomTitle, mergeFeedDeletedAt,
         ) + tags + listOf(
-            registerChangedBodies, registerAwaitingBodies, articles, registerNewBodies, feedTags, globalSettings,
+            registerChangedBodies, registerAwaitingBodies, queueArticleCreationTimes, articles, registerNewBodies, feedTags, globalSettings,
         ) + recordMainRowEdges
 
     /**
