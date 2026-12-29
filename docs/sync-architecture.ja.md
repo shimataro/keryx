@@ -238,9 +238,11 @@ Nextcloud では、これらのファイルはアプリフォルダーではな�
 ### 分割
 
 この端末が送るファイルは、圧縮後で最大 `KS_SEND_MAX_GZ_BYTES`（4 MiB）、展開後で最大 `KS_SEND_MAX_BYTES`（16 MiB）
-（`domain/SendLimits`）。どのプロバイダーの 1 回のアップロード要求の上限（Google Drive の案内はこの種の要求で 5 MB、OneDrive は
-250 MB）よりも十分小さいので、プロバイダーごとの分割アップロードは要らず、すべての書き込みが保護（リビジョンチェック、
-新規作成のみ）を保つ。ファイルの種類ごとの収め方:
+（`domain/SendLimits`）。Dropbox（150 MB）、OneDrive（250 MB）、既定の設定の Nextcloud が 1 回のアップロード要求で受け付ける大きさより
+小さい。Google Drive の案内は 1 回の要求で 5 MB なので、それより大きいファイルは resumable upload のセッションで作成する
+（`GoogleDriveStorage.postCreate`）: 1 つ目の要求で始め、2 つ目でファイル全体を送る。ファイルは送り終えて初めて現れ、新規作成のみという
+規則はほかの作成と同じである。中断したアップロードは再開せず、次の同期が送り直す。これが要るのは作成だけである: 置き換えることのある
+2 つのファイル、ポインターとスタブは小さい。ファイルの種類ごとの収め方:
 
 | ファイル | 分け方 |
 | --- | --- |
@@ -293,7 +295,7 @@ Depth 1 の `PROPFIND`。既にたどったページ指定（カーソル、ペ�
 ある——は、予約（`CloudStorage.reserveCreate`）のもとで行う。呼び出し側は `create` の前に予約を記録し、それを `create` に
 渡す。すると、`rev` がその予約であるエントリの `metadataListed` は、その予約のもとで作られたファイルから答え、まだ無い
 間は「無い」と答える。Google Drive は `files.generateIds`（`count=1`、`space=appDataFolder`、`type=files`。`rev` の
-`<id>:0` として返す）でファイル ID を予約し、その ID でファイルを作る（マルチパートの作成のメタデータに `"id"` を入れる）。
+`<id>:0` として返す）でファイル ID を予約し、その ID でファイルを作る（作成のメタデータに `"id"` を入れる）。
 そのため、その ID の `files.get` は、`files.list` が何を示していても、作成が届くまでは 404 で、届いた後はそのファイルを返す。
 Dropbox・OneDrive・Nextcloud は何も予約しない（`null`）: これらの `metadata` はもともとパスによる要求だからである。
 予約が失敗したら、何も作らずに書き込みを失敗させる。

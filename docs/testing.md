@@ -287,6 +287,11 @@ reservation with no name lookup first, answering "in use" (Drive's 409) once a c
 deleted (the emulator's documented assumption), losing to a lower-id file of the name (its own file deleted, a conflict),
 and failing as a storage error otherwise; the emulator carrying out a delayed create later unless its id is in use by
 then; the emulator refusing `generateIds` outside the app-data space; and Dropbox, OneDrive and Nextcloud reserving nothing, with no request
+- Google Drive's resumable create (`GoogleDriveResumableUploadTest.kt`, against `DriveEmulator`): a file of 5,000,000 bytes going in one request and one a byte
+  larger through a session, whole and with the long transfer timeout; an answer without the version having the file read by its id; a failure of either of
+  the two requests mapped like any other (a full storage, sign-in, a 5xx, a 404, a 308) and not retried, but for a rate limit, which starts a new session; a
+  session URL that is missing, relative, not HTTPS, or on another host or port refused before anything is sent to it, and never in an error's message; a lost
+  answer not doubling the file; a reserved id sent with the start; and the lower id staying of two files created at once
 - `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the archive name the pre-delta migration uses (the UTC-formatted stamp and the
   archive's id, two archives of one second named apart, an id that is not a lowercase UUID refused), and
   for telling an archive name's form (`cloudBackupForm`: `CURRENT` for the `keryx-archive-<stamp>-<id>` names this

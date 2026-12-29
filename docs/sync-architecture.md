@@ -256,9 +256,12 @@ folder of the user's own files rather than an app folder.
 ### Splitting
 
 A file this device sends is at most `KS_SEND_MAX_GZ_BYTES` (4 MiB) compressed and `KS_SEND_MAX_BYTES` (16 MiB) unpacked
-(`domain/SendLimits`), well below what every provider takes in one upload request (Google Drive documents 5 MB for
-such a request, OneDrive 250 MB), so no provider-specific chunked upload is needed and every write keeps its guard (a
-revision check, create-only). How each kind of file stays within it:
+(`domain/SendLimits`), below what Dropbox (150 MB), OneDrive (250 MB) and, as set up by default, Nextcloud take in one upload
+request. Google Drive documents 5 MB for one, so there a larger file is created through a resumable upload session
+(`GoogleDriveStorage.postCreate`): one request starts it, a second sends the whole file. The file appears only once that is
+complete, under the same create-only rules as any other. An interrupted upload is not resumed but sent again by the next sync.
+Only creates need it: the two files ever replaced, the pointer and the stub, are small. How each kind of file stays within the
+limit:
 
 | File | Split by |
 | --- | --- |
@@ -314,7 +317,7 @@ the file was created — is made under a reservation (`CloudStorage.reserveCreat
 the `create` and passes to it: `metadataListed` of an entry whose `rev` is the reservation then answers from the file
 created under it, or "absent" while none exists. Google Drive reserves a file id with `files.generateIds`
 (`count=1`, `space=appDataFolder`, `type=files`, returned as the `rev` `<id>:0`) and creates the file under it (the
-multipart create's metadata carries `"id"`), so `files.get` of that id is a 404 until the create lands and the file once
+create's metadata carries `"id"`), so `files.get` of that id is a 404 until the create lands and the file once
 it has, whatever `files.list` shows. Dropbox, OneDrive and Nextcloud reserve nothing (`null`): their `metadata` is
 already a request by path. A failed reservation fails the write before anything is created.
 

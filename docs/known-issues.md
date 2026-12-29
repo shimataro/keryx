@@ -2073,7 +2073,8 @@ held the URL at the same time — a transport format change and a redesign of fe
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. Needs very many feeds, tags or settings, or one article whose title, URL and other short fields alone run to megabytes.
+**Status**: open. Needs so many feeds, tags or settings, or one article with a title, URL and other short fields so long, that they alone
+take more than 150 MB compressed — less on a Nextcloud server set up to take only smaller uploads.
 
 ### Symptom
 
@@ -2084,13 +2085,15 @@ Nothing is lost: the unsent changes stay in the outbox and receiving goes on, bu
 
 What a device sends is split into files of at most 4 MiB compressed ("Splitting" in
 [sync-architecture.md](sync-architecture.md#splitting)), except two things: the directory of a base, which holds every feed, tag, folder,
-setting, link and identity edge in one file, and a single row. Every upload is one request, and Google Drive documents 5 MB
-for it (how far it accepts more has not been measured), OneDrive 250 MB. Article bodies are always split.
+setting, link and identity edge in one file, and a single row. Such a file can be larger than a storage takes: every upload but Google Drive's
+is one request, for which Dropbox documents 150 MB and OneDrive 250 MB, while Nextcloud's limit depends on the server and any proxy before
+it. Google Drive takes a file over 5 MB through a resumable upload session, so there only what a device accepts
+(`MAX_SYNC_DB_SIZE_BYTES`, 1 GiB) is the limit. Article bodies are always split.
 
 ### What a real fix would need
 
 Splitting the directory as well, into parts whose references are checked across files, and rows cut into pieces — or uploading in
-parts through each provider's upload session while keeping the write guards (revision check, create-only) a single request gives today.
+parts through the other providers' upload sessions too, while keeping the create-only guard a single request gives today.
 
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 
