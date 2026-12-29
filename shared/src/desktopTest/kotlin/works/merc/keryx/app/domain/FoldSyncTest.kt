@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.ArticleBody
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
+import works.merc.keryx.app.core.KS_BODY_FILE_REUSE_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
@@ -1538,6 +1539,127 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         b.collect()
         assertTrue(delta !in cloud.of(TransportFileKind.DELTA), "looked through by now")
         assertTextIsHad(cloud, "missed")
+    }
+
+    /**
+     * A fold has moved a text out of a body file into another, which is then damaged. An older base, or a delta, alone still says
+     * that the first holds it, so it stays until a device has read that and brought the text into use again.
+     */
+    @Test
+    fun theLastFileThatNamesASoundCopyOfALostTextIsLookedThroughBeforeItGoes() = slowTest {
+        for (case in listOf("a base", "a base listed late", "its body file listed late", "a delta", "of a newer build")) {
+            val cloud = FakeCloudStorage()
+            val a = folder("a", cloud)
+            a.library(12, bytes = 300)
+            a.exec("UPDATE articles SET deleted_at = 1 WHERE id = 'a111'")
+            a.syncOk()
+            val first = cloud.packs().single()
+            // A delta that says where the text is, and does not carry it.
+            a.exec("INSERT OR IGNORE INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a111', 1)")
+            later()
+            a.syncOk()
+            val telling = cloud.of(TransportFileKind.DELTA).single().fileName
+            assertEquals(listOf(first.fileName), cloud.query(telling, "SELECT pack FROM body_locations"))
+            repeat(11) { a.edit("a${it + 100}", text(900 + it, 300), at = now) }
+            later()
+            a.syncOk()
+            a.fold()
+            var folds = 0
+            while (first.fileName in cloud.query(cloud.newestBase(), "SELECT name FROM ks_body_file")) {
+                check(folds++ < 5)
+                a.exec("UPDATE articles SET is_read = 1 - is_read, read_at = $now")
+                later()
+                a.syncOk()
+                a.fold()
+            }
+            val newest = cloud.newestBase()
+            // What names the first file besides, the other deltas and bases, is gone.
+            val bases = cloud.of(TransportFileKind.BASE).map { it.fileName }.filter { first.fileName in cloud.query(it, "SELECT name FROM ks_body_file") }
+            assertTrue(bases.isNotEmpty())
+            val older = if (case == "a delta") listOf(telling) else bases
+            (bases + cloud.of(TransportFileKind.DELTA).map { it.fileName }).filter { it !in older }.forEach { cloud.files.remove(it) }
+            val moved = cloud.packs().filter { it.pieces == 1 && it.fileName in cloud.query(newest, "SELECT name FROM ks_body_file") }.single()
+            cloud.damage(listOf(moved))
+            // Too old by then for a new base to rely on.
+            val newer = cloud.plantBodies(2, storedBody(text(11, 300)) to null, version = BodyFileSchema.VERSION + 1)
+            if (case != "of a newer build") cloud.files.remove(newer.fileName)
+
+            // b never had the text, since its article is hidden, and learns of the damage from another device's marker.
+            val b = folder("b", cloud)
+            var hiding = true
+            b.cloudOverride = { MissingListing(cloud) { hiding && (case == "a base listed late" && it in older || case == "its body file listed late" && it == first.fileName) } }
+            now += KS_BODY_FILE_REUSE_MS + MILLIS_PER_DAY
+            cloud.files[moved.unusableMarker] = FakeCloudStorage.StoredFile("{}".encodeToByteArray(), "marker", 0L, now)
+            b.syncOk()
+            assertEquals(null, b.content("a111"))
+            if (case == "of a newer build") {
+                cloud.files.remove(first.fileName)
+                b.exec("INSERT OR IGNORE INTO ks_body_location (hash, seq, count, pack) VALUES ('${storedBody(text(11, 300)).hash}', 0, 1, '${newer.fileName}')")
+            }
+            b.sendArticles(cloud, 1)
+            b.fold()
+            hiding = false
+            b.collect()
+            b.collect()
+            if (case == "of a newer build") {
+                assertTrue(older.any { it in cloud.names() }, "an updated device can still find the text")
+                continue
+            }
+            assertEquals(emptyList(), older.filter { it in cloud.names() }, "$case: looked through, they go")
+            b.exec("UPDATE articles SET is_starred = 1, starred_at = $now WHERE id = 'a111'")
+            later()
+            b.syncOk()
+            val c = reader("c", cloud)
+            c.syncOk()
+            assertEquals(text(11, 300), c.content("a111"), case)
+        }
+    }
+
+    /** A delta written before every device knew of the damage may have been folded by one relying on the damaged file. */
+    @Test
+    fun aDeltaFoldedByADeviceUnawareOfTheDamageIsLookedThroughBeforeItGoes() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.db.insertFeed("f", now = 1)
+        a.syncOk()
+        val d = reader("d", cloud)
+        d.syncOk()
+        val shownToD = cloud.names().toSet()
+        val had = text(0)
+        a.exec(article("a100", "f", content = had))
+        later()
+        a.syncOk()
+        a.fold()
+        cloud.of(TransportFileKind.DELTA).forEach { cloud.files.remove(it.fileName) }
+        cloud.damage(cloud.packs())
+        // b does not have the text, marks the file and gives the text up.
+        val b = folder("b", cloud)
+        b.syncOk()
+        b.sendArticles(cloud, 1)
+        b.fold()
+        assertTrue(b.state(SYNC_STATE_KS_LOST_BODY_FILES).orEmpty().isNotEmpty())
+        val marked = cloud.unusableMarkers()
+        // d fetched the article from its feed as well, and sends the text itself: its listing does not show the base with the article yet.
+        val before = cloud.of(TransportFileKind.DELTA).toSet()
+        d.cloudOverride = { MissingListing(cloud) { it !in shownToD } }
+        d.exec(article("a100", "f", content = had))
+        later()
+        d.syncOk()
+        assertEquals(1, (cloud.of(TransportFileKind.DELTA) - before).size)
+        // a, not shown the marker yet, folds that as a text the file holds.
+        a.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = cloud.list(prefix)) {
+                    is Result.Ok -> Result.Ok(r.value.filter { it.name !in marked })
+                    is Result.Err -> r
+                }
+            }
+        }
+        a.fold()
+        repeat(3) { b.collect() }
+        val c = reader("c", cloud)
+        c.syncOk()
+        assertEquals(had, c.content("a100"))
     }
 
     /** A marker goes a month after its body file, and never before it. */

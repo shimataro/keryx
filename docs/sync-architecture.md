@@ -508,8 +508,8 @@ that once, see "Bodies"), `ks_body_places_in` (the generations this device has l
 see "Bases and Garbage Collection"),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
-wrote them anew), `ks_lost_body_files` (the body files found gone or damaged whose bodies this device has put into others), `ks_lost_bodies_searched` (JSON: the deltas
-looked through for them, and when; for these four see "Bases and Garbage Collection") and
+wrote them anew), `ks_lost_body_files` (the body files found gone or damaged whose bodies this device has put into others), `ks_lost_bodies_searched` (JSON: the deltas and bases
+looked through for them, and those that could not be; for these four see "Bases and Garbage Collection") and
 `ks_unusable_body_files` (JSON: the body files a sync does not download again for now, each with the copy's revision and size, the transport schema of the build that checked it, when, and whether it is damaged;
 see "Bodies"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
@@ -1036,9 +1036,12 @@ and a base that is not there is built again by a later fold. If any input fails 
 while every segment and body file it names is listed with the size it was uploaded with: what it would replace may hold the only
 copy of those rows or texts. A body file marked as damaged counts as missing until this device has made it anew as far as it can
 (`ks_lost_body_files`): a delta may hold the only good copy of a text in it, but a text nobody has must not stop deletions for good.
-Even then a base naming such a file is a reason to delete a delta only if that fold looked through it, or it was written after the listing the fold
-went by (`ks_lost_bodies_searched`): one a listing missed then stays, and the next fold looks through the deltas anew. A fold the network stops on the way records nothing.
-
+Even then a base naming such a file is a reason to delete a delta or another base only if that fold looked through it (`ks_lost_bodies_searched`),
+or if it was written more than `KS_DELTA_GRACE_MS` (7 days) after the file was marked, by the server's clock, when every device's listing shows the marker
+and nobody relies on the file any more. An older base matters because it can be the last to say in which sound file a text still is, one a fold has since moved
+out of there into the file now damaged: so the fold reads the places in the listed deltas and in every listed base that is no input of its own, and takes the text from any
+sound file, however old and even if the listing does not show it. What a listing missed then stays, and the next fold looks through everything anew; what could not be read stays until a later such fold can.
+A fold the network stops on the way records nothing.
 
 - A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
   vector** — by the server time this listing shows, as a reader judges it (`BaseCoverage.impliesByVector`) — the base

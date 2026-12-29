@@ -5807,9 +5807,9 @@ internal class DeltaSync(
             )
             if (!compactionAllowed()) return Result.Ok(null)
             building(accumulator) { BaseExporter.snapshotOfFold(accumulator, merged) }.valueOrElse { return it }
-            val unreadDeltas = mutableSetOf<TransportFileName>()
+            val unread = mutableSetOf<TransportFileName>()
             val bodies = if (rewrite) {
-                moveBodies(cloud, accumulator, listing, lost, downloads, unreadDeltas, onCopiesFound).valueOrElse { return it } ?: return Result.Ok(null)
+                moveBodies(cloud, accumulator, listing, inputBases, lost, downloads, unread, onCopiesFound).valueOrElse { return it } ?: return Result.Ok(null)
             } else {
                 bodyUploader.Run(cloud, reusable(listing), sendLimits, foldGate)
             }
@@ -5856,8 +5856,12 @@ internal class DeltaSync(
                 db.transaction {
                     setState(SYNC_STATE_KS_REWRITTEN_ROWS, parts.sumOf { it.rows }.toString())
                     setState(SYNC_STATE_KS_LOST_BODY_FILES, lost.joinToString(",") { it.fileName })
-                    val (unread, searched) = listing.deltas.keys.partition { it in unreadDeltas }.toList().map { names -> names.mapTo(mutableSetOf()) { it.fileName } }
-                    setState(SYNC_STATE_KS_LOST_BODIES_SEARCHED, BodySearch(serverNow, searched, unread).encode())
+                    // The new base names what this found, so there is no more in it either.
+                    val searched = listing.deltas.keys + listing.bases.keys + name - unread
+                    setState(
+                        SYNC_STATE_KS_LOST_BODIES_SEARCHED,
+                        BodySearch(searched.mapTo(mutableSetOf()) { it.fileName }, unread.mapTo(mutableSetOf()) { it.fileName }).encode(),
+                    )
                 }
             }
             Log.info(TAG, "Folded ${inputDeltas.size} deltas into base $name${if (rewrite) ", its segments written anew" else ""}")
@@ -5899,14 +5903,18 @@ internal class DeltaSync(
     /**
      * For a fold that writes every segment anew, the snapshot of its articles being at [snapshotPath]: puts what is in use of
      * a body file into others where that is little ([KS_REPACK_FRACTION]), and the bodies of the files [lost], as far as this
-     * device holds them or a listed delta carries them. What is in use is judged by the articles of the cloud alone, never by the local database. A body
-     * that cannot be had stays where it is said to be; [unread] gets the deltas whose format does not tell what they carry. Returns what the rest of the fold's bodies are to be sent with, or
+     * device holds them, a listed delta carries them, or a listed base that is no input of the fold ([inputBases]) says in which
+     * other file they are: another device may have moved a text out of that one into the one now lost. A delta can say so as
+     * well, and can be the only one to. What is in use is judged by the articles of the cloud alone, never by the local database. A body
+     * that cannot be had stays where it is said to be; [unread] gets the deltas and bases that
+     * could not be looked through ([BodySearch]). Returns what the rest of the fold's bodies are to be sent with, or
      * `null` when [compactionAllowed] stops allowing the fold.
      */
     private suspend fun moveBodies(
         cloud: CloudStorage,
         snapshotPath: String,
         listing: Listing,
+        inputBases: List<BaseCoverage>,
         lost: Set<BodyFileName>,
         downloads: Downloads,
         unread: MutableSet<TransportFileName>,
@@ -5941,9 +5949,35 @@ internal class DeltaSync(
                 val path = checkNotNull(downloads.pathFor(name))
                 bodies.addStored(building(snapshotPath) { BaseExporter.carriedBodies(path, missing) }.valueOrElse { return it }.filter { it.matches })
                     .valueOrElse { return it }
+                // One covered by the base this device joined from was never merged here, so what it knows may be new.
+                if (mergeTransportFile(path, listOf(MergeSql.recordBodyLocations)) is Result.Err) unread += name
                 downloads.discard(name)
             }
             missing = bodies.missing(missing)
+        }
+        if (missing.isNotEmpty()) {
+            val inputs = inputBases.mapTo(mutableSetOf()) { it.name }
+            val others = listing.bases.keys.filter { it.fileName !in inputs }.sortedBy { it.fileName }
+            val search = PlaceSearch()
+            for (base in others) {
+                currentCoroutineContext().ensureActive()
+                if (!compactionAllowed()) return Result.Ok(null)
+                val refused = search.refused
+                val alone = downloads.pathFor(base) == null
+                if (!search.ended && readPlaces(cloud, listOf(base), listing, downloads, search).isNotEmpty()) {
+                    for (segments in TransportFiles.segments(checkNotNull(downloads.pathFor(base))).chunked(KS_DOWNLOAD_CONCURRENCY)) {
+                        if (!compactionAllowed()) return Result.Ok(null)
+                        readPlaces(cloud, segments, listing, downloads, search).forEach(downloads::discard)
+                    }
+                    if (alone) downloads.discard(base)
+                }
+                if (search.ended || search.refused > refused) unread += base
+            }
+            val unusable = lost + listing.bodyFiles.keys.filter(listing::isUnusable)
+            val all = bodyFetcher.readFrom(cloud, listing.bodyFiles, unusable, missing, mayTransfer = { compactionAllowed() }, bodies::addStored)
+                .valueOrElse { return it } ?: return Result.Ok(null)
+            // Which of them named the file that could not be had is not told apart.
+            if (!all) unread += others + listing.deltas.keys
         }
         if (!compactionAllowed()) return Result.Ok(null)
         setPhase(SyncPhase.UPLOADING)
@@ -5951,6 +5985,16 @@ internal class DeltaSync(
         val moved = moves.sparse.values.flatten() + moves.lost
         building(snapshotPath) { BaseExporter.moveBodies(snapshotPath, localDbPath, moved, bodies.usable) }.valueOrElse { return it }
         return Result.Ok(bodies)
+    }
+
+    /**
+     * When every device had to know that the unusable body files [base] names are lost, by the server's clock: a listing shows
+     * their markers [KS_DELTA_GRACE_MS] after they were placed at the latest, as it does any file. `null` when one is not marked.
+     */
+    private fun settledAt(base: BaseCoverage, listing: Listing): Long? {
+        val files = base.bodyFiles.keys.mapNotNull(BodyFileName::parse).filter(listing::isUnusable)
+        val marked = files.map { file -> listing.unusableBodies[file].orEmpty().mapNotNull { it.serverModifiedMillis }.minOrNull() ?: return null }
+        return marked.maxOrNull()?.plus(KS_DELTA_GRACE_MS)
     }
 
     /** Those of the bodies [hashes] whose text this device holds, each with an article that does. */
@@ -6016,8 +6060,9 @@ internal class DeltaSync(
      * base whose vector implies it by the server-time rule, which holds its change. A fork and the chain's copy beside it,
      * whose names no fold drops, stay. Best effort: a failure is logged, and a later sync tries again.
      *
-     * A base that names a body file whose texts could not all be put elsewhere is no reason to delete a delta the search for them
-     * did not see ([BodySearch]), as one a listing missed then: the delta stays, and the next fold searches anew.
+     * A base that names a body file whose texts could not all be put elsewhere is no reason to delete a delta or a base the search
+     * for them did not look through ([BodySearch]), as one a listing missed then: that stays, and the next fold searches anew.
+     * What was written once every device had to know the file is lost holds nothing more ([settledAt]).
      */
     private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()
@@ -6032,12 +6077,23 @@ internal class DeltaSync(
         val replaced = bodyFilesReplaced()
         fun mayReplace(base: BaseCoverage): Boolean =
             listing.isWhole(base) && listing.hasBodies(base, replaced) && listedCopiesOldEnough(listing.baseCopies[base.fileName].orEmpty())
+        val search = bodySearch()
+        var overlooked = false
+        // The first of [reasons] on whose account the file [name] may go.
+        fun reason(name: String, modified: Long?, reasons: List<BaseCoverage>): BaseCoverage? = reasons.firstOrNull { base ->
+            if (search == null || listing.hasBodies(base, emptySet())) return@firstOrNull true
+            val settledAt = settledAt(base, listing)
+            val more = search.mayHoldMore(name, modified, settledAt)
+            // Not for an unmarked file, or every fold would search: each device goes on relying on it.
+            if (more && settledAt != null && name !in search.unread) overlooked = true
+            !more
+        }
+        fun modified(copies: List<CloudFileEntry>?): Long? = if (copies.isNullOrEmpty()) null else ServerSeen.ofCopies(copies).modified
         val deleted = mutableSetOf<String>()
         for (base in bases.sortedBy { it.name }) {
             currentCoroutineContext().ensureActive()
-            val dominator = bases.firstOrNull {
-                it.name !in deleted && mayReplace(it) && it.dominates(base, listing::seen)
-            } ?: continue
+            val dominators = bases.filter { it.name !in deleted && mayReplace(it) && it.dominates(base, listing::seen) }
+            val dominator = reason(base.name, modified(listing.baseCopies[base.fileName]), dominators) ?: continue
             if (!exists(dominator)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, base.name)
             when (val r = cloud.delete(cloudPathOf(base.name))) {
@@ -6051,28 +6107,20 @@ internal class DeltaSync(
         }
         val cutoff = clock.nowMillis() - KS_DELTA_GRACE_MS
         val alive = bases.filter { it.name !in deleted }
-        val search = bodySearch()
-        var overlooked = false
         for (delta in listing.deltaNames.sortedBy { it.fileName }) {
             currentCoroutineContext().ensureActive()
             // Every listed copy must also be old enough by the server's clock: a copy whose age is unknown, or one
             // written within the grace period (a clone's duplicate uploaded late, say), stays.
             if (!listedCopiesOldEnough(listing.copies[delta].orEmpty())) continue
             val covering = alive.filter { mayReplace(it) && it.coveredBefore(delta, listing.seen(delta), cutoff) }
-            if (covering.isEmpty()) continue
-            val mayHoldMore = search != null && search.mayHoldMore(delta.fileName, (listing.seen(delta) as? ServerSeen.Listed)?.modified)
-            val base = covering.firstOrNull { !mayHoldMore || listing.hasBodies(it, emptySet()) }
-            if (base == null) {
-                if (delta.fileName !in checkNotNull(search).unread) overlooked = true
-                continue
-            }
+            val base = reason(delta.fileName, modified(listing.copies[delta]), covering) ?: continue
             if (!exists(base)) continue
             testHook?.invoke(SyncHookPoint.BEFORE_GC_DELETE, delta.fileName)
             val r = cloud.delete(cloudPathOf(delta.fileName))
             if (r is Result.Err) Log.warn(TAG, "GC: deleting delta $delta failed: ${r.exception.message}")
         }
         if (overlooked) {
-            Log.info(TAG, "GC: a delta was not looked through for the texts of damaged body files; the next fold does it")
+            Log.info(TAG, "GC: a file was not looked through for the texts of damaged body files; the next fold does it")
             db.transaction {
                 deleteState(SYNC_STATE_KS_LOST_BODY_FILES)
                 deleteState(SYNC_STATE_KS_LOST_BODIES_SEARCHED)

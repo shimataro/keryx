@@ -640,7 +640,7 @@ const val SYNC_STATE_KS_UNLISTED_DELTAS = "ks_unlisted_deltas"
 
 /**
  * What the fold that recorded [SYNC_STATE_KS_LOST_BODY_FILES] searched for their texts (JSON; see `domain/BodySearch`): only of a
- * delta among those is it known that it holds no text still missing.
+ * delta or base among those is it known that it tells of no text still missing.
  */
 const val SYNC_STATE_KS_LOST_BODIES_SEARCHED = "ks_lost_bodies_searched"
 

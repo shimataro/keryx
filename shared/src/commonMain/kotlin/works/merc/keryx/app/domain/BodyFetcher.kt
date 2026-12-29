@@ -370,6 +370,66 @@ internal class BodyFetcher(
         }
     }
 
+    /**
+     * Hands those of the bodies [hashes] whose places are known, in files other than the [lost] ones, to [action], one at a time.
+     * A file [listed] does not show is asked for by name: the listing may only lag. Returns whether every file needed for that
+     * could be had or is of no use to anyone — not so one only a newer build reads —, `null` once [mayTransfer] says no, or the
+     * failure of [action].
+     */
+    suspend fun readFrom(
+        cloud: CloudStorage,
+        listed: Map<BodyFileName, CloudFileEntry>,
+        lost: Set<BodyFileName>,
+        hashes: Collection<String>,
+        mayTransfer: suspend () -> Boolean,
+        action: suspend (List<StoredBody>) -> Result<Unit>,
+    ): Result<Boolean?> {
+        val files = Files(cloud, listed, skipped = lost)
+        val places = hashes.associateWith { hash -> places(hash)[hash].orEmpty() }
+        try {
+            // Those of one file after another, so that it is downloaded once.
+            for (hash in hashes.sortedBy { hash -> places.getValue(hash).minOfOrNull { it.pack.fileName }.orEmpty() }) {
+                while (!files.blocked) {
+                    currentCoroutineContext().ensureActive()
+                    val chosen = choose(hash, places.getValue(hash), files) ?: break
+                    val packs = chosen.map { it.pack }.toSet()
+                    files.discard(files.unpacked.keys - packs)
+                    for (pack in packs) {
+                        if (pack in files.unpacked) continue
+                        if (!mayTransfer()) return Result.Ok(null)
+                        files.get(pack) ?: break
+                    }
+                    if (!packs.all { it in files.unpacked }) continue
+                    val body = assemble(hash, chosen, files)?.takeIf { it.matches } ?: continue
+                    action(listOf(body)).valueOrElse { return it }
+                    break
+                }
+            }
+            return Result.Ok(files.problem == null)
+        } finally {
+            files.discard(files.unpacked.keys.toList())
+        }
+    }
+
+    /**
+     * The body [hash] out of its pieces at [chosen], whose files are all at hand; `null`, with what is wrong with these places
+     * noted so that [choose] gives others, when they do not make up the one its hash names.
+     */
+    private fun assemble(hash: String, chosen: List<Place>, files: Files): StoredBody? {
+        val bytes = chosen.map { place ->
+            val path = files.unpacked.getValue(place.pack)
+            BodyFiles.pieces(path).singleOrNull { it.hash == hash && it.seq == place.seq && it.count == place.count }?.let { it to path }
+        }
+        val pieces = bytes.filterNotNull().toMap()
+        val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
+        if (body?.matches == true) return body
+        Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
+        val absent = chosen.filterIndexed { i, _ -> bytes[i] == null }
+        if (absent.isNotEmpty()) files.rejected.getOrPut(hash) { mutableSetOf() } += absent
+        else files.mismatched.getOrPut(hash) { mutableSetOf() } += listOf(chosen)
+        return null
+    }
+
     /** The bodies [wanted] accepts that the file at [path] holds whole, each as its pieces in order. */
     private fun wholeIn(path: String, wanted: (String) -> Boolean): List<List<BodyPiece>> =
         BodyFiles.pieces(path).filter { wanted(it.hash) }.groupBy { it.hash to it.count }.values
@@ -470,21 +530,10 @@ internal class BodyFetcher(
 
         /**
          * Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand — or notes what is wrong with
-         * these places, so that [choose] gives others.
+         * these places, so that [choose] gives others ([assemble]).
          */
         private suspend fun storePieced(hash: String, chosen: List<Place>) {
-            val bytes = chosen.map { place ->
-                val path = files.unpacked.getValue(place.pack)
-                BodyFiles.pieces(path).singleOrNull { it.hash == hash && it.seq == place.seq && it.count == place.count }?.let { it to path }
-            }
-            val pieces = bytes.filterNotNull().toMap()
-            val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
-            if (body != null) store(chosen.first().pack, listOf(body))
-            if (hash in settled) return
-            Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
-            val absent = chosen.filterIndexed { i, _ -> bytes[i] == null }
-            if (absent.isNotEmpty()) files.rejected.getOrPut(hash) { mutableSetOf() } += absent
-            else files.mismatched.getOrPut(hash) { mutableSetOf() } += listOf(chosen)
+            assemble(hash, chosen, files)?.let { store(chosen.first().pack, listOf(it)) }
         }
 
         private suspend fun store(pack: BodyFileName, bodies: List<StoredBody>) {
