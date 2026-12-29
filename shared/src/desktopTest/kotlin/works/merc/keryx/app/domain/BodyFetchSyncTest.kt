@@ -26,8 +26,10 @@ import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.KS_BODY_FILE_GRACE_MS
 import works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES
 import works.merc.keryx.app.core.NetworkCondition
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
+import works.merc.keryx.app.core.SYNC_STATE_KS_FAILED_DOWNLOADS
 import works.merc.keryx.app.core.SYNC_STATE_INDEX_PENDING
 import works.merc.keryx.app.core.SYNC_STATE_KS_UNUSABLE_BODY_FILES
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
@@ -1386,6 +1388,37 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             fresh.syncOk()
             assertEquals("text", fresh.content("a1"), "known before: $known")
         }
+    }
+
+    /** The file that says where the text is can be had, but this device fails to record it: that never counts against the file. */
+    @Test
+    fun aPlaceThisDeviceCannotRecordKeepsItInTheGenerationForAsLongAsThatFails() = runTest {
+        val cloud = newCloud()
+        val left = generationOf(cloud)
+        var received = false
+        val c = plainDevice("c", cloud) { point, _ -> if (point == SyncHookPoint.AFTER_RECEIVE) received = true }
+        cloud.plantDelta(left, x, 1, feed("fx"), article("a1", "fx", namesContent = "text"))
+        c.syncOk()
+        val base = cloud.base(placeRow(storedBody("text"), cloud.plantBodies(1, storedBody("text") to null))).fileName
+        // Shown from the receive on, so that only the search for the place reads it.
+        c.cloudOverride = { MissingListing(cloud) { it == base && !received } }
+        // No constraint violation, which would be put down to the file.
+        c.driver.execute(null, "CREATE TRIGGER failing BEFORE INSERT ON ks_body_location BEGIN INSERT INTO nowhere VALUES (1); END", 0)
+        cloud.files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        repeat(6) {
+            now += MILLIS_PER_DAY / 2
+            received = false
+            assertIs<Result.Err>(c.repo.sync(), "sync $it")
+            assertTrue(received)
+            assertEquals(left, c.generation())
+            assertNull(c.state(SYNC_STATE_KS_FAILED_DOWNLOADS))
+        }
+        c.driver.execute(null, "DROP TRIGGER failing", 0)
+        now += 60_000
+        received = false
+        c.syncOk()
+        assertNotEquals(left, c.generation())
+        assertEquals("text", c.content("a1"))
     }
 
     @Test

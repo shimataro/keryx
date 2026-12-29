@@ -2057,9 +2057,13 @@ internal class DeltaSync(
         /** The body files the bases read name. */
         val named = mutableSetOf<String>()
 
-        /** One known not to be had for a long time ([FailedDownloads]) neither ends the search nor keeps anyone waiting. */
-        fun refuse(name: TransportFileName, why: KeryxException) {
-            if (FailedDownloads.counts(why)) {
+        /**
+         * [name] could not be read because of [why]: its download failed, or, when not [downloading], this device could not record
+         * what it says. One known not to be had for a long time ([FailedDownloads]) neither ends the search nor keeps anyone
+         * waiting; a failure of this device always does, since the file is there to be had.
+         */
+        fun refuse(name: TransportFileName, why: KeryxException, downloading: Boolean) {
+            if (downloading && FailedDownloads.counts(why)) {
                 failed += name
                 if (name.fileName in unobtainable) return
             }
@@ -2215,16 +2219,19 @@ internal class DeltaSync(
         downloads: Downloads,
         search: PlaceSearch,
     ): List<TransportFileName> {
-        fun passOver(name: TransportFileName, failure: KeryxException?) {
+        fun passOver(name: TransportFileName, failure: KeryxException?, downloading: Boolean = true) {
             Log.warn(TAG, "Sync: where $name has its bodies could not be read; a later sync tries again: ${failure?.message ?: "it is not in the cloud"}")
             search.passedOver += name
             when (failure) {
                 // Not there, or not usable, is this file's failure alone, and trying again would find the same.
                 null, is CloudDataIncompatibleException, is SchemaVersionException, is CloudDownloadTooLargeException -> Unit
-                else -> search.refuse(name, failure)
+                else -> search.refuse(name, failure, downloading)
             }
         }
-        return fetchEach(cloud, names, listing, downloads).toList().filter { (name, fetched) ->
+        val fetchedAll = fetchEach(cloud, names, listing, downloads).toList()
+        // Had, whatever becomes of recording what they say.
+        clearFailedDownloads(fetchedAll.filter { (_, fetched) -> fetched.valueOrNull != null }.map { (name, _) -> name.fileName })
+        return fetchedAll.filter { (name, fetched) ->
             val coverage = fetched.valueOrElse {
                 passOver(name, it.exception)
                 return@filter false
@@ -2234,9 +2241,9 @@ internal class DeltaSync(
                 return@filter false
             }
             val recorded = mergeTransportFile(checkNotNull(downloads.pathFor(name)), listOf(MergeSql.recordBodyLocations))
-            if (recorded is Result.Err) passOver(name, recorded.exception) else search.named += coverage.bodyFiles.keys
+            if (recorded is Result.Err) passOver(name, recorded.exception, downloading = false) else search.named += coverage.bodyFiles.keys
             recorded is Result.Ok
-        }.map { it.first }.also { read -> clearFailedDownloads(read.map { it.fileName }) }
+        }.map { it.first }
     }
 
     /**
