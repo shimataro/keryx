@@ -702,7 +702,9 @@ can open the store finds the account connected again.
 
 The cloud provider is shown as not connected, and automatic syncs are skipped, until the app is restarted with the
 store available. Connecting again works, but saves the new credentials to the plaintext file (with the usual
-warning), and a later start that can open the store reads the older ones in it first.
+warning), and a later start that can open the store reads the older ones in it first. If the user connected **another account** in
+between, the app then goes back to the earlier account without a word: this device's data is sent there, and nothing more is
+exchanged with the account chosen last. Disconnecting while the store can be opened, then connecting the wanted account, ends it.
 
 ### Diagnosis
 
@@ -723,7 +725,7 @@ where the backend itself cannot tell it from a missing entry (see "Token-store r
 
 Opening the store again on a later read instead of keeping the first failure, and a way to know that credentials were
 saved to it (a marker kept outside the store, say), so that only then does a store that cannot be opened count as a
-read failure.
+read failure — and that says where the latest credentials were saved, so that older ones are never read before them.
 
 ## OneDrive: a revision-checked upload to a removed file is undocumented
 
@@ -1030,7 +1032,7 @@ keeps its clone and listing hole" above).
 
 Garbage collection deletes a delta only once a base implies it by its `ks_vector` (`BaseCoverage.impliesByVector`,
 see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)); a delta a base only names in
-`ks_covered` stays. Three kinds of delta files therefore stay in the cloud storage past the grace period:
+`ks_covered` stays. Four kinds of delta files therefore stay in the cloud storage past the grace period:
 
 - **Deltas the latest fold named.** A fold names the deltas still within the grace period; they go once a later fold
   drops their names and is itself `KS_DELTA_GRACE_MS` old by the server's clock; that fold happens only when new deltas
@@ -1044,6 +1046,10 @@ see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.m
   be read, a fold cannot extend the vector past it: that delta stays named, and so do the later deltas of its device,
   until the time can be read. A later delta is dropped all the same where the vector an input base brings already
   reaches past it (`TransportFiles.fold` carries an input base's vector over): that vector implies it.
+
+- **A delta made while its device's clock ran ahead, and the later deltas of its device.** A delta counts as old by the time in its
+  name as well as by the server's, so one dated a year ahead stays named for that year, and, the vector having no gaps, so do that
+  device's later deltas, also those made once the clock was put right. Nothing is lost. A reset of the sync data ends it.
 
 A device joining from a base does not download any of them: the base names them.
 
@@ -1091,8 +1097,13 @@ time from the server time of its listing, or from the folding device's clock whe
 folded on devices whose clocks are not behind the server the comparison is on one clock. A base an earlier build
 folded carries its device's clock, and a base this build folds on a device whose clock runs behind the server carries
 that clock too; either, folded under a clock running behind, cannot dominate an input base created later by another
-clock. Both stay, so garbage collection does not delete the input base, and every fold
-downloads it again as an input — until a later fold builds a base that dominates both.
+clock. Both stay, so garbage collection does not delete the
+input base, and every fold downloads it again as an input — until a later fold builds a base that dominates both.
+
+The first base of a generation is dated by its device's clock alone. Where that ran **ahead** when the device connected first or reset the
+sync data, no later base dominates the first until that date has come: it stays, with every file it names, and every fold downloads it
+again. A base dated by a clock running behind also has an earlier cutoff, so its vector implies fewer of the recent deltas, which
+stay named a little longer.
 
 ### Diagnosis
 
@@ -1109,7 +1120,8 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 
 ### What a real fix would need
 
-Every device on a build that judges implication by the server's time too; bases could then be dated by the
+For a first base dated ahead: dating it, like a fold's, by the earlier of the device's clock and the server's; one already in the cloud
+goes with a reset. For the rest: every device on a build that judges implication by the server's time too; bases could then be dated by the
 listing's server time alone, and the remaining bases dated by a clock running behind are replaced by the next folds.
 
 ## Sync: v0.30.0 and earlier can put a feed's old URL or title back
@@ -2158,6 +2170,26 @@ sends what it holds. What this cannot bring back, or not at once:
   or the mobile-data setting "Always".
 
 Restoring the file from the storage's trash within the week ends all of it.
+
+## Sync: a failed automatic sync is not tried again by itself
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — nothing is lost: the changes stay on the device and go with the next sync, whatever starts it.
+
+### Symptom
+
+An automatic sync that fails for a passing reason, a dropped connection say, is not repeated on a timer. The next one comes with the next
+change, the next periodic refresh, leaving the app, or the next start. With the refresh interval set to "Manual only" there is no periodic
+one, so on a desktop left running, the last changes can stay unsent, and those of other devices unreceived, until the user does something.
+
+### Workaround
+
+"Sync now", or a refresh interval other than "Manual only".
+
+### What a real fix would need
+
+A retry scheduled after a transient failure, at growing intervals, that heeds the network gate and the suspension of automatic syncs.
 
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 
