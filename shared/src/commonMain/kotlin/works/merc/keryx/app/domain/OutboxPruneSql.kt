@@ -24,7 +24,7 @@ package works.merc.keryx.app.domain
  * **Why this is safe.** R equal to C means R carries nothing the cloud's versions do not already add up to: C
  * is what they add up to, folded onto canonical ids (or, for `feed_tags`, one of the versions). Merging and folding
  * are idempotent, commutative and associative — every field group's last-write-wins and every `RowFold`
- * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id`) picks a least upper bound
+ * rule (earliest `created_at`, latest `cached_at` / `updated_at`, greatest `v2_id` / `deleted_cached_at`) picks a least upper bound
  * — and every cloud version reaches every receiver ("No change is ever unreachable"), so a receiver ends in
  * the same state whether R is sent or not. A downgraded light row can never erase C's body: it names that
  * body, and the text itself arrives in C's file or the body file it names.

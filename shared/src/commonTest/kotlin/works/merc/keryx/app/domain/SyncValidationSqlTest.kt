@@ -120,7 +120,13 @@ class SyncValidationSqlTest {
         assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 1, chain)))
         // An unknown chain (a head carried over from a migrated base) keeps its acceptance, and so does a migrated base.
         assertNull(problem(TransportSchema.VERSION, VectorHead(dev, 0, TransportChain.UNKNOWN)))
-        assertNull(problem(TransportSchema.VERSION - 1, VectorHead(dev, 0, TransportChain.UNKNOWN)))
+        assertNull(problem(TransportSchema.FIRST_CHAINED_VERSION - 1, VectorHead(dev, 0, TransportChain.UNKNOWN)))
+        // Every version since the first with chains is held to the same rules.
+        for (format in TransportSchema.FIRST_CHAINED_VERSION..TransportSchema.VERSION) {
+            assertEquals("ks_vector holds a malformed head", problem(format, VectorHead(dev, 0, chain)))
+            assertNull(problem(format, VectorHead(dev, 1, chain)))
+        }
+        assertEquals("an earlier-format base carries a chain", problem(TransportSchema.FIRST_CHAINED_VERSION - 1, VectorHead(dev, 1, chain)))
     }
 
     @Test

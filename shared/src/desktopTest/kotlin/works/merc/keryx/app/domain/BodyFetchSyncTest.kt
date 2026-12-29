@@ -289,7 +289,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /** A new device of the group syncs, its one article's text being in one file, of schema [version]. */
-    private suspend fun TestScope.withUnusableFile(cloud: FakeCloudStorage, version: Long = TransportSchema.VERSION): Triple<SyncDevice, BodyFileName, () -> Int> {
+    private suspend fun TestScope.withUnusableFile(cloud: FakeCloudStorage, version: Long = BodyFileSchema.VERSION): Triple<SyncDevice, BodyFileName, () -> Int> {
         val pack = cloud.plantBodies(1, storedBody("text") to null, version = version)
         cloud.base(article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
         val downloads = cloud.countDownloads(pack)
@@ -357,14 +357,14 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     @Test
     fun aBodyFileOfANewerFormatIsDownloadedAgainOnlyByAnotherBuild() = runTest {
         val cloud = newCloud()
-        val (c, _, downloads) = withUnusableFile(cloud, version = TransportSchema.VERSION + 1)
+        val (c, _, downloads) = withUnusableFile(cloud, version = BodyFileSchema.VERSION + 1)
         c.syncOk()
         c.syncLater()
         assertEquals(1, downloads())
         // As the record a build of another format left.
         val key = SYNC_STATE_KS_UNUSABLE_BODY_FILES
         val record = checkNotNull(c.db.sync_stateQueries.get(key).executeAsOneOrNull())
-        val other = record.replace("\"checkedBy\":${TransportSchema.VERSION}", "\"checkedBy\":${TransportSchema.VERSION - 1}")
+        val other = record.replace("\"checkedBy\":${BodyFileSchema.VERSION}", "\"checkedBy\":${BodyFileSchema.VERSION - 1}")
         assertNotEquals(record, other)
         c.db.sync_stateQueries.upsert(key, other)
         c.syncLater()
@@ -374,11 +374,11 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
     /** Google Drive can answer for a file that is gone with another one of the same name; what that one holds says nothing about the listed one. */
     @Test
     fun anUnusableCopyFoundInPlaceOfTheListedOneIsNotHeldAgainstIt() = runTest {
-        for (version in listOf(TransportSchema.VERSION, TransportSchema.VERSION + 1)) {
+        for (version in listOf(BodyFileSchema.VERSION, BodyFileSchema.VERSION + 1)) {
             val cloud = newCloud()
             val pack = cloud.plantBodies(1, storedBody("text") to null, version = version)
             cloud.base(article("a1", "fx", namesContent = "text"), placeRow(storedBody("text"), pack))
-            if (version == TransportSchema.VERSION) cloud.put(pack.fileName, byteArrayOf(1, 2, 3))
+            if (version == BodyFileSchema.VERSION) cloud.put(pack.fileName, byteArrayOf(1, 2, 3))
             val downloads = cloud.countDownloads(pack)
             val drive = object : CloudStorage by cloud {
                 override suspend fun downloadListed(entry: CloudFileEntry, destPath: String, onFound: suspend (rev: String) -> Unit): Result<CloudFileMeta> {
@@ -850,7 +850,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
         val cloud = newCloud()
         val (c, pack) = withoutText(cloud, Net())
         cloud.files.remove(pack.fileName)
-        c.learnPlace(cloud.plantBodies(2, storedBody("needle") to null, version = TransportSchema.VERSION + 1))
+        c.learnPlace(cloud.plantBodies(2, storedBody("needle") to null, version = BodyFileSchema.VERSION + 1))
         assertEquals(BodyProblem.NEWER_VERSION, c.repo.fetchBody(storedBody("needle").hash))
     }
 
@@ -1050,7 +1050,7 @@ internal class BodyFetchSyncTest : StaleCloudFilesSyncTestBase() {
             val (unreachable, newer) = listOf(storedBody("one"), storedBody("two")).sortedBy { it.hash }.let { if (unreachableFirst) it else it.reversed() }
             val refused = cloud.plantBodies(1, unreachable to null)
             c.wantBodies(listOf(unreachable), refused)
-            c.wantBodies(listOf(newer), cloud.plantBodies(2, newer to null, version = TransportSchema.VERSION + 1))
+            c.wantBodies(listOf(newer), cloud.plantBodies(2, newer to null, version = BodyFileSchema.VERSION + 1))
             cloud.downloadHook = { if (it == refused.fileName) cloud.queueDownload(Result.Err(CloudStorageException("offline"))) }
             val left = BodyFetcher(c.driver, c.tempDir.absolutePath, clock = { now }).fetchLeaving(cloud, emptyMap(), emptySet()) { true }
             assertIs<CloudStorageException>(left.failure, "unreachable first: $unreachableFirst")

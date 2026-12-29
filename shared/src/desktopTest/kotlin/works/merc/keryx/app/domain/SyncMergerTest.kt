@@ -1012,7 +1012,7 @@ class SyncMergerTest {
                         "is_starred INTEGER NOT NULL DEFAULT 0, starred_at INTEGER, cached_at INTEGER NOT NULL, " +
                         "search_text TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, created_at INTEGER NOT NULL, " +
                         "deleted_at INTEGER, deleted_updated_at INTEGER, body_updated_at INTEGER, " +
-                        "body_kind INTEGER NOT NULL DEFAULT 0, body_hash TEXT, held_body_hash TEXT, UNIQUE (feed_id, guid))",
+                        "body_kind INTEGER NOT NULL DEFAULT 0, body_hash TEXT, held_body_hash TEXT, deleted_cached_at INTEGER, UNIQUE (feed_id, guid))",
                 )
                 st.execute(
                     "CREATE TABLE feed_tags (feed_id TEXT NOT NULL, tag_id TEXT NOT NULL, deleted_at INTEGER, " +

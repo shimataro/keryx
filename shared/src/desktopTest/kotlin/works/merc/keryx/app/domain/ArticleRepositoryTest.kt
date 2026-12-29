@@ -6,8 +6,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import works.merc.keryx.app.core.ArticleFilter
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.KeryxDatabase
+import works.merc.keryx.app.data.local.isVisible
 import works.merc.keryx.app.ftsManager
 import works.merc.keryx.app.ftsManagerIndexed
 import works.merc.keryx.app.inMemoryDb
@@ -21,6 +23,7 @@ import works.merc.keryx.app.rekeyTagForTest
 import works.merc.keryx.app.stampArticleDeleted
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -1068,6 +1071,29 @@ class ArticleRepositoryTest {
     }
 
     @Test
+    fun deleteExpiredArticlesJudgesByWholeDays() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            for (i in 0 until 10) db.insertArticle("recent$i", "f1", publishedAt = 1000L + i, cachedAt = 100 * MILLIS_PER_DAY)
+            db.insertArticle("early", "f1", publishedAt = 1L, cachedAt = 10 * MILLIS_PER_DAY)
+            db.insertArticle("late", "f1", publishedAt = 0L, cachedAt = 11 * MILLIS_PER_DAY - 1)
+            var now = 41 * MILLIS_PER_DAY - 1
+            val repo = newRepo(db, driver, clock = Clock { now })
+            fun deleted() = listOf("early", "late").filter { db.articlesQueries.getById(it).executeAsOne().deleted_at != null }
+
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(emptyList(), deleted(), "up to the end of the 30th day after the one they were seen on")
+
+            now = 41 * MILLIS_PER_DAY
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(listOf("early", "late"), deleted(), "seen on one day, so expired together")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
     fun deleteExpiredArticlesNeverDeletesStarredArticles() {
         val (driver, db) = inMemoryDb()
         try {
@@ -1163,6 +1189,82 @@ class ArticleRepositoryTest {
             }
         } finally {
             driver.close()
+        }
+    }
+
+    @Test
+    fun deleteExpiredArticlesRecordsWhatItJudgedByAndDeletesAnUndoneArticleAgainOnceExpired() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            var now = 40 * MILLIS_PER_DAY
+            for (i in 0 until 10) db.insertArticle("recent$i", "f1", publishedAt = 1000L + i, cachedAt = 100 * MILLIS_PER_DAY)
+            db.insertArticle("old", "f1", publishedAt = 1L, cachedAt = 5 * MILLIS_PER_DAY + 7)
+            val repo = newRepo(db, driver, clock = Clock { now })
+            fun old() = db.articlesQueries.getById("old").executeAsOne()
+
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(listOf(now, now, 5 * MILLIS_PER_DAY + 7), old().let { listOf(it.deleted_at, it.deleted_updated_at, it.deleted_cached_at) })
+
+            // A deletion in effect is not made again.
+            now += MILLIS_PER_DAY
+            val deleted = old()
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(deleted, old())
+
+            // Another device's later sighting arrives: undone, and kept until that has expired too.
+            driver.execute(null, "UPDATE articles SET cached_at = ${20 * MILLIS_PER_DAY} WHERE id = 'old'", 0)
+            assertTrue(old().isVisible)
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertTrue(old().isVisible)
+
+            now = 60 * MILLIS_PER_DAY
+            repo.deleteExpiredArticles(retentionDays = 30)
+            assertEquals(listOf(now, now, 20 * MILLIS_PER_DAY), old().let { listOf(it.deleted_at, it.deleted_updated_at, it.deleted_cached_at) })
+            assertFalse(old().isVisible)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun deleteExpiredArticlesNeverLowersTheRecordedBasis() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFeed("f1")
+            for (i in 0 until 10) db.insertArticle("recent$i", "f1", publishedAt = 1000L + i, cachedAt = 100 * MILLIS_PER_DAY)
+            db.insertArticle("old", "f1", publishedAt = 1L, cachedAt = 5 * MILLIS_PER_DAY)
+            // Undeleted by an unstar, which leaves the basis another device's deletion brought.
+            driver.stampArticleDeleted("old", deletedAt = null, deletedUpdatedAt = 1, deletedCachedAt = 8 * MILLIS_PER_DAY)
+
+            newRepo(db, driver, clock = Clock { 40 * MILLIS_PER_DAY }).deleteExpiredArticles(retentionDays = 30)
+
+            val old = db.articlesQueries.getById("old").executeAsOne()
+            assertEquals(40 * MILLIS_PER_DAY, old.deleted_at)
+            assertEquals(8 * MILLIS_PER_DAY, old.deleted_cached_at)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun anArticleWhoseDeletionIsUndoneTakesOneOfTheLatest10PlacesAndAHiddenOneDoesNot() {
+        for ((basis, takesAPlace) in listOf(4 * MILLIS_PER_DAY to true, 5 * MILLIS_PER_DAY to false)) {
+            val (driver, db) = inMemoryDb()
+            try {
+                db.insertFeed("f1")
+                db.insertArticle("newest", "f1", publishedAt = 2000L, cachedAt = 5 * MILLIS_PER_DAY + 7)
+                driver.stampArticleDeleted("newest", deletedAt = 100L, deletedCachedAt = basis)
+                for (i in 0 until 10) db.insertArticle("alive$i", "f1", publishedAt = 1000L + i, cachedAt = 5 * MILLIS_PER_DAY)
+
+                newRepo(db, driver, clock = Clock { 40 * MILLIS_PER_DAY }).deleteExpiredArticles(retentionDays = 30)
+
+                val shown = db.articlesQueries.watchAll().executeAsList().map { it.id }
+                val latest = (9 downTo 0).map { "alive$it" }
+                assertEquals(if (takesAPlace) listOf("newest") + latest.dropLast(1) else latest, shown, "basis $basis")
+            } finally {
+                driver.close()
+            }
         }
     }
 

@@ -49,7 +49,7 @@
 
 ### スキーマのバージョン
 
-- `PRAGMA user_version`（現在 4）。desktop では `DatabaseDriverFactory` がこれを見て create/migrate を駆動し、Android では
+- `PRAGMA user_version`（現在 5）。desktop では `DatabaseDriverFactory` がこれを見て create/migrate を駆動し、Android では
   `AndroidSqliteDriver` が自身の `onCreate`/`onUpgrade` で駆動する。SQLDelight は最大のマイグレーションファイル + 1 で
   バージョンを導出するので、スキーマを変える場合は `<移行元バージョン>.sqm` を追加する。
 - バージョン 2（`1.sqm`）は `articles.deleted_at` / `deleted_updated_at` を追加する。
@@ -69,10 +69,12 @@
   `idx_articles_body_unhashed`・`idx_articles_body_wanted`・`idx_sync_outbox_key` を追加する。SQL ではハッシュを
   計算できないので、既存の行の列は `data/local/ArticleBodyHashes` が次の同期の前に小分けで埋め、何も送信待ちに記録しない。
   まだ埋めていない行は、文章を持っていても `held_body_hash` が NULL である。
+- バージョン 5（`4.sqm`）は `articles.deleted_cached_at`（「articles」参照。既存の削除では NULL）を追加し、`articles` の
+  記録用トリガーがこの列も見るようにする。
 - スキーマを変えるときは `domain/MergeSchema.EXPECTED_SCHEMAS`（`DatabaseMerger.validateSchema` が参照する）、
   `domain/TransportSchema`（差分ファイルのスキーマとそのマイグレーション）、記録用トリガーが比較する列の一覧を一緒に
   更新する。同期対象のテーブルや列を新しく足すときは、同じ変更でそのマージのフィールドグループとスタンプも定める:
-  グループにも畳み込み規則（`RowFold`: 最も早い `created_at`、記事の最も遅い `cached_at` / `updated_at`、NULL 以外で
+  グループにも畳み込み規則（`RowFold`: 最も早い `created_at`、記事の最も遅い `cached_at` / `updated_at` / `deleted_cached_at`、NULL 以外で
   最大の `v2_id`）にも属さない列は端末間で食い違う。同一性のマージが id とそれが書き換える参照を移すのは畳み込み規則
   ではないので、`feeds.url` のような `UNIQUE` の列や、フィードのフォルダーのような値として持つ参照には、なおグループが要る。
 - `user_version` がビルドのスキーマより新しいファイルは決して開かない: desktop は何も書き込む前に
@@ -171,7 +173,7 @@
 `id`(PK), `feed_id`(FK→feeds), `guid`, `url`, `title`, `summary`, `content`, `author`,
 `published_at`, `thumbnail_url`, `is_read`, `read_at`, `is_starred`, `starred_at`, `cached_at`,
 `search_text`, `updated_at`, `created_at`, `deleted_at`, `deleted_updated_at`, `body_updated_at`(NULL可),
-`body_kind`, `body_hash`, `held_body_hash`。
+`body_kind`, `body_hash`, `held_body_hash`, `deleted_cached_at`(NULL可)。
 `UNIQUE(feed_id, guid)`。
 インデックス: `feed_id`、`is_read`、`is_starred`、および一覧の並び順用の複合インデックス
 `(published_at DESC, created_at DESC, id DESC)`。部分インデックス `idx_articles_body_unhashed` は、文章のハッシュがまだない行を見つける。
@@ -215,9 +217,15 @@
   同期しない。同期マージが本文を埋めた、または変えた記事は `ks_search_pending` に登録し、次の
   `FtsManager.indexMissing()` が索引を作る前に `search_text` を再計算する（新しく挿入された記事は `""` から始まる）。
   `indexMissing()` は登録されたままの行を飛ばす。
-- **削除されていないか、スター付きの記事は表示される**: `(deleted_at IS NULL OR is_starred = 1)` で、読むときに決める。
+- **削除されていないか、スター付きか、削除の判断に使った日より後の日にフィードで見えた記事は表示される**:
+  `(deleted_at IS NULL OR is_starred = 1 OR COALESCE(cached_at / 86400000 > deleted_cached_at / 86400000, 0))`
+  で、読むときに決める。`COALESCE` があるので判定は NULL にならず、否定するとちょうど隠れている記事になる。
   一覧・未読数・検索・`aliveFlagsIn` / `idsByFeeds` の照会・すべて既読にする、のすべてがちょうどこの判定を使う
   （`articles.sq`。生の SQL と Kotlin には `data/local/ArticleVisibility.kt`）ので、スターがキャッシュ削除に負けることはない。
+- `deleted_cached_at` ＝ 最後のキャッシュ削除が記事の判断に使った `cached_at`。ローカルでもマージでも増えるだけで、
+  バージョン 5 以降のキャッシュ削除が削除していない間は NULL である: NULL の間は、より後の `cached_at` で削除が取り消される
+  ことはない。キャッシュ削除が値を記録した後は、値を持たない以前のバージョンの削除のほうが打刻が新しくても、その値で決まる。`insert` は `cached_at` を前にしか進めず、この端末で隠れている記事ではまったく動かさない
+  （[sync-architecture.ja.md](sync-architecture.ja.md#同期対象の記事範囲) の「同期対象の記事範囲」）。
 - `deleted_at`（NULL = 削除されていない）で論理削除し、`deleted_updated_at` をその専用の後勝ちスタンプとする。コンテンツ
   更新・既読の変更がマージで削除を上書きしないよう `updated_at` とは分離する。削除を**ローカルで発生させる**のは
   キャッシュ削除（`softDeleteExpired`）のみで、スター付き記事は削除しない。マージは他の端末の削除を、クラウドから
@@ -470,7 +478,7 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 
 `cache_retention_days` に基づき、起動時に前回削除から 24 時間以上経過していればバックグラウンドで実行。
 スター付き記事とフィードごとの最新 10 件は保持期間に関わらず削除しない（別の端末のキャッシュ削除が削除したスター付き記事も、そのまま表示される。上の `articles` 参照）。`null`（無期限）なら実行しない。
-削除は行の物理削除ではなく**論理削除**（`articles.deleted_at` / `deleted_updated_at` を刻む）で、削除が
+削除は行の物理削除ではなく**論理削除**（`articles.deleted_at` / `deleted_updated_at` を刻み、`deleted_cached_at` を記録する）で、削除が
 クラウドから復活せず同期マージで伝播する。古いトゥームストーンの物理回収は将来対応。削除された
 記事の本文は、ローカルの行にもクラウドにも残る（[sync-architecture.ja.md](sync-architecture.ja.md) の「本文」）。
 
@@ -479,13 +487,13 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 数えない）。保持期間より長く使われていなかった端末には古い `cached_at` と、場合によっては古い `cache_retention_days`
 しかなく、それで判断すると、ほかの端末にはまだ見えている記事をすべての端末から削除してしまうためである。見送ったときは
 `lastCacheCleanupAt` を変えず、次の起動でやり直す。この確認から削除までの間は接続を変えられない
-（`SyncRepository.withConnectionHeld`）ので、ある接続で受信したことを根拠に、別の接続のもとで削除することはない。未接続なら常に行う。削除したときは、既読状態と同じく遅延同期を
+（`SyncRepository.withConnectionHeld`）ので、ある接続で受信したことを根拠に、別の接続のもとで削除することはない。未接続なら常に行う。そこで削除した記事は、別の端末がより後の日に見ていたことが同期で分かれば、再び表示される。削除したときは、既読状態と同じく遅延同期を
 要求する。
 
-キャッシュ削除は `cached_at`（その記事がフィード内に最後に見えた時刻）で判断する。同期が `cached_at` の変化を
-運ぶのは日付が変わったときだけなので、自分ではそのフィードを更新しない端末には、ほかの端末の `cached_at` が最大で
-約 1 日遅れて届くことがあり、保持期間の境目にあるスターなしの記事を、毎回の同期が正確な値を運んでいた頃より最大
-1 日早く削除することがある。スター付きと最新 10 件の保護は変わらない。
+キャッシュ削除は `cached_at`（その記事がフィード内に最後に見えた時刻）の日（UTC）で判断する。記事は、その日から
+`cache_retention_days` 日が丸ごと過ぎると期限切れになるので、設定より最大 1 日長く残る。同期が `cached_at` の変化を運ぶのは
+日付が変わったときだけなので、端末間で一致するのは日であって時刻ではない。日で判断すれば、同じ日の値を持つすべての端末で、
+保持期間が同じで時計が合っていれば、記事は同時に期限切れになる。スター付きと最新 10 件の保護は変わらない。
 
 ## favicon・サムネイル
 

@@ -119,7 +119,7 @@ const val SYNC_POINTER_PATH = "/keryx-sync.json"
 
 /**
  * The pointer `format` this build writes and reads; a newer one is a `SchemaVersionException`. Format 4 names a
- * generation of transport version 4 (chained vectors, "Transport schema" in sync-architecture.md); this build also
+ * generation of transport version 4 or later (chained vectors, "Transport schema" in sync-architecture.md); this build also
  * reads [SYNC_POINTER_FORMAT_EARLIER], a generation it only receives from and then replaces ("Moving from transport
  * format 3").
  */

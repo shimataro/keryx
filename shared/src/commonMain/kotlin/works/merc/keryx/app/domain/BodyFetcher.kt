@@ -211,7 +211,7 @@ internal class BodyFetcher(
         if (wanted(hiddenToo).isEmpty()) return false
         val unusable = unusableFiles(listed).toMutableMap()
         val files = Files(cloud, listed, skipped = unusable.keys.toSet()) { name, entry ->
-            unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, TransportSchema.VERSION, clock.nowMillis())
+            unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, BodyFileSchema.VERSION, clock.nowMillis())
             saveUnusableFiles(unusable)
         }
         // The bodies settled in this call: found as their hash names them, and stored where still wanted.

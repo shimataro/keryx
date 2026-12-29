@@ -81,7 +81,7 @@ it covers is a destructive-action decision, not a refactor.
 
 - **No data is lost.** Nothing a merge, fold or garbage collection does may remove a row, value, body or link
   unless its field group's own rule (last-write-wins, an article body's `content` precedence), an explicit `RowFold`
-  rule (the earliest `created_at`, the latest `cached_at` / `updated_at`, the greatest `v2_id`) or a logical deletion
+  rule (the earliest `created_at`, the latest `cached_at` / `updated_at` / `deleted_cached_at`, the greatest `v2_id`) or a logical deletion
   supersedes it; losing a concurrent write to such a rule is not a loss.
 - **Eventual consistency.** Three requirements, kept together: **convergence** — devices that merged the same set
   of changes (identity-edge deltas included) hold and show the same synced data (names and numbering included),

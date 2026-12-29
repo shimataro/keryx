@@ -258,7 +258,7 @@ object TransportFiles {
      * version 3.
      * @throws IllegalStateException when either file is not of [TransportSchema.VERSION] (an input
      * must have been validated, and so migrated, first), or — with [coverage] — when the input is a base migrated from
-     * an earlier version (its vector has no chain, so a current base cannot vouch for what it folded).
+     * a version before [TransportSchema.FIRST_CHAINED_VERSION] (its vector has no chain, so a current base cannot vouch for what it folded).
      */
     fun fold(
         accumulatorPath: String,
@@ -276,7 +276,7 @@ object TransportFiles {
                 check(inputVersion == TransportSchema.VERSION) { "The input is not a current transport file" }
                 if (coverage && inputName.kind == TransportFileKind.BASE) {
                     val format = connection.metaValue("src", TransportSchema.MetaKeys.FORMAT)?.toLongOrNull()
-                    check(format == TransportSchema.VERSION) {
+                    check(format != null && format >= TransportSchema.FIRST_CHAINED_VERSION) {
                         "A base written in transport format $format has no chained vector and cannot be folded into a current base"
                     }
                 }

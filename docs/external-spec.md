@@ -70,7 +70,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   still used. Then the file goes once, as far as a device can see, no full copy of the sync data there has used it for at least about 30 days and
   no change still there does either when it is due to go (see "Bases and Garbage
   Collection" in [sync-architecture.md](sync-architecture.md)). When the storage is full, sync says so and what to do; unsent changes stay on the device meanwhile.
-- A device downloads the text of the articles it shows. That of deleted ones without a star is not asked for, though it can come along in a file with other
+- A device downloads the text of the articles it shows. That of deleted ones it does not show is not asked for, though it can come along in a file with other
   text, and Keryx tries to fetch it where it could otherwise be lost. If the text of an article the user opens is not on the
   device yet, it is fetched at once, over mobile data too; if it cannot be had, the reader says why and what to do.
 - Text that is not on this device does not move along when the user disconnects or switches provider: what the old storage has of it stays there. The
@@ -103,7 +103,7 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
 | Data | Policy |
 | --- | --- |
 | Read / unread, star | Last-write-wins (`read_at` / `starred_at`) |
-| Cache-cleanup deletion of an article | Last-write-wins, separately from the star; a starred article stays visible even if another device's cleanup deleted it |
+| Cache-cleanup deletion of an article | Last-write-wins, separately from the star; a starred article stays visible even if another device's cleanup deleted it, and so does an article another device saw in its feed on a later day than the cleanup went by |
 | Article body | OR merge (keep if present on either side) |
 | Subscription list (add) | OR merge |
 | Subscription list (remove), tags / folders, global settings | Last-write-wins (propagated via logical deletion). A tag or folder deleted on one device stays deleted even if another renames, recolors or reorders it at the same time; creating the name again brings it back. A subscription made after an unsubscribe wins over it, also when the feed is new to that device (importing an OPML file subscribes, so it brings back feeds unsubscribed earlier) |

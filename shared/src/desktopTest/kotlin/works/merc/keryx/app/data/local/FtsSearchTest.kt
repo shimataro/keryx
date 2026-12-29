@@ -1,6 +1,7 @@
 package works.merc.keryx.app.data.local
 
 import works.merc.keryx.app.core.ArticleFilter
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.SEARCH_FALLBACK_RESULT_LIMIT
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.ftsManager
@@ -24,13 +25,14 @@ private fun KeryxDatabase.insertArticle(
     content: String?,
     publishedAt: Long? = null,
     starred: Boolean = false,
+    cachedAt: Long = 0L,
 ) {
     articlesQueries.insert(
         id = id, feed_id = feedId, guid = id, url = "https://article/$id", title = title,
         summary = null, content = content, author = null, published_at = publishedAt,
         thumbnail_url = null, is_read = 0, read_at = null,
         is_starred = if (starred) 1L else 0L, starred_at = null,
-        cached_at = 0L, search_text = content ?: "", updated_at = 0L, created_at = 0L,
+        cached_at = cachedAt, search_text = content ?: "", updated_at = 0L, created_at = 0L,
     )
 }
 
@@ -680,6 +682,29 @@ class FtsSearchTest {
             for (scope in scopes) {
                 assertEquals(listOf("a1"), FtsSearch(driver).search("Kotlin", scope).map { it.id }, "scope=$scope")
                 assertEquals(listOf("a1"), FtsSearch(driver).search("ot", scope).map { it.id }, "LIKE, scope=$scope")
+            }
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun anArticleSeenOnALaterDayThanItsDeletionWasJudgedByIsFoundInEveryScope() {
+        val (driver, db) = inMemoryDb()
+        try {
+            db.insertFolder("d1", "Folder")
+            db.insertTag("t1", "Tag")
+            db.insertFeed("f1", folderId = "d1")
+            db.insertFeedTag("f1", "t1")
+            db.insertArticle("undone", "f1", "Kotlin one", "shared body", cachedAt = 2 * MILLIS_PER_DAY)
+            db.insertArticle("hidden", "f1", "Kotlin two", "shared body", cachedAt = 2 * MILLIS_PER_DAY - 1)
+            driver.stampArticleDeleted("undone", deletedAt = 100L, deletedCachedAt = MILLIS_PER_DAY)
+            driver.stampArticleDeleted("hidden", deletedAt = 100L, deletedCachedAt = MILLIS_PER_DAY)
+            ftsManagerIndexed(driver)
+
+            for (scope in listOf(ArticleFilter.All, ArticleFilter.Feed("f1"), ArticleFilter.Tag("t1"), ArticleFilter.Folder("d1"))) {
+                assertEquals(listOf("undone"), FtsSearch(driver).search("Kotlin", scope).map { it.id }, "scope=$scope")
+                assertEquals(listOf("undone"), FtsSearch(driver).search("ot", scope).map { it.id }, "LIKE, scope=$scope")
             }
         } finally {
             driver.close()

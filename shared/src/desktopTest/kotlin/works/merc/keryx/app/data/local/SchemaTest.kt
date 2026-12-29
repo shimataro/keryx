@@ -25,12 +25,12 @@ class SchemaTest {
         }
 
     @Test
-    fun schemaVersionIsFour() {
+    fun schemaVersionIsFive() {
         // Bumped to 2 by 1.sqm (adds articles.deleted_at / deleted_updated_at) and to 3 by 2.sqm
-        // (delta-sync bookkeeping, feed_fetch_state, tag/folder per-field stamps), and to 4 by 3.sqm
-        // (articles.body_kind / body_hash). SQLDelight derives
+        // (delta-sync bookkeeping, feed_fetch_state, tag/folder per-field stamps), to 4 by 3.sqm
+        // (articles.body_kind / body_hash), and to 5 by 4.sqm (articles.deleted_cached_at). SQLDelight derives
         // the version from the highest migration file (+1).
-        assertEquals(4L, KeryxDatabase.Schema.version)
+        assertEquals(5L, KeryxDatabase.Schema.version)
     }
 
     @Test
@@ -40,6 +40,7 @@ class SchemaTest {
         val cols = articleColumns(file.absolutePath)
         assertTrue("deleted_at" in cols)
         assertTrue("deleted_updated_at" in cols)
+        assertTrue("deleted_cached_at" in cols)
     }
 
     @Test

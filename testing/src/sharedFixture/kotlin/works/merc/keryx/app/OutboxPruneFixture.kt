@@ -28,13 +28,13 @@ object OutboxPruneFixture {
         val columns = listOf(
             "id", "feed_id", "guid", "url", "title", "summary", "content", "author", "published_at", "thumbnail_url",
             "is_read", "read_at", "is_starred", "starred_at", "cached_at", "updated_at", "created_at",
-            "deleted_at", "deleted_updated_at", "body_updated_at", "body_kind", "body_hash",
+            "deleted_at", "deleted_updated_at", "body_updated_at", "body_kind", "body_hash", "deleted_cached_at",
         ) + if (local) listOf("held_body_hash") else emptyList()
         val hash = "'${ArticleBody.hashOf(named, null)}'"
         val values = listOf(
             "'$id'", "'f1'", "'g-$id'", "'https://ex.com/a/$id'", "'Article $id'", "NULL",
             content?.let { "'$it'" } ?: "NULL", "NULL", "50", "NULL",
-            "0", "NULL", "0", "NULL", "10", "20", "$createdAt", "NULL", "NULL", "$bodyAt", "2", hash,
+            "0", "NULL", "0", "NULL", "10", "20", "$createdAt", "NULL", "NULL", "$bodyAt", "2", hash, "NULL",
         ) + if (local) listOf(hash) else emptyList()
         return "INSERT INTO articles (${columns.joinToString(", ")}) VALUES (${values.joinToString(", ")})"
     }

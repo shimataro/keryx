@@ -9,21 +9,23 @@ package works.merc.keryx.app.domain
  *
  * Every field group is resolved by [SyncLww]; the columns no group keys are folded by fixed rules:
  * `created_at` takes the earliest value, an article's `cached_at` and `updated_at` the latest, a tag's
- * or folder's `v2_id` the greatest non-NULL one, and an article's `summary` is dropped once it has
- * `content`.
+ * or folder's `v2_id` and an article's `deleted_cached_at` the greatest non-NULL one, and an article's `summary` is
+ * dropped once it has `content`.
  */
 internal object RowFold {
 
     /** `created_at` takes the earlier of the two versions. */
     const val EARLIEST_CREATED_AT: String = "created_at = MIN(created_at, excluded.created_at)"
 
+    /** The greater of [a] and [b], or the one that is not NULL: SQLite's own `MAX(a, b)` is NULL if either is. */
+    fun greatest(a: String, b: String): String =
+        "CASE WHEN $a IS NULL THEN $b WHEN $b IS NULL THEN $a ELSE MAX($a, $b) END"
+
     /**
      * `v2_id` takes the greatest non-NULL of the two (NULL only when both are). The column decides
      * nothing — the identity edges do — so the rule only has to be deterministic.
      */
-    const val GREATEST_V2_ID: String =
-        "v2_id = CASE WHEN v2_id IS NULL THEN excluded.v2_id WHEN excluded.v2_id IS NULL THEN v2_id " +
-            "ELSE MAX(v2_id, excluded.v2_id) END"
+    val GREATEST_V2_ID: String = "v2_id = ${greatest("v2_id", "excluded.v2_id")}"
 
     /** The groups of a folder row. */
     val FOLDER_GROUPS: List<LwwGroup> = listOf(SyncLww.FOLDER_EXISTENCE, SyncLww.FOLDER_NAME, SyncLww.FOLDER_SORT_ORDER)
@@ -49,11 +51,16 @@ internal object RowFold {
         SyncLww.ARTICLE_DELETION,
     )
 
-    /** An article's columns no group keys: `created_at` the earliest, `cached_at` and `updated_at` the latest. */
+    /**
+     * An article's columns no group keys: `created_at` the earliest, `cached_at` and `updated_at` the latest,
+     * `deleted_cached_at` the greatest non-NULL one. The last is not in [SyncLww.ARTICLE_DELETION]: a deletion stamped later
+     * can be judged by an older `cached_at`, which would then replace the newer one and undo a deletion that is right.
+     */
     val ARTICLE_EXTRA_ASSIGNMENTS: List<String> = listOf(
         EARLIEST_CREATED_AT,
         "cached_at = MAX(cached_at, excluded.cached_at)",
         "updated_at = MAX(updated_at, excluded.updated_at)",
+        "deleted_cached_at = ${greatest("deleted_cached_at", "excluded.deleted_cached_at")}",
     )
 
     /** Whether the row in [alias] (`""` for the bare columns) carries a body's text. */

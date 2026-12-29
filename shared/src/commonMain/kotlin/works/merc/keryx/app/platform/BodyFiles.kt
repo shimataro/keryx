@@ -27,7 +27,7 @@ object BodyFiles {
             connection.transaction {
                 BodyFileSchema.ddl.forEach(connection::exec)
                 for ((key, value) in meta(createdAt)) connection.exec("INSERT INTO ks_meta (key, value) VALUES ('$key', '$value')")
-                connection.exec("PRAGMA user_version = ${TransportSchema.VERSION}")
+                connection.exec("PRAGMA user_version = ${BodyFileSchema.VERSION}")
             }
         }
     }
@@ -77,8 +77,8 @@ object BodyFiles {
 
     private fun validate(connection: TransportConnection, name: BodyFileName): TransportValidation {
         val version = connection.queryRows("PRAGMA user_version").single().single()?.toLongOrNull() ?: 0L
-        if (version > TransportSchema.VERSION) return TransportValidation.TooNew(version)
-        if (version < TransportSchema.VERSION) return TransportValidation.Corrupt("a body file of version $version")
+        if (version > BodyFileSchema.VERSION) return TransportValidation.TooNew(version)
+        if (version < BodyFileSchema.VERSION) return TransportValidation.Corrupt("a body file of version $version")
         val columns = BodyFileSchema.TABLES.associate { table ->
             table.name to connection.queryRows(SyncValidationSql.tableInfoQuery(table.name)).mapTo(mutableSetOf()) { it[1].orEmpty() }
         }
@@ -158,7 +158,7 @@ object BodyFiles {
     private val HASH = Regex("^[0-9a-f]{${ArticleBody.HASH_HEX_DIGITS}}$")
 
     private fun meta(createdAt: Long): Map<String, String> = mapOf(
-        TransportSchema.MetaKeys.FORMAT to TransportSchema.VERSION.toString(),
+        TransportSchema.MetaKeys.FORMAT to BodyFileSchema.VERSION.toString(),
         TransportSchema.MetaKeys.KIND to BodyFileSchema.META_KIND,
         TransportSchema.MetaKeys.CREATED_AT to createdAt.toString(),
     )

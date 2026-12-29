@@ -33,7 +33,7 @@ class SchemaV4MigrationTest {
             driver.execute(null, "UPDATE sync_capture SET enabled = 1", 0)
             driver.execute(null, "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 0)", 0)
 
-            KeryxDatabase.Schema.migrate(driver, 3, 4, *KERYX_SCHEMA_CALLBACKS)
+            KeryxDatabase.Schema.migrate(driver, 3, KeryxDatabase.Schema.version, *KERYX_SCHEMA_CALLBACKS)
 
             val db = KeryxDatabase(driver)
             val migrated = db.articlesQueries.getById("a1").executeAsOne()

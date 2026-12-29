@@ -263,12 +263,19 @@ fun KeryxDatabase.insertGlobalSetting(key: String, value: String, now: Long = 0L
  * @param id The article identifier.
  * @param deletedAt The soft-deletion timestamp, or `null` to clear it.
  * @param deletedUpdatedAt The timestamp for the deletion-state update.
+ * @param deletedCachedAt The `cached_at` the deletion was judged by, or `null` when unknown.
  */
-fun SqlDriver.stampArticleDeleted(id: String, deletedAt: Long?, deletedUpdatedAt: Long? = deletedAt) {
-    execute(null, "UPDATE articles SET deleted_at = ?, deleted_updated_at = ? WHERE id = ?", 3) {
+fun SqlDriver.stampArticleDeleted(
+    id: String,
+    deletedAt: Long?,
+    deletedUpdatedAt: Long? = deletedAt,
+    deletedCachedAt: Long? = null,
+) {
+    execute(null, "UPDATE articles SET deleted_at = ?, deleted_updated_at = ?, deleted_cached_at = ? WHERE id = ?", 4) {
         bindLong(0, deletedAt)
         bindLong(1, deletedUpdatedAt)
-        bindString(2, id)
+        bindLong(2, deletedCachedAt)
+        bindString(3, id)
     }
 }
 

@@ -199,7 +199,7 @@ object SyncValidationSql {
             if (parsed.kind != TransportFileKind.DELTA) return "ks_covered names a base"
             if (parsed.generation != name.generation) return "ks_covered names another generation"
         }
-        if (format < TransportSchema.VERSION) {
+        if (format < TransportSchema.FIRST_CHAINED_VERSION) {
             if (state.heads.values.any { it.chain != TransportChain.UNKNOWN }) return "an earlier-format base carries a chain"
             if (state.covered.values.any { it.fork }) return "an earlier-format base carries a fork"
             if (state.seen.isNotEmpty() || state.checkpoints.isNotEmpty()) return "an earlier-format base carries ks_seen or ks_checkpoint rows"

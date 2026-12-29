@@ -524,14 +524,20 @@ class ArticleRepository(
     /**
      * Soft-deletes articles older than the specified retention period.
      *
-     * A deletion is sent with the next sync, like reading state ([SyncScheduler.scheduleDeferredSync]).
+     * A deletion is sent with the next sync, like reading state ([SyncScheduler.scheduleDeferredSync]). It carries the
+     * `cached_at` it was judged by, so it is not in effect where another device has seen the article on a later day
+     * ([works.merc.keryx.app.data.local.isVisible]).
      *
-     * @param retentionDays The maximum number of days articles may be retained; `null` disables expiration.
+     * Expiry is judged by whole days, since the day of `cached_at` is all that sync makes the same on every device: judged
+     * by the millisecond, the device holding the earlier time of a day would delete the article for the others too, while
+     * they would still keep it.
+     *
+     * @param retentionDays How many whole days an article is kept after the day it was last seen on; `null` disables expiration.
      */
     fun deleteExpiredArticles(retentionDays: Int?) {
         if (retentionDays == null) return
         val now = clock.nowMillis()
-        val cutoff = now - retentionDays.toLong() * MILLIS_PER_DAY
+        val cutoff = (now / MILLIS_PER_DAY - retentionDays) * MILLIS_PER_DAY
         // Soft-delete (not physical DELETE) so the deletion propagates via the sync merge
         // instead of being resurrected from the cloud on the next sync.
         val deleted = articles.softDeleteExpired(

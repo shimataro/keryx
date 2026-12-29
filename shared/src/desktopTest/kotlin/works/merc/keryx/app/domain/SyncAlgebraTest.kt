@@ -2,7 +2,9 @@ package works.merc.keryx.app.domain
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.articleVisibleSql
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.ParsedArticle
 import works.merc.keryx.app.domain.TransportFixtures.DEV_A
@@ -49,8 +51,11 @@ class SyncAlgebraTest {
             sortOrder = 1, sortAt = 120, customTitle = "Custom A", customAt = 130,
         ),
         feedTag("f1", "t1", updatedAt = 100),
-        article("a1", "f1", updatedAt = 100, content = "body A", isRead = 1, readAt = 200, cachedAt = 100),
-        article("a2", "f1", updatedAt = 100, content = "a2 body", isRead = 1, readAt = 300),
+        article(
+            "a1", "f1", updatedAt = 100, content = "body A", isRead = 1, readAt = 200, cachedAt = 100,
+            deletedAt = 170, deletedUpdatedAt = 170, deletedCachedAt = 100,
+        ),
+        article("a2", "f1", updatedAt = 100, content = "a2 body", isRead = 1, readAt = 300, deletedCachedAt = 70),
         article("a4", "f1", updatedAt = 100, content = "a4 old"),
         article("a5", "f1", updatedAt = 100, content = "a5 old"),
         setting("k1", "a", updatedAt = 100),
@@ -69,7 +74,7 @@ class SyncAlgebraTest {
         article("a1", "f1", updatedAt = 300, isRead = 0, readAt = 250, isStarred = 1, starredAt = 260, cachedAt = 400),
         article("a2", "f1", updatedAt = 100, content = "a2 body", isRead = 0, readAt = 300),
         // Light rows that name a newer body: a4's text is in fileC, a5's in none of them.
-        article("a4", "f1", updatedAt = 200, namesContent = "a4 new"),
+        article("a4", "f1", updatedAt = 200, namesContent = "a4 new", deletedCachedAt = 80),
         article("a5", "f1", updatedAt = 200, namesContent = "a5 new"),
         setting("k1", "b", updatedAt = 100),
     )
@@ -78,7 +83,7 @@ class SyncAlgebraTest {
         nameC,
         tag("t2", "tech", updatedAt = 120),
         feed("f1", title = "Title C", updatedAt = 50, createdAt = 95, deletedAt = 170, deletedUpdatedAt = 170),
-        article("a1", "f1", updatedAt = 150, content = "body C", summary = "stale", cachedAt = 50, deletedAt = 180, deletedUpdatedAt = 180),
+        article("a1", "f1", updatedAt = 150, content = "body C", summary = "stale", cachedAt = 50, deletedAt = 180, deletedUpdatedAt = 180, deletedCachedAt = 50),
         article("a3", "f1", updatedAt = 100, summary = "only a summary"),
         article("a4", "f1", updatedAt = 150, content = "a4 new"),
         setting("k2", "c", updatedAt = 10),
@@ -88,7 +93,7 @@ class SyncAlgebraTest {
         folder("d1", "Work", updatedAt = 50),
         feed("f1", title = "Local", updatedAt = 60, createdAt = 85, sortOrder = 3, sortAt = 120),
         article("a1", "f1", updatedAt = 60, content = "local body", isRead = 1, readAt = 210),
-        article("a4", "f1", updatedAt = 60, content = "a4 local"),
+        article("a4", "f1", updatedAt = 60, content = "a4 local", deletedCachedAt = 75),
         article("a5", "f1", updatedAt = 60, content = "a5 local"),
         setting("k1", "local", updatedAt = 100),
     )
@@ -146,7 +151,7 @@ class SyncAlgebraTest {
                     assertEquals(80L, rs.getLong(6)) // the earliest created_at
                 }
                 st.executeQuery(
-                    "SELECT content, summary, is_read, read_at, is_starred, deleted_at, deleted_updated_at, cached_at, updated_at " +
+                    "SELECT content, summary, is_read, read_at, is_starred, deleted_at, deleted_updated_at, cached_at, updated_at, deleted_cached_at " +
                         "FROM articles WHERE id = 'a1'",
                 ).use { rs ->
                     rs.next()
@@ -161,6 +166,7 @@ class SyncAlgebraTest {
                     assertEquals(180L, rs.getLong(7))
                     assertEquals(400L, rs.getLong(8)) // the latest cached_at
                     assertEquals(300L, rs.getLong(9)) // updated_at is no group's key: the latest
+                    assertEquals(100L, rs.getLong(10)) // the greatest basis: fileA's, though fileC's deletion won
                 }
                 st.executeQuery("SELECT content FROM articles WHERE id = 'a4' AND held_body_hash = body_hash").use { rs ->
                     rs.next()
@@ -227,12 +233,13 @@ class SyncAlgebraTest {
         val folded = fold(fileB() to nameB, fileC() to nameC)
         TransportFixtures.connect(folded).use { conn ->
             conn.createStatement().use { st ->
-                st.executeQuery("SELECT deleted_at, deleted_updated_at, is_starred, starred_at FROM articles WHERE id = 'a1'").use { rs ->
+                st.executeQuery("SELECT deleted_at, deleted_updated_at, is_starred, starred_at, deleted_cached_at FROM articles WHERE id = 'a1'").use { rs ->
                     rs.next()
                     assertEquals(180L, rs.getLong(1)) // fileC's cleanup
                     assertEquals(180L, rs.getLong(2))
                     assertEquals(1L, rs.getLong(3)) // fileB's star, kept beside the deletion
                     assertEquals(260L, rs.getLong(4))
+                    assertEquals(50L, rs.getLong(5)) // fileB has none
                 }
             }
         }
@@ -330,6 +337,56 @@ class SyncAlgebraTest {
             assertEquals(dump(xy), dump(yx), "files $x, $y")
         }
     }
+
+    // ---- What a deletion was judged by ----
+
+    private fun days(n: Long) = n * MILLIS_PER_DAY
+
+    /** Every merge order, fold order and merged fold of [versions] of one article, each file merged twice, gives [expected]. */
+    private fun assertEveryOrderGives(expected: String, vararg versions: String) {
+        val sql = "SELECT deleted_at, deleted_cached_at / $MILLIS_PER_DAY, cached_at / $MILLIS_PER_DAY, ${articleVisibleSql()} FROM articles WHERE id = 'a1'"
+        val names = listOf(nameA, nameB, nameC)
+        val inputs = versions.mapIndexed { i, version -> transportFile(names[i], feed("f1"), version) to names[i] }
+        val dumps = permutations(inputs.indices.toList()).flatMap { order ->
+            val merged = localDb().also { db -> order.forEach { merge(db, inputs[it].first); merge(db, inputs[it].first) } }
+            val folded = fold(*order.map { inputs[it] }.toTypedArray())
+            val viaFold = localDb().also { merge(it, folded) }
+            // Held by the first device already, rather than received.
+            val held = localDb(feed("f1"), versions[order.first()]).also { db -> order.drop(1).forEach { merge(db, inputs[it].first) } }
+            for ((label, db) in listOf("merge" to merged, "fold" to folded, "merged fold" to viaFold, "held" to held)) {
+                assertEquals(listOf(expected), TransportFixtures.rows(db, sql), "$label, order $order")
+            }
+            listOf(merged, viaFold, held).map { dump(it, local = true) }
+        }
+        assertEquals(1, dumps.distinct().size)
+    }
+
+    /** Taken with the stamp instead, the older basis would undo the deletion that is right: the article was seen on day 20. */
+    @Test
+    fun ofTwoDeletionsTheGreaterBasisIsKeptThoughTheOtherIsStampedLater() = assertEveryOrderGives(
+        "200|20|20|0",
+        article("a1", "f1", cachedAt = days(20), deletedAt = 100, deletedUpdatedAt = 100, deletedCachedAt = days(20)),
+        article("a1", "f1", cachedAt = days(10), deletedAt = 200, deletedUpdatedAt = 200, deletedCachedAt = days(10)),
+    )
+
+    @Test
+    fun aMissingBasisNeverReplacesAKnownOne() {
+        for ((known, unknown) in listOf(100L to 200L, 200L to 100L)) {
+            assertEveryOrderGives(
+                "200|10|10|0",
+                article("a1", "f1", cachedAt = days(10), deletedAt = known, deletedUpdatedAt = known, deletedCachedAt = days(10)),
+                article("a1", "f1", cachedAt = days(10), deletedAt = unknown, deletedUpdatedAt = unknown),
+            )
+        }
+    }
+
+    @Test
+    fun aDeletionAndALaterSightingFromThreeDevicesLeaveTheArticleVisibleInEveryOrder() = assertEveryOrderGives(
+        "100|10|20|1",
+        article("a1", "f1", cachedAt = days(10), deletedAt = 100, deletedUpdatedAt = 100, deletedCachedAt = days(10)),
+        article("a1", "f1", cachedAt = days(20)),
+        article("a1", "f1", cachedAt = days(5)),
+    )
 
     // ---- The body group's own stamp ----
 

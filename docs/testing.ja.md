@@ -178,13 +178,14 @@
   たびに UI スレッドから通知を送る。そちらが先に変更を受け取ると、テスト側の呼び出しは、フローに知らせが届く前に戻って
   しまう。失敗するのは全体を実行したときだけで、単独では失敗しない（`ReaderNeighbourHoldTest` の `applyState`）。
 - 実スレッドで DB への並行書き込みを行うテストは `inMemoryDb()` ではなく `fileDb()` を使うこと —— 前者は全呼び出し元を、同期機構を持たない 1 本の共有 JDBC コネクションに固定するため、実スレッド 2 本で SQLDelight のトランザクション管理そのものが壊れ得る。
-- **記事の表示判定。** 記事を表示するかは `(deleted_at IS NULL OR is_starred = 1)` で決まり（[db-schema.ja.md](db-schema.ja.md)
+- **記事の表示判定。** 記事を表示するかは
+  `(deleted_at IS NULL OR is_starred = 1 OR COALESCE(cached_at / 86400000 > deleted_cached_at / 86400000, 0))` で決まり（[db-schema.ja.md](db-schema.ja.md)
   の「articles」参照）、その判定はすべて共通の規則を通す: `articles.sq` のクエリはこの条件をそのまま書き、Kotlin の
   生の SQL は `articleVisibleSql` を、Kotlin のコードは `Articles.isVisible` を使う（`data/local/ArticleVisibility.kt`）。
   機械的に守られているのは `.sq` の側だけである（`ArticleVisibilityQueriesTest` は、許可リストの外で `deleted_at IS NULL`
   を単独で使うと失敗する）。生の SQL と Kotlin のコードには検査がない: どちらも記事の `deleted_at` と feed の
   `deleted_at` を型で区別できないので、走査しても feed の判定ばかりを検出してしまう。そこで記事を絞り込む変更は、
-  スター付きかつ削除済みの記事を表示されるものとして扱うことをテストで確かめる——`FtsSearchTest`、
+  スター付きかつ削除済みの記事（または、より後に見えたことで削除が取り消された記事）を表示されるものとして扱うことをテストで確かめる——`FtsSearchTest`、
   `ArticleContentCacheTest`、`FtsManagerTest` の `indexMissingAndTheDailyRebuildIndexAStarredDeletedArticle` が例である。
 - 新規の Android Compose UI 計装テストは `androidApp/src/androidTest/` に置く（`composeApp` は
   ライブラリモジュールなので、その計装テストはアプリケーションモジュール側に置く — 上記「構成」
@@ -305,7 +306,7 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
 - `FormatTimestampTest`（`formatTimestamp` の正確な出力を固定する。他のタイムスタンプ検証は期待値をその関数自体から導出するため、この検証はできない）
 - `LazyNativePopupTest`（最初の右クリックまでネイティブなものは何も構築されない。`LocalNativeWindow` が null になる Compose UI テストでは観測できない。あわせて、クリックは呼び出し側のその後の項目ではなく、メニューを最後に表示したときの項目で解決されること）
 - `WindowGeometryTest`（ダイアログウインドウのジオメトリ: オーナー中心配置と画面境界クランプ、自動フィットの計算 `fitWindowSize`/`sizeMatches`、`nextDialogFit` のドリフト補正ステートマシン——フィットが確定した**後**に Compose の関知しないところでサイズが適用される回帰ケースも依然として補正されること、拒否するウインドウマネージャがガードを無限に回さないための試行回数上限、フィットが着地するまでダイアログを不可視に保つ `presentable` フラグ——その上限を使い切った時点での解放を含め、ジオメトリを拒否するウインドウマネージャがダイアログを不可視のままにし続けることは決してない）
-- マージと畳み込みの代数（`SyncAlgebraTest`。`TransportFixtures` で手作りした転送ファイルを使う）：`MergeSql` と `ReduceSql` が冪等で、3 つのファイルのどの順序でも可換で、畳み込みの畳み込みについて結合的で、畳み込んだものをマージした結果が入力を 1 つずつマージした結果と等しいこと。各フィールドグループがそれぞれの勝者に従い、同着を値で決めること。記事の本文グループが `body_updated_at` で順位を付けるので、もう一方が既読やスターをどうしていても新しい本文が勝ち、軽い行が本文を消さないこと。スターと削除が独立した 2 つのグループであること——3 台の端末での削除、それより新しいスター、さらに新しいスター解除が、どのマージ順・畳み込み順でも収束し、より新しい削除の横でスターが残ること。`SyncMergerTest` はマージに対するローカルの書き込みを検証する: 同じミリ秒のスタンプ、マージした削除の後のスターがその削除を残したまま記事を表示すること、削除済みの行のスター解除が削除の取り消しを打刻すること、マージした削除の取り消しの後のキャッシュ削除が削除グループに勝つこと、`body_updated_at` が本文の列が変わったときだけ進む（既読・スター・削除では進まない）こと。`FeedIdentityMergeTest` は、一方の行のスターともう一方の行のキャッシュ削除がフィードの同一性の統合（同期・ローカル）を経ても残ることを、`ArticleVisibilityQueriesTest` は一覧・未読数・`aliveFlagsIn` / `idsByFeeds`・すべて既読にする、の各クエリがスター付きの削除済み記事を表示することを検証する——`articles.sq` で `deleted_at IS NULL` だけの絞り込みが許可リストの外にあると失敗する検査も含む（検索は `FtsSearchTest`）。`SchemaV3MigrationTest` は `2.sqm` が `body_updated_at` を `updated_at` で初期化することを、`SyncCaptureTriggerTest` は `body_updated_at` の変更が heavy として記録されることを検証する
+- マージと畳み込みの代数（`SyncAlgebraTest`。`TransportFixtures` で手作りした転送ファイルを使う）：`MergeSql` と `ReduceSql` が冪等で、3 つのファイルのどの順序でも可換で、畳み込みの畳み込みについて結合的で、畳み込んだものをマージした結果が入力を 1 つずつマージした結果と等しいこと。各フィールドグループがそれぞれの勝者に従い、同着を値で決めること。記事の本文グループが `body_updated_at` で順位を付けるので、もう一方が既読やスターをどうしていても新しい本文が勝ち、軽い行が本文を消さないこと。スターと削除が独立した 2 つのグループであること——3 台の端末での削除、それより新しいスター、さらに新しいスター解除が、どのマージ順・畳み込み順でも収束し、より新しい削除の横でスターが残ること。どちらの削除の打刻が新しくても（片方が NULL でも）最大の `deleted_cached_at` が残り、3 台の端末での削除とより後の日にフィードで見えた記録が、どの順でも記事を表示すること。`SyncMergerTest` はマージに対するローカルの書き込みを検証する: 同じミリ秒のスタンプ、マージした削除の後のスターがその削除を残したまま記事を表示すること、削除済みの行のスター解除が削除の取り消しを打刻すること、マージした削除の取り消しの後のキャッシュ削除が削除グループに勝つこと、`body_updated_at` が本文の列が変わったときだけ進む（既読・スター・削除では進まない）こと。`FeedIdentityMergeTest` は、一方の行のスターともう一方の行のキャッシュ削除がフィードの同一性の統合（同期・ローカル）を経ても残ることを、`ArticleVisibilityQueriesTest` は一覧・未読数・`aliveFlagsIn` / `idsByFeeds`・すべて既読にする、の各クエリが、スター付きの削除済み記事と、より後の日に見えたことで削除が取り消された記事を表示し、同じ日に見えただけの記事や `deleted_cached_at` のない削除の記事は表示しないことを検証する——`articles.sq` で `deleted_at IS NULL` だけの絞り込みが許可リストの外にあると失敗する検査も含む（検索は `FtsSearchTest`）。`SchemaV3MigrationTest` は `2.sqm` が `body_updated_at` を `updated_at` で初期化することを、`SyncCaptureTriggerTest` は `body_updated_at` の変更が heavy として記録されることを検証する
 - クラウドデータの破損／非互換からの復旧（`SyncRepositoryTest.kt`／`SyncMergerTest.kt`：制約違反するクラウドデータ——NOT NULL 違反の NULL をクラウド DB 自身の（より緩い）スキーマだけが許していた——を、破損ファイルや外部スキーマと同様に `CloudDataIncompatibleException` として分類すること、`SyncMergerTest.mergeDoesNotClassifyABrokenLocalSchemaAsCloudDataIncompatible` がその逆（ローカル側の破損は誤分類しない）を担保すること、`SyncRepositoryTest.aFailureAfterTheMergeCommittedIsNeverBlamedOnTheCloud` がマージ commit 後の `FtsManager.indexMissing()` の失敗——壊れたクラウドスキーマと同じ曖昧な SQLite エラーコードを共有する——を誤って分類しないことを担保すること。`core/SqliteFileTest.kt`＝アップロード側と対称なダウンロードバイト列の SQLite ヘッダ検証）
 - `GoogleDriveStorage.metadataListed`（`GoogleDriveStorageTest.kt`）: rev の ID で名前による検索なしに読むこと（今のバージョンを返す）、404・ゴミ箱にあるファイル・名前の変わったファイルは `null`、ID の無い rev は名前による検索、それ以外の失敗の対応付け
 - `CloudStorage.reserveCreate` と、その予約のもとでの作成（`GoogleDriveReservedCreateTest.kt`。`DriveEmulator`——`GoogleDriveStorage` が使う Drive API v3 のエンドポイントを状態つきで再現し、`MockEngine` で応答するもの。各エンドポイントが従う Google の公式ドキュメントを KDoc に記す——を相手にする）: `files.generateIds` を `count=1`、`space=appDataFolder`、`type=files` で呼び、その ID を rev の `<id>:0` として返すこと。作成のメタデータがその `"id"` を含み（予約が無ければ含まない）、その ID でファイルができること。予約の `metadataListed` が作成の前は `null`（404）、後はそのファイルであること。応答が失われた作成（エミュレータが実行してから接続を切る）が、`files.list` がまだ見落としている間も予約を通して見つかり、読めること。`createReserved` が名前による検索をせずに予約のもとでファイルを作り、その予約での作成が届いた後やそのファイルが削除された後（エミュレータの、ドキュメントに書かれていない前提）は「使用済み」（Drive の 409）と答え、同じ名前の ID の小さいファイルには負けて（自分のファイルを削除し、競合）、それ以外はストレージのエラーで失敗すること。エミュレータが遅らせた作成を、その ID がそれまでに使われていなければ後で実行すること。エミュレータが app data 以外の space の `generateIds` を拒むこと。Dropbox・OneDrive・Nextcloud は何も予約せず、要求もしないこと
@@ -593,6 +594,8 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
     取り消し、スター付きの行と見えない行の統合、離れた世代から受け取ったスター。
   - 本文の名前（`ArticleBodyTest`、`ArticleBodyHashesTest`、`ArticleBodyNameMergeTest`、`TransportBodyNamesTest`、
     `SchemaV4MigrationTest`）と、ファイルのスキーマと検査（`BodyFilesTest`、`SegmentFilesTest`）。
+- スキーマのバージョン 5: `SchemaV5MigrationTest`（既存の削除は判断の基を持たない）と、形式 4 の転送ファイルを持つ世代を
+  置き換えずに使い続けること（`ChainedVectorSyncTest`、`TransportFilesTest`）。
 - 複数端末のシミュレーション（`SyncSimulationTest`。時計のずれ、複製、ファイルが漏れる一覧は
   `SyncSimulationFaultTest`）: 自分の DB を持つ 3 台が、一覧が遅れ、名前が重複し、削除済み
   ファイルが出続ける 1 つの `FakeCloudStorage` を共有する。シード付きの乱数による操作（`MockEngine` のフィードに対する

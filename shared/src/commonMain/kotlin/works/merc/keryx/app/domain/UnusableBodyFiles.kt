@@ -13,7 +13,7 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
  */
 internal object UnusableBodyFiles {
     /**
-     * The copy found unusable: its listed [rev] and [size], the transport schema the build that checked it reads
+     * The copy found unusable: its listed [rev] and [size], the version of body files the build that checked it reads
      * ([checkedBy]), and when ([at], by the device's clock).
      */
     @Serializable
@@ -23,7 +23,7 @@ internal object UnusableBodyFiles {
          * not long ago. The last also covers a check that was itself at fault. A clock set back makes it try.
          */
         fun stillApplies(entry: CloudFileEntry?, now: Long): Boolean =
-            entry != null && entry.rev == rev && entry.size == size && checkedBy == TransportSchema.VERSION &&
+            entry != null && entry.rev == rev && entry.size == size && checkedBy == BodyFileSchema.VERSION &&
                 now - at in 0 until UNUSABLE_BODY_FILE_RETRY_MS
     }
 

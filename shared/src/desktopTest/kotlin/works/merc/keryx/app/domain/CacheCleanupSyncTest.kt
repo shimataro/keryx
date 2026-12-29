@@ -23,6 +23,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.ErrorKind
 import works.merc.keryx.app.core.MILLIS_PER_DAY
+import works.merc.keryx.app.core.MILLIS_PER_HOUR
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
@@ -144,6 +145,12 @@ class CacheCleanupSyncTest {
 
         fun count(where: String): Int = TransportFixtures.rows(sync.file, "SELECT COUNT(*) FROM articles WHERE $where").single().toInt()
 
+        /** The articles the lists show, whatever the deletion columns of a row hold. */
+        fun visibleIds(): Set<String> = sync.db.articlesQueries.watchAll().executeAsList().map { it.id }.toSet()
+
+        /** What [CloudConnectionService] does to the sync state when the user disconnects or connects. */
+        suspend fun changeConnection(connected: Boolean) = sync.repo.clearSyncFailureState { sync.connected = connected }
+
         fun lastCleanup(): Long? = settings.getLocalSettings().lastCacheCleanupAt
 
         /** As a refresh that still finds every article in the feed. */
@@ -159,19 +166,24 @@ class CacheCleanupSyncTest {
     private suspend fun twoSyncedDevices(network: () -> AutoSyncScope = { AutoSyncScope.FULL }): Pair<Device, Device> {
         val a = Device("a")
         val b = Device("b", network)
-        a.sync.db.insertFeed("f1", now = now, url = FEED_URL)
-        for (i in 1..ARTICLES) {
-            a.sync.db.articlesQueries.insert(
-                id = "a$i", feed_id = "f1", guid = "g$i", url = "u$i", title = "T$i", summary = null, content = "body $i",
-                author = null, published_at = i.toLong(), thumbnail_url = null, is_read = 0, read_at = null,
-                is_starred = 0, starred_at = null, cached_at = now, search_text = "body $i", updated_at = now, created_at = now,
-            )
-        }
+        insertArticles(a)
         a.syncNow()
         b.syncNow()
         a.syncNow()
         assertEquals(ARTICLES, b.alive())
         return a to b
+    }
+
+    /** The feed with [ARTICLES] articles, `a1` the oldest, all last seen now. */
+    private fun insertArticles(device: Device) {
+        device.sync.db.insertFeed("f1", now = now, url = FEED_URL)
+        for (i in 1..ARTICLES) {
+            device.sync.db.articlesQueries.insert(
+                id = "a$i", feed_id = "f1", guid = "g$i", url = "u$i", title = "T$i", summary = null, content = "body $i",
+                author = null, published_at = i.toLong(), thumbnail_url = null, is_read = 0, read_at = null,
+                is_starred = 0, starred_at = null, cached_at = now, search_text = "body $i", updated_at = now, created_at = now,
+            )
+        }
     }
 
     private fun failTheNextListings() = repeat(20) { cloud.queueList(Result.Err(CloudStorageException("offline"))) }
@@ -583,11 +595,136 @@ class CacheCleanupSyncTest {
         assertEquals(now, b.lastCleanup())
     }
 
+    /** Sync carries a sighting only when its day changes, so b never learns that a saw the articles later that day. */
+    @Test
+    fun articlesSeenAtDifferentTimesOfOneDayExpireTogether(): Unit = runBlocking {
+        val day = now / MILLIS_PER_DAY * MILLIS_PER_DAY
+        val seenByB = day + 2 * MILLIS_PER_HOUR
+        now = seenByB
+        val (a, b) = twoSyncedDevices()
+        now = day + 20 * MILLIS_PER_HOUR
+        a.seeAllArticlesAgain()
+        a.syncNow()
+
+        now = day + 30 * MILLIS_PER_DAY + 10 * MILLIS_PER_HOUR
+        b.start()
+        assertEquals(now, b.lastCleanup(), "precondition: the cleanup ran")
+        assertEquals(ARTICLES, b.count("cached_at = $seenByB"), "precondition: b does not know of the later sighting")
+        assertBothShow(ALL_IDS, a, b)
+
+        now += MILLIS_PER_DAY
+        b.start()
+        assertBothShow(PROTECTED_IDS, a, b)
+    }
+
+    /** b, disconnected, has cleaned up by what it saw 35 days ago; [beforeCleanup] runs once that time has passed. */
+    private suspend fun cleanedUpWhileDisconnected(beforeCleanup: (Device) -> Unit = {}): Pair<Device, Device> {
+        val (a, b) = twoSyncedDevices()
+        b.changeConnection(connected = false)
+        now += 35 * MILLIS_PER_DAY
+        beforeCleanup(a)
+
+        b.start()
+
+        assertEquals(now, b.lastCleanup(), "precondition: the cleanup ran")
+        assertEquals(PROTECTED, b.alive(), "precondition: the cleanup deleted the expired articles")
+        return a to b
+    }
+
+    private suspend fun assertBothShow(expected: Set<String>, a: Device, b: Device) {
+        a.syncNow()
+        b.syncNow()
+        a.syncNow()
+        assertEquals(expected, a.visibleIds(), "visible on a")
+        assertEquals(expected, b.visibleIds(), "visible on b")
+    }
+
+    @Test
+    fun aCleanupMadeWhileDisconnectedHidesNothingAnotherDeviceHadAlreadySentAsSeenLater(): Unit = runBlocking {
+        val (a, b) = cleanedUpWhileDisconnected()
+        a.seeAllArticlesAgain()
+        a.syncNow()
+
+        b.changeConnection(connected = true)
+        b.syncNow()
+
+        assertBothShow(ALL_IDS, a, b)
+    }
+
+    @Test
+    fun aCleanupMadeWhileDisconnectedHidesNothingAnotherDeviceSawLaterButSendsAfterReceivingTheDeletion(): Unit = runBlocking {
+        val (a, b) = cleanedUpWhileDisconnected(beforeCleanup = { it.seeAllArticlesAgain() })
+        b.changeConnection(connected = true)
+        b.syncNow()
+        // a's send fails, so a holds the deletion while its own sighting is still unsent.
+        repeat(20) { cloud.queueCreate(Result.Err(CloudStorageException("offline"))) }
+        assertIs<CloudStorageException>(assertIs<Result.Err>(a.sync.repo.sync()).exception)
+        cloud.clearQueues()
+        assertEquals(PROTECTED, a.alive(), "precondition: a received the deletion")
+        assertTrue(a.sync.outbox().isNotEmpty(), "precondition: a has not sent its sighting")
+
+        assertBothShow(ALL_IDS, a, b)
+    }
+
+    @Test
+    fun articlesNoDeviceSawAfterADisconnectedCleanupsBasisStayDeletedEverywhere(): Unit = runBlocking {
+        val (a, b) = cleanedUpWhileDisconnected()
+
+        b.changeConnection(connected = true)
+        b.syncNow()
+
+        assertBothShow(PROTECTED_IDS, a, b)
+    }
+
+    /**
+     * Google Drive: a creates the sync data while b's first full send is running, that send fails, and the lookup by name
+     * does not show a's pointer yet, so b takes the cloud for empty and cleans up.
+     */
+    @Test
+    fun aCleanupAfterAFailedFirstSendThatMissedAnotherDevicesPointerHidesNothingThatDeviceSawLater(): Unit = runBlocking {
+        val a = Device("a")
+        val b = Device("b")
+        // The same rows on both, as after syncing over another provider.
+        insertArticles(a)
+        insertArticles(b)
+        now += 35 * MILLIS_PER_DAY
+        a.seeAllArticlesAgain()
+        val pointer = cloudFileName(SYNC_POINTER_PATH)
+        var pointerLags = true
+        b.sync.cloudOverride = {
+            object : CloudStorage by cloud {
+                override suspend fun metadata(path: String) =
+                    if (pointerLags && path == SYNC_POINTER_PATH) Result.Ok(null) else cloud.metadata(path)
+            }
+        }
+        cloud.createHook = { _, _ ->
+            cloud.createHook = null // a's own creates pass
+            assertTrue(pointer !in cloud.names(), "precondition: b's send began with no pointer in place")
+            a.syncNow()
+            cloud.queueCreate(Result.Err(CloudStorageException("offline")))
+        }
+
+        b.start()
+
+        assertTrue(pointer in cloud.names(), "precondition: a created the sync data during b's send")
+        assertEquals(ErrorKind.CLOUD_STORAGE, b.sync.repo.lastSyncError.value, "precondition: b's send failed")
+        assertEquals(now, b.lastCleanup(), "precondition: the cleanup ran")
+        assertEquals(PROTECTED, b.alive(), "precondition: the cleanup deleted the expired articles")
+
+        pointerLags = false
+        b.syncNow()
+
+        assertBothShow(ALL_IDS, a, b)
+    }
+
     private companion object {
         const val FEED_URL = "https://ex.com/feed"
         const val ARTICLES = 15
 
         /** The latest articles of a feed, which a cleanup always keeps. */
         const val PROTECTED = 10
+
+        val ALL_IDS = (1..ARTICLES).map { "a$it" }.toSet()
+        val PROTECTED_IDS = (ARTICLES - PROTECTED + 1..ARTICLES).map { "a$it" }.toSet()
     }
 }

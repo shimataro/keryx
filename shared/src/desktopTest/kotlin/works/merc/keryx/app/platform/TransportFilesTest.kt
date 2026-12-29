@@ -165,6 +165,39 @@ class TransportFilesTest {
         assertFailsWith<IllegalStateException> { TransportFiles.fold(acc.absolutePath, file.absolutePath, base) }
     }
 
+    /** A version-4 base has a chained vector, so a current base vouches for what it folded, unlike a version-3 one. */
+    @Test
+    fun aFormatFourBaseKeepsItsChainAndIsFoldedIntoACurrentBase() {
+        val base = baseName(DEV_B, 2)
+        val copy = deltaName(DEV_A, 1)
+        val file = transportFile(base, *TransportFixtures.chainedRows(copy), TransportFixtures.feed("f1"))
+        exec(file, *TransportFixtures.DOWN_TO_VERSION_FOUR)
+        assertEquals(TransportValidation.Valid, validate(file, base))
+        val coverage = TransportFiles.readCoverage(file.absolutePath, base)
+        val chain = TransportChain.next(TransportChain.origin(DEV_A), copy.fileName)
+        assertEquals(4L to mapOf(DEV_A to chain), coverage.format to coverage.chains)
+        assertFalse(coverage.earlierFormat)
+
+        val acc = TransportFixtures.accumulator()
+        TransportFiles.fold(acc.absolutePath, file.absolutePath, base)
+        assertEquals(mapOf(DEV_A to chain), TransportFiles.readCoverage(acc.absolutePath, baseName(DEV_A, 1)).chains)
+        assertEquals(TransportFixtures.dump(file), TransportFixtures.dump(acc))
+    }
+
+    @Test
+    fun anEarlierFormatsDeletionIsMigratedWithNoRecordOfWhatItWasJudgedBy() {
+        for (downgrade in listOf(TransportFixtures.DOWN_TO_VERSION_THREE, TransportFixtures.DOWN_TO_VERSION_FOUR)) {
+            val file = TransportFixtures.transportFile(
+                delta, TransportFixtures.feed("f1"),
+                TransportFixtures.article("a1", "f1", cachedAt = 90, deletedAt = 100, deletedUpdatedAt = 100, deletedCachedAt = 90),
+            )
+            exec(file, *downgrade)
+            assertEquals(TransportValidation.Valid, validate(file))
+            assertEquals(true, TransportFiles.schemaMatches(file.absolutePath))
+            assertEquals(listOf("90|100|100|null"), TransportFixtures.rows(file, "SELECT cached_at, deleted_at, deleted_updated_at, deleted_cached_at FROM articles"))
+        }
+    }
+
     @Test
     fun aVersionOneFileIsValidAndMigratedToTheCurrentSchema() {
         val file = versionOneFile()

@@ -33,6 +33,11 @@ object MergeSchema {
         }
     }
 
+    /** Schema version 5: `articles` has the `cached_at` a cleanup judged a deletion by (`4.sqm`). */
+    private val EXPECTED_TABLES_V5: List<TableSpec> = EXPECTED_TABLES_V4.map { table ->
+        if (table.name == "articles") table.plus(opt("deleted_cached_at", INTEGER)) else table
+    }
+
     /**
      * Schema version 2: `feeds` still carries its fetch state, `tags` / `folders` have no per-field
      * stamps and no `v2_id` yet (`2.sqm` adds all of them), and `articles` has no
@@ -60,6 +65,7 @@ object MergeSchema {
         2L to EXPECTED_TABLES_V2,
         3L to EXPECTED_TABLES_V3,
         4L to EXPECTED_TABLES_V4,
+        5L to EXPECTED_TABLES_V5,
     )
 
     /**

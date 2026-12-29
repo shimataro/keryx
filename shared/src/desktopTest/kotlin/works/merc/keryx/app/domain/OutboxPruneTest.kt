@@ -496,6 +496,24 @@ class OutboxPruneTest {
     }
 
     @Test
+    fun aRowWhoseDeletionBasisTheCloudDoesNotHaveKeepsItsEntry() {
+        fun outboxAfter(local: Long?, cloud: Long?): List<String> {
+            fun row(basis: Long?) = TransportFixtures.article("a1", "f1", content = "c", deletedAt = 50, deletedUpdatedAt = 50, deletedCachedAt = basis)
+            val main = TransportFixtures.localDb(TransportFixtures.feed("f1"), row(local))
+            TransportFixtures.exec(main, "DELETE FROM sync_outbox", "INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', 'a1', 0)")
+            val file = TransportFixtures.transportFile(TransportFixtures.deltaName(TransportFixtures.DEV_A, 1), TransportFixtures.feed("f1"), row(cloud))
+            DatabaseMerger.mergeTransport(main.absolutePath, file.absolutePath, MergeSql.transport + OutboxPruneSql.statements())
+            return TransportFixtures.rows(main, OutboxPruneFixture.OUTBOX_QUERY)
+        }
+        assertEquals(listOf("articles|a1||0"), outboxAfter(local = 20, cloud = 10))
+        assertEquals(listOf("articles|a1||0"), outboxAfter(local = 20, cloud = null))
+        // The merge takes the cloud's: nothing is left to send.
+        assertEquals(emptyList(), outboxAfter(local = 10, cloud = 20))
+        assertEquals(emptyList(), outboxAfter(local = null, cloud = 20))
+        assertEquals(emptyList(), outboxAfter(local = 20, cloud = 20))
+    }
+
+    @Test
     fun aBodyIsStillSentUntilTheCloudHasItsTextAndNotJustItsName() {
         fun outboxAfter(
             vararg localRows: String,

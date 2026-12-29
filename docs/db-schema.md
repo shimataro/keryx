@@ -51,7 +51,7 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
 
 ### Schema versioning
 
-- `PRAGMA user_version` (currently 4). Desktop's `DatabaseDriverFactory` drives create/migrate off it; Android's
+- `PRAGMA user_version` (currently 5). Desktop's `DatabaseDriverFactory` drives create/migrate off it; Android's
   `AndroidSqliteDriver` does so through its own `onCreate`/`onUpgrade`. SQLDelight derives the version from the
   highest migration file + 1, so a schema change adds `<from-version>.sqm`.
 - Version 2 (`1.sqm`) adds `articles.deleted_at` / `deleted_updated_at`.
@@ -71,11 +71,13 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   indexes `idx_articles_body_unhashed`, `idx_articles_body_wanted` and `idx_sync_outbox_key`. SQL cannot
   compute the hash, so `data/local/ArticleBodyHashes` fills the columns of existing rows in batches before the next sync, recording
   nothing for sending; a row not reached yet has `held_body_hash` NULL while it holds a text.
+- Version 5 (`4.sqm`) adds `articles.deleted_cached_at` (see "articles"), NULL for the deletions already there, and has the capture
+  trigger of `articles` watch it.
 - A schema change updates `domain/MergeSchema.EXPECTED_SCHEMAS` (checked by `DatabaseMerger.validateSchema`),
   `domain/TransportSchema` (the delta file schema and its migrations) and the capture triggers' column lists in
   lockstep. A new synced table or column gets its merge field group and stamp in the same change: a column in
   neither a group nor a fold rule (`RowFold`: the earliest `created_at`, an article's latest `cached_at` /
-  `updated_at`, the greatest non-NULL `v2_id`) diverges between devices. The identity merge's move of ids and the
+  `updated_at` / `deleted_cached_at`, the greatest non-NULL `v2_id`) diverges between devices. The identity merge's move of ids and the
   references it rewrites is not a fold rule, so a `UNIQUE` column such as `feeds.url` or a reference held as a value
   such as a feed's folder still needs a group.
 - A file whose `user_version` is newer than the build's schema is never opened: desktop throws
@@ -152,7 +154,7 @@ the sync bookkeeping tables / `articles_fts` (virtual).
 `id`(PK), `feed_id`(FK→feeds), `guid`, `url`, `title`, `summary`, `content`, `author`,
 `published_at`, `thumbnail_url`, `is_read`, `read_at`, `is_starred`, `starred_at`, `cached_at`,
 `search_text`, `updated_at`, `created_at`, `deleted_at`, `deleted_updated_at`, `body_updated_at`(nullable),
-`body_kind`, `body_hash`, `held_body_hash`.
+`body_kind`, `body_hash`, `held_body_hash`, `deleted_cached_at`(nullable).
 `UNIQUE(feed_id, guid)`.
 Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC, created_at DESC, id DESC)` for list ordering. A partial one, `idx_articles_body_unhashed`, finds the rows whose text has no hash yet.
 
@@ -182,10 +184,16 @@ Indexes: `feed_id`, `is_read`, `is_starred`, and a composite `(published_at DESC
   is stored as NULL, and an Atom entry's `<summary>` is never taken for its content.
 - `content` is displayed in preference to `summary`. If the article has no body, the reader shows a localized "no content" placeholder in place (with a link/button to open the article in the external browser); nothing opens automatically. An article whose body exists but is not here yet is not one without a body: opening it fetches the text.
 - `search_text` = the HTML-stripped plain text of `content` (falling back to `summary`), or `""` if both are NULL. Computed at insert/update time (`ArticleRepository`, `HtmlText.toPlainText`). It is **device-local**: never synced, since it is derived. An article whose body a sync merge filled in or changed is listed in `ks_search_pending`, and its `search_text` is recomputed by the next `FtsManager.indexMissing()` before it indexes anything (a newly inserted one starts as `""`); `indexMissing()` skips rows still listed.
-- **An article is visible while it is not deleted or is starred**: `(deleted_at IS NULL OR is_starred = 1)`,
-  decided when it is read. Every list, unread count, search, `aliveFlagsIn` / `idsByFeeds` lookup and mark-all-read
+- **An article is visible while it is not deleted, is starred, or was seen in its feed on a later day than its deletion was
+  judged by**: `(deleted_at IS NULL OR is_starred = 1 OR COALESCE(cached_at / 86400000 > deleted_cached_at / 86400000, 0))`,
+  decided when it is read. The `COALESCE` keeps the predicate from being NULL, so its negation finds exactly the hidden articles. Every list, unread count, search, `aliveFlagsIn` / `idsByFeeds` lookup and mark-all-read
   uses exactly that predicate (`articles.sq`; `data/local/ArticleVisibility.kt` for raw SQL and Kotlin), so a star is
   never lost to a cleanup.
+- `deleted_cached_at` = the `cached_at` the latest cleanup judged the article by. It only grows, here and in the merge, and is NULL while no
+  cleanup of version 5 or later deleted the article: while it is NULL, no later `cached_at` undoes a deletion. Once a cleanup has recorded a value, that value decides,
+  even where an earlier version's deletion, which brings none, has the later stamp. `insert` moves
+  `cached_at` only forward, and not at all on an article hidden here ("Sync Target Article Range" in
+  [sync-architecture.md](sync-architecture.md#sync-target-article-range)).
 - Logical deletion via `deleted_at` (NULL = not deleted), with `deleted_updated_at` as its own last-write-wins stamp,
   kept apart from `updated_at` so a content refresh or read change cannot clobber a deletion in the merge. Cache
   cleanup (`softDeleteExpired`) is the only **local** originator of a deletion and never deletes a starred article;
@@ -462,7 +470,7 @@ the previous settings, or no file if there was none.
 
 ## Cache Cleanup
 
-Based on `cache_retention_days`, runs in the background at startup if 24+ hours have passed since the last cleanup. Starred articles and the latest 10 articles per feed are preserved regardless of retention period (a starred article that another device's cleanup deleted stays visible all the same, see `articles` above). If `null` (unlimited), cleanup is skipped. Cleanup **soft-deletes** (stamps `articles.deleted_at` / `deleted_updated_at`) rather than physically removing rows, so the deletion propagates via the sync merge instead of being resurrected from the cloud. Physical reclamation of old tombstones is future work. The body of a deleted article stays in the local row and in the cloud ("Bodies" in [sync-architecture.md](sync-architecture.md)).
+Based on `cache_retention_days`, runs in the background at startup if 24+ hours have passed since the last cleanup. Starred articles and the latest 10 articles per feed are preserved regardless of retention period (a starred article that another device's cleanup deleted stays visible all the same, see `articles` above). If `null` (unlimited), cleanup is skipped. Cleanup **soft-deletes** (stamps `articles.deleted_at` / `deleted_updated_at` and records `deleted_cached_at`) rather than physically removing rows, so the deletion propagates via the sync merge instead of being resurrected from the cloud. Physical reclamation of old tombstones is future work. The body of a deleted article stays in the local row and in the cloud ("Bodies" in [sync-architecture.md](sync-architecture.md)).
 
 Cleanup runs **after** the startup sync and feed refresh, and while a cloud provider is connected only if a sync of
 that startup finished receiving over the current connection (`SyncRepository.completedReceives`; whether its send then succeeded does not matter,
@@ -471,12 +479,12 @@ only old `cached_at` values and perhaps an old `cache_retention_days`; judged by
 still see would be deleted everywhere. A skipped cleanup leaves `lastCacheCleanupAt` alone and is tried again at the
 next startup. The connection cannot be changed between that check and the deletion
 (`SyncRepository.withConnectionHeld`), so what was received over one connection never allows a deletion under another.
-With no provider connected it always runs. A deletion requests a deferred sync, like reading state.
+With no provider connected it always runs; what it deletes comes back once a sync shows that another device saw the article on a later day. A deletion requests a deferred sync, like reading state.
 
-Cleanup decides by `cached_at` (the last time the article was seen in its feed). Sync carries a `cached_at` change
-only when its day changes, so a device that does not refresh a feed itself can see another device's `cached_at` up to
-about a day late, and may clean up an unstarred article at the edge of the retention period up to a day earlier than
-when every sync carried the exact value. The starred and latest-10 protections are unaffected.
+Cleanup decides by the day (UTC) of `cached_at` (the last time the article was seen in its feed): an article expires once
+`cache_retention_days` whole days have passed since that day, so it is kept for up to a day longer than the setting. Sync
+carries a `cached_at` change only when its day changes, so devices agree on the day and not on the time; judged by the day,
+an article expires at the same moment on all that hold the same day, given the same retention period and clocks that agree. The starred and latest-10 protections are unaffected.
 
 ## Favicon / Thumbnail
 

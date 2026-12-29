@@ -9,6 +9,8 @@ import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.data.local.FtsSearch
+import works.merc.keryx.app.data.local.articleVisibleSql
+import works.merc.keryx.app.data.remote.ParsedArticle
 import works.merc.keryx.app.insertFeed
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -16,11 +18,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * The body of an article nobody can see (deleted, not starred) stays in the cloud, so that once the article is seen again —
- * by a star another device made, or an undelete — every device ends with its body, whatever the order the changes arrive in
+ * by a star another device made, an undelete, or a later sighting that undoes the deletion — every device ends with its body, whatever the order the changes arrive in
  * and even if no device that had it syncs again (issue #413). Each scenario has a device that joined from a base folded
  * after the deletion ([joined]).
  */
@@ -58,7 +61,7 @@ class HiddenArticleBodySyncTest {
     private fun SyncDevice.body(id: String = "x"): String? = db.articlesQueries.getById(id).executeAsOneOrNull()?.content
 
     private fun SyncDevice.shows(id: String = "x"): Boolean =
-        TransportFixtures.rows(file, "SELECT 1 FROM articles WHERE id = '$id' AND (deleted_at IS NULL OR is_starred = 1)").isNotEmpty()
+        TransportFixtures.rows(file, "SELECT 1 FROM articles WHERE id = '$id' AND ${articleVisibleSql()}").isNotEmpty()
 
     /** [count] devices holding the article `x` with its body, all in sync. */
     private suspend fun TestScope.holders(count: Int = 2): List<SyncDevice> {
@@ -175,6 +178,28 @@ class HiddenArticleBodySyncTest {
         settle(listOf(c, n, a, b))
         assertAllShow(listOf(a, b, c, n))
         assertTrue(TransportFixtures.rows(n.file, "SELECT 1 FROM articles WHERE id = 'x' AND deleted_at IS NULL AND deleted_updated_at IS NOT NULL").isNotEmpty())
+    }
+
+    /** b saw the article in its feed on a later day than a's cleanup judged by, which undoes the deletion everywhere. */
+    @Test
+    fun aLaterSightingBringsTheBodyToADeviceThatOnlyKnewTheArticleAsHidden() = slowTest {
+        val (a, b) = holders()
+        a.delete()
+        a.exec("UPDATE articles SET deleted_cached_at = cached_at WHERE id = 'x'")
+        a.syncOk()
+        val n = joined(a)
+        assertNull(n.body(), "precondition: n has no text")
+
+        val seen = ParsedArticle(guid = "g-x", title = "Article x", url = "https://a/x", content = BODY, publishedAtMillis = 50)
+        ArticleRepository(b.db, FtsSearch(b.driver), SyncScheduler {}, clock).upsertParsed("f", listOf(seen))
+        b.syncOk()
+        n.syncOk()
+
+        assertAllShow(listOf(b, n))
+        settle(listOf(a, b, n))
+        assertAllShow(listOf(a, b, n))
+        val row = "SELECT 1 FROM articles WHERE id = 'x' AND deleted_at IS NOT NULL AND is_starred = 0"
+        for (device in listOf(a, b, n)) assertEquals(1, TransportFixtures.rows(device.file, row).size, "${device.label}: the deletion itself stays")
     }
 
     /** The holders have different versions of the body; the newest ends up everywhere. */

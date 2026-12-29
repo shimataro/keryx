@@ -106,7 +106,7 @@
 -- The edge capture triggers record identity edges, not rows; ks_capture_feed_edge_insert alone
 -- records inside a merge as well (see its comment).
 --
--- Keep the column lists in step with 2.sqm and 3.sqm (which create the same objects on an upgraded DB) and
+-- Keep the column lists in step with 2.sqm, 3.sqm and 4.sqm (which create the same objects on an upgraded DB) and
 -- with the synced tables: SchemaTest compares a created schema with a migrated one.
 
 CREATE TABLE sync_outbox (
@@ -257,6 +257,7 @@ WHEN (SELECT enabled FROM sync_capture WHERE id = 1) = 1 AND NOT EXISTS (SELECT 
         OR old.starred_at IS NOT new.starred_at
         OR old.deleted_at IS NOT new.deleted_at
         OR old.deleted_updated_at IS NOT new.deleted_updated_at
+        OR old.deleted_cached_at IS NOT new.deleted_cached_at
         OR old.cached_at / 86400000 IS NOT new.cached_at / 86400000)
 BEGIN
     INSERT INTO sync_outbox (tbl, pk, heavy) VALUES ('articles', new.id,
