@@ -96,12 +96,18 @@ class GoogleDriveResumableUploadTest {
                 assertTrue(drive.files.isEmpty(), "$step $status")
                 return assertIs<Result.Err>(result, "$step $status").exception to drive
             }
-            assertIs<CloudStorageFullException>(failure(HttpStatusCode.Forbidden, "storageQuotaExceeded").first, "$step")
-            assertIs<CloudAuthException>(failure(HttpStatusCode.Forbidden, "insufficientFilePermissions").first, "$step")
-            for (status in listOf(HttpStatusCode.InternalServerError, HttpStatusCode.NotFound, HttpStatusCode(308, "Resume Incomplete"))) {
-                val (e, drive) = failure(status, "other")
-                assertEquals(CloudStorageException::class, e::class, "$step $status")
-                assertEquals(1, drive.starts().size, "a write is not retried: $step $status")
+            for ((refusal, expected) in listOf(
+                (HttpStatusCode.Forbidden to "storageQuotaExceeded") to CloudStorageFullException::class,
+                (HttpStatusCode.Forbidden to "insufficientFilePermissions") to CloudAuthException::class,
+                (HttpStatusCode.InternalServerError to "other") to CloudStorageException::class,
+                (HttpStatusCode.NotFound to "other") to CloudStorageException::class,
+                (HttpStatusCode(308, "Resume Incomplete") to "other") to CloudStorageException::class,
+            )) {
+                val (status, reason) = refusal
+                val (e, drive) = failure(status, reason)
+                assertEquals(expected, e::class, "$step $status $reason")
+                assertEquals(1, drive.starts().size, "a write is not retried: $step $status $reason")
+                assertEquals(if (step == ResumableStep.CONTENT) 1 else 0, drive.puts().size, "$step $status $reason")
             }
             for (status in listOf(HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests)) {
                 val (e, drive) = failure(status, "userRateLimitExceeded")
