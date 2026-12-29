@@ -627,6 +627,12 @@ const val SYNC_STATE_KS_LOST_BODY_FILES = "ks_lost_body_files"
 const val SYNC_STATE_KS_FAILED_DOWNLOADS = "ks_failed_downloads"
 
 /**
+ * The server's time of the listing since which changes this device has merged are in no file of its generation any more
+ * (`DeltaSync.changesAreLost`). Dropped as soon as a listing shows them all again.
+ */
+const val SYNC_STATE_KS_CHANGES_LOST_SINCE = "ks_changes_lost_since"
+
+/**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
  * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
  * server-time rule step 2's clone detection judges a listed file by.

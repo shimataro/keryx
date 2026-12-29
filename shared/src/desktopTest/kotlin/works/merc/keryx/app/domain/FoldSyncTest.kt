@@ -1365,6 +1365,32 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
         for (name in listOf(file.fileName, "x${file.unusableMarker}", "${file.unusableMarker}.gz")) assertEquals(null, BodyFileName.parseUnusableMarker(name), name)
     }
 
+    /** The generation that replaces one with lost changes names no body file known to be damaged. */
+    @Test
+    fun aReplacedGenerationNamesNoDamagedBodyFile() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.library(5)
+        a.syncOk()
+        val damaged = cloud.packs()
+        cloud.damage(damaged)
+        reader("b", cloud).syncOk()
+        assertEquals(damaged.map { it.unusableMarker }.toSet(), cloud.unusableMarkers())
+        val g1 = generationOf(cloud)
+        cloud.names().filter { TransportFileName.parseSegment(it) != null }.forEach(cloud.files::remove)
+        var days = 0
+        while (generationOf(cloud) == g1) {
+            check(days++ < 10)
+            now += MILLIS_PER_DAY
+            a.syncOk()
+        }
+        val base = cloud.of(TransportFileKind.BASE).filter { it.generation != g1 }.map { it.fileName }.single()
+        assertEquals(emptyList(), damaged.filter { it.fileName in cloud.query(base, "SELECT name FROM ks_body_file") })
+        val c = reader("c", cloud)
+        c.syncOk()
+        assertEquals((0 until 5).map { text(it, 8_000) }, (0 until 5).map { c.content("a${it + 100}") })
+    }
+
     /** With nobody left who has the texts, the marked file is given up: folded deltas and old bases go on being deleted. */
     @Test
     fun aDamagedBodyFileNobodyHasTheTextsOfStopsNoDeletion() = slowTest {

@@ -74,6 +74,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_POINTER_REV_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
 import works.merc.keryx.app.core.SYNC_STATE_KS_STALE_DELETE_AFTER
+import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_LOST_SINCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_FAILED_DOWNLOADS
 import works.merc.keryx.app.core.SYNC_STATE_KS_LOST_BODY_FILES
 import works.merc.keryx.app.core.SYNC_STATE_KS_REWRITTEN_ROWS
@@ -935,6 +936,10 @@ internal class DeltaSync(
                     .valueOrElse { return it }
                 if (again !is Received.Done) return deferred("downloading a base")
                 receivedAll = again.complete
+            }
+            // Not with pre-delta files still to be settled, which the rest of this sync does: the next one looks again.
+            if (!joining && handoff.absorbed == null && changesAreLost(cloud, listing, downloads, bulkTransferAllowed, recordDepartureCopy)) {
+                return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, why = "changes are in no file of the current generation any more")
             }
             // Before the send, so what it merges — recorded in the outbox — goes out with this sync's send.
             needsUpdate = receiveTrailing(cloud, listing, bulkTransferAllowed)
@@ -3429,6 +3434,7 @@ internal class DeltaSync(
             deleteState(SYNC_STATE_KS_UNREFERENCED)
             deleteState(SYNC_STATE_KS_REWRITTEN_ROWS)
             deleteState(SYNC_STATE_KS_LOST_BODY_FILES)
+            deleteState(SYNC_STATE_KS_CHANGES_LOST_SINCE)
             deleteState(SYNC_STATE_KS_OWN_LISTED)
             deleteState(SYNC_STATE_KS_OWN_WRITTEN)
             db.sync_bookkeepingQueries.clearCursors()
@@ -4059,6 +4065,84 @@ internal class DeltaSync(
         val generations = trailingRecord().keys + setOfNotNull(ownGeneration())
         val encoded = FailedDownloads.encode(record.filterKeys { TransportFileName.parse(it)?.generation in generations })
         if (encoded == null) deleteState(SYNC_STATE_KS_FAILED_DOWNLOADS) else setState(SYNC_STATE_KS_FAILED_DOWNLOADS, encoded)
+    }
+
+    /**
+     * Whether changes this device has merged can no longer be had from its generation, so that a device joining it would never
+     * get them: a base or a segment is gone, by someone's hand or the storage's fault, and so are the deltas it stood in for.
+     * Then the generation is replaced ([repairRetiredGeneration]): every device sends all it holds into the new one.
+     *
+     * That costs every device a full send, so it takes more than a listing's word, which can miss a file for a while: the
+     * changes have been missing from every listing for [KS_DELTA_GRACE_MS] by the server's clock ([SYNC_STATE_KS_CHANGES_LOST_SINCE]),
+     * no base is left whose coverage is not known, and every file that could hold them is looked up, by name and through every
+     * revision known, and found gone. A segment there with another size is no reason: were that the storage's way of telling
+     * sizes, it would be so in each new generation. Never while this device's own state is still to be sent, nor on a network
+     * that forbids the full send: the sync goes on as usual then.
+     */
+    private suspend fun changesAreLost(
+        cloud: CloudStorage,
+        listing: Listing,
+        downloads: Downloads,
+        bulkTransferAllowed: suspend () -> Boolean,
+        onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
+    ): Boolean {
+        val serverNow = listing.serverNow ?: return false
+        if (sendIsFull()) return false
+        val since = state(SYNC_STATE_KS_CHANGES_LOST_SINCE)?.toLongOrNull()
+        fun found(): Boolean {
+            if (since != null) deleteState(SYNC_STATE_KS_CHANGES_LOST_SINCE)
+            return false
+        }
+        if (missingChanges(listing).isEmpty()) return found()
+        if (since == null || since > serverNow) {
+            Log.warn(TAG, "Sync: the listing shows no file that holds some of the changes merged before")
+            setState(SYNC_STATE_KS_CHANGES_LOST_SINCE, serverNow.toString())
+            return false
+        }
+        if (serverNow - since < KS_DELTA_GRACE_MS || !bulkTransferAllowed()) return false
+        val known = loadBases().toMutableMap()
+        for (name in listing.bases.keys.filter { it.fileName !in known }.sortedBy { it.fileName }) {
+            if (!bulkTransferAllowed()) return false
+            known[name.fileName] = fetch(cloud, name, listing, downloads, onCopiesFound = { onCopiesFound(name, it) })
+                .valueOrElse { return false } ?: return false
+        }
+        saveBases(known.values.filter { base -> listing.bases.keys.any { it.fileName == base.name } })
+        val missing = missingChanges(listing)
+        if (missing.isEmpty()) return found()
+        val listedBases = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
+        val segments = known.values.filter { it.name in listedBases }.flatMapTo(mutableSetOf()) { base ->
+            base.parts.filterNot { (name, size) -> TransportFileName.parseSegment(name)?.let { listing.segments[it]?.size } == size }.keys
+        }
+        // Deltas alone: a generation's first base has a number of the same count, and is there though its segment is gone.
+        val deltas = appliedNames().filter { name ->
+            TransportFileName.parse(name)?.let { it.kind == TransportFileKind.DELTA && (it.device to it.number) in missing } == true
+        }
+        val candidates = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED)).bases.filterKeys { it !in listedBases } +
+            (segments + deltas).associateWith { emptySet() }
+        for ((name, revs) in candidates) {
+            currentCoroutineContext().ensureActive()
+            when (lookUpCopies(cloud, name, revs, "that holds changes no listed file does")) {
+                CopyLookup.Gone -> Unit
+                CopyLookup.Unknown -> return false
+                is CopyLookup.Present -> return found()
+            }
+        }
+        return true
+    }
+
+    /**
+     * The changes, as device and number of the delta, that this device has merged or sent and that neither a listed delta nor a
+     * whole base it knows ([Listing.isWhole]) holds. A base of an earlier format counts by the names it covers.
+     */
+    private fun missingChanges(listing: Listing): Set<Pair<String, Long>> {
+        val bases = loadBases()
+        val whole = listing.bases.keys.mapNotNull { bases[it.fileName] }.filter(listing::isWhole)
+        val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.device to it.number }
+        val merged = readMergedState().cursor + (deviceId() to lastSeq())
+        return merged.flatMapTo(mutableSetOf()) { (device, last) ->
+            val covered = whole.maxOfOrNull { it.vector[device] ?: 0L } ?: 0L
+            ((covered + 1)..last).map { device to it }.filter { (_, seq) -> (device to seq) !in listed && whole.none { it.coversSeq(device, seq) } }
+        }
     }
 
     /** What [receive] made of a base it set out to fetch. */

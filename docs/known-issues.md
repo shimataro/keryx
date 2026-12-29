@@ -2132,6 +2132,23 @@ A device leaves a generation only once it has received its files ("Never pointed
 Which change is in a file that cannot be read is unknown, so nothing better can be done in Keryx; a storage that serves the
 file again ends all of it.
 
+## Delta sync: changes in a lost base come back only from a device that holds them
+
+**Triage**: `Not fixable (external)`
+
+**Status**: a base or segment deleted from the cloud storage by something other than Keryx (by hand, say), or lost by the storage.
+
+Once the deltas a base folded are deleted, the base and its segments are the only copy in the cloud. When one of them is lost, a device that
+merged it replaces the sync data after about a week ("Self-repair" in [sync-architecture.md](sync-architecture.md)), and every device
+sends what it holds. What this cannot bring back, or not at once:
+
+- a change held only by devices that never sync again is gone for every device that had not received it;
+- until the replacement, a device that joins, or was away for longer than the deltas stay, lacks those changes;
+- where every device syncs automatically on a metered network only, the replacement, a full send, waits for another network, a manual sync,
+  or the mobile-data setting "Always".
+
+Restoring the file from the storage's trash within the week ends all of it.
+
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 
 **Triage**: `Fixable with a redesign`

@@ -517,7 +517,7 @@ its forks, `ks_seen`, checkpoints and creation time; a record an earlier build w
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
 without a time — see step 6 of "Receiving"), `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed, each with the
-server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_own_written` (the exact name of every file this device uploaded in
+server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation — "Changes in no file any more"), `ks_own_written` (the exact name of every file this device uploaded in
 its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
@@ -1467,9 +1467,19 @@ promise that nothing is deleted. So does a file this build renamed to that form 
   only because the pointer looked absent twice within one sync (the name lookup and the revision lookup both missing
   it): that sync left the generation, marked it as lost and, finding the pointer at last, repairs it, and the receive
   carries over a change another device sent there meanwhile.
+    - **Changes in no file any more.** The same replacement serves a sound generation that has lost a base or a segment to something
+    other than Keryx (a file deleted by hand, a fault of the storage) after the deltas it stood in for were deleted. The devices
+    that merged those changes hold them, but one joining later would never get them. So after its receive a device compares what it
+    has merged with what the listed deltas and the bases whose segments are all there hold (`DeltaSync.changesAreLost`), and
+    replaces the generation once changes have been missing from every listing for `KS_DELTA_GRACE_MS` (7 days) by the server's clock
+    (`ks_changes_lost_since`, dropped as soon as a listing shows them again), no listed base is of unknown coverage, and every file
+    that could hold them, asked for by name and by each revision known, is gone. Every device then sends all it holds into the
+    new generation. It does not judge while its own full send is unfinished, nor start on a network that forbids the full
+    send. Changes that only devices no longer syncing hold do not come back; see [known-issues.md](known-issues.md).
   - **No false start.** A marker is positive evidence, and a marker is never deleted, so a listing that lags only
     delays the repair to a later sync; a base missing from the listing is never taken as a sign of retirement, since
-    Drive's and OneDrive's lag cannot be told from it. A generation's files go only once it has a marker, so a
+    Drive's and OneDrive's lag cannot be told from it, and on its own never sets off a replacement (the item above asks for a week and
+    for lookups of the files themselves). A generation's files go only once it has a marker, so a
     generation whose files are gone always shows one.
   - **Concurrent repairs.** The pointer write is revision-checked, so of two devices repairing at once one wins; the
     other drops its `ks_retire_pending`, marks the generation it created as lost (as a reset that loses does), and its

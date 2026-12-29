@@ -332,7 +332,8 @@
 `ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
 差分の名前ごとに、一覧で見えた最新のサーバー最終更新時刻。時刻なしで見えたことがあれば `null`。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「受信」の手順 6 参照）, `ks_failed_downloads`（JSON: 離れようとしている、または離れた世代の、ダウンロードに失敗したファイル。
-[sync-architecture.ja.md](sync-architecture.ja.md) の「二度と指さない」参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な
+[sync-architecture.ja.md](sync-architecture.ja.md) の「二度と指さない」参照）, `ks_changes_lost_since`（この端末がマージした変更が、自分の世代の一覧にあるどのファイルにも無い状態が、いつから
+続いているか。サーバー時刻。同じ文書の「自己修復」参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な
 名前。1 行に 1 つ。手順 2 の複製の検出は、これらの名前の一覧上のファイルを決して数えない。参加で消す——[sync-architecture.ja.md](sync-architecture.ja.md) の
 「同期フロー」の手順 2 と「受信」の手順 6 参照）, `ks_retire_pending`（`<old>|<new>`: リセットか自己修復が置き換えた世代で、
 そのポインタの書き込みが勝ったと分かったら引退の印を付けるもの——ポインタが見つからずに作ったリセットのものは、次の同期がポインタが `<new>` を指すと読んだときに限る。読めないポインタを置き換えるリセットは、自分の世代を `<old>` として記録する。自己修復は `<old>` から受信してから離れるが、
