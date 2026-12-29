@@ -2083,7 +2083,7 @@ Nothing is lost: the unsent changes stay in the outbox and receiving goes on, bu
 
 ### Diagnosis
 
-What a device sends is split into files of at most 4 MiB compressed ("Splitting" in
+What a device sends is split into files of at most 8 MiB compressed ("Splitting" in
 [sync-architecture.md](sync-architecture.md#splitting)), except two things: the directory of a base, which holds every feed, tag, folder,
 setting, link and identity edge in one file, and a single row. Such a file can be larger than a storage takes: every upload but Google Drive's
 is one request, for which Dropbox documents 150 MB and OneDrive 250 MB, while Nextcloud's limit depends on the server and any proxy before
@@ -2126,7 +2126,7 @@ A record in the cloud that a body is given up, which every fold honors and a dev
 
 **Triage**: `Accepted as spec`
 
-**Status**: open; it costs only cloud storage. Needs an article body larger than one body file (4 MiB compressed).
+**Status**: open; it costs only cloud storage. Needs an article body larger than one body file (8 MiB compressed).
 
 ### Symptom
 

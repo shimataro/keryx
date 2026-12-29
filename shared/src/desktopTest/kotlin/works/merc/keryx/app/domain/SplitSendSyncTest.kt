@@ -51,7 +51,9 @@ internal class SplitSendSyncTest : StaleCloudFilesSyncTestBase() {
     fun theLimitsAreWellWithinWhatReceiversAndStoragesTake() {
         val limits = SendLimits()
         assertEquals(KS_SEND_MAX_GZ_BYTES to KS_SEND_MAX_BYTES, limits.packed to limits.unpacked)
-        assertTrue(limits.packed * 4 <= works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES && limits.unpacked * 4 <= works.merc.keryx.app.core.KS_RECEIVE_MAX_BYTES)
+        assertTrue(limits.packed * 2 <= works.merc.keryx.app.core.KS_RECEIVE_MAX_GZ_BYTES && limits.unpacked * 2 <= works.merc.keryx.app.core.KS_RECEIVE_MAX_BYTES)
+        // Every device downloads what a delta carries, so a large text stays out of it.
+        assertEquals(4L * 1024 * 1024, limits.inlineBody)
     }
 
     @Test

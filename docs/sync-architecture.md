@@ -255,8 +255,9 @@ folder of the user's own files rather than an app folder.
 
 ### Splitting
 
-A file this device sends is at most `KS_SEND_MAX_GZ_BYTES` (4 MiB) compressed and `KS_SEND_MAX_BYTES` (16 MiB) unpacked
-(`domain/SendLimits`), below what Dropbox (150 MB), OneDrive (250 MB) and, as set up by default, Nextcloud take in one upload
+A file this device sends is at most `KS_SEND_MAX_GZ_BYTES` (8 MiB) compressed and `KS_SEND_MAX_BYTES` (32 MiB) unpacked
+(`domain/SendLimits`), for every storage alike. What bounds it is the device: a body file is held in memory while it is built and
+downloaded whole when one article in it is opened, and a segment is merged in one transaction. It is below what Dropbox (150 MB), OneDrive (250 MB) and, as set up by default, Nextcloud take in one upload
 request. Google Drive documents 5 MB for one, so there a larger file is created through a resumable upload session
 (`GoogleDriveStorage.postCreate`): one request starts it, a second sends the whole file. The file appears only once that is
 complete, under the same create-only rules as any other. An interrupted upload is not resumed but sent again by the next sync.
@@ -269,9 +270,9 @@ limit:
 | Base | The base's own file, the **directory**, holds the feeds, tags, folders, settings, links and edges, and names its **segments** in `ks_part`: files holding its articles, cut by article id |
 | Body file | Bodies are cut into pieces of at most `BodyFileSchema.PIECE_BYTES` (256 KiB), which can be in different files, so one article larger than a file is no exception. How much text a file takes is judged by how the one before it packed; one too large all the same is cut in two |
 
-Two things are not cut, and can make a file larger: a single row (an article's title and URL, say), and the directory: with very many feeds it can pass 4 MiB. Receivers take a delta, base or segment of up to
+Two things are not cut, and can make a file larger: a single row (an article's title and URL, say), and the directory: with very many feeds it can pass 8 MiB. Receivers take a delta, base or segment of up to
 `MAX_SYNC_DB_SIZE_BYTES` (1 GiB, a bound against damaged files), and a body file of up to `KS_RECEIVE_MAX_GZ_BYTES` /
-`KS_RECEIVE_MAX_BYTES` (16 / 64 MiB), four times what is sent, so that a later build can write larger ones.
+`KS_RECEIVE_MAX_BYTES` (16 / 64 MiB), twice what is sent, so that a later build can write larger ones.
 A segment beyond what receivers take is not uploaded, since a base naming it would keep every device from joining: the send
 fails as a storage error, and a fold that needs one is not tried again until the app restarts.
 
@@ -883,7 +884,7 @@ did reach the cloud is re-sent under the same name before the commit (step 0 of 
 An article's row says which body it has (`body_kind`, `body_hash`); the text is somewhere in the cloud, and a device
 fetches it when it needs it. **A body a row in the cloud names is always in the cloud** is the rule everything here keeps:
 
-- **Where a text goes.** A delta carries a body of up to a quarter of its size limit with the row (`SendLimits.inlineBody`), so
+- **Where a text goes.** A delta carries a body of up to an eighth of its unpacked size limit (4 MiB) with the row (`SendLimits.inlineBody`), so
   an ordinary change is one file, received whole. Larger ones go into body files first (`domain/BodyUploader`), each recorded in
   `ks_body_location` once it is in the cloud, so an interrupted upload goes on; the delta then says where they are. A
   fold moves the bodies its deltas carry into body files. A device that names a body it does not hold passes on its places,

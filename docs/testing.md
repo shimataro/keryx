@@ -843,7 +843,7 @@ Delta sync (see "Sync Flow" in [sync-architecture.md](sync-architecture.md)) is 
 - Star an article and sync both devices once, so both hold the star; then — before either syncs again — unstar it on device A and unstar-then-star it on device B, and sync both twice: both end up starred (the later action wins). This presumes the two devices' clocks are roughly in sync — each device stamps `starred_at` from its own clock and the merge keeps the greater stamp, so enough clock skew reverses the winner. An operation that does not change the value writes nothing (the star updates are guarded on the state changing), so the initial state must make both devices' operations real changes.
 - Connect a third, freshly installed device: it downloads one `ks-<gen>-b-…` base plus the deltas after it — not every delta ever written — and its first upload is small.
 - Make enough changes to pass the fold threshold (or lower `KS_COMPACT_MIN_DELTAS` in a debug build): a new base appears; a week later (or with `KS_DELTA_GRACE_MS` lowered) the deltas it covers are deleted, and a device that had been offline the whole time still catches up.
-- Connect with a library of several hundred articles: the storage holds `ks-<gen>-s-…` and `ks-p-…` files, none above about 4 MiB, beside one
+- Connect with a library of several hundred articles: the storage holds `ks-<gen>-s-…` and `ks-p-…` files, none above about 8 MiB, beside one
   `ks-<gen>-b-…`. Connect a second, empty device: every article arrives, and the settings row shows that article text is being fetched.
 - On a device that has just received an article, open it before its text has arrived (stop the sync by going offline): the title shows
   with an explanation; go online and choose it again: the text appears.
