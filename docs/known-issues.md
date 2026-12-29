@@ -2169,7 +2169,7 @@ nothing better can be done in Keryx.
 
 **Status**: a base or segment deleted from the cloud storage by something other than Keryx (by hand, say), or lost by the storage.
 `Fixable with a redesign` covers the last item of the list only, the lost delta of a cloned database; the change in it can be missing from
-devices that join later. The rest is external.
+devices that join later, and from those that had not received it when it was lost. The rest is external.
 
 Once the deltas a base folded are deleted, the base and its segments are the only copy in the cloud. When one of them is lost, a device that
 merged it replaces the sync data after about a week ("Self-repair" in [sync-architecture.md](sync-architecture.md)), and every device
@@ -2181,15 +2181,22 @@ sends what it holds. What this cannot bring back, or not at once:
   or the mobile-data setting "Always";
 - where two copies of a cloned database (a restored backup, say) each sent a change under the same number, and one of the two files is lost
   after a base folded the other, a device that knows the folded one's name no more, and sees no base naming it, takes that base to hold the lost one.
+  It takes all of this: both copies sent at nearly the same time, each before it could see the other's file (else the later one notices the other
+  and takes a new sync identity first); the file was lost to something other than Keryx, before a base folded it; and no device that has the change
+  got to replace the sync data before the folded file, and then its name in the bases, were gone, being away or on a metered network only for
+  that long. Nothing tells the user, and the devices go on differing until the same item changes again.
 
 ### Workaround
 
-Restoring the file from the storage's trash within the week, where the storage has one, ends all of it.
+Restoring the file from the storage's trash within the week, where the storage has one, ends all of it. For the last item, resetting the cloud
+sync data does too, as long as a device that has the change still syncs: every device then sends all it holds.
 
 ### What a real fix would need
 
 A storage that keeps every file until Keryx deletes it. A change whose only copy is gone cannot be had back from anywhere else.
-For the last item, each device would have to remember, for every delta it merged, which bases did not hold it, even once the delta is deleted.
+For the last item, a device would have to take a delta for held only on evidence, not because a base's vector reaches its number: a base that
+names it, or one shown to have folded such a base (`BaseCoverage.dominates`). Lacking that for a week, it would join the same sync data anew, which sends
+only what the cloud does not have.
 
 ## Sync: a failed automatic sync is not tried again by itself
 
