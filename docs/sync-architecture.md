@@ -1481,7 +1481,10 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     has merged with what the listed deltas and the bases whose segments are all there hold (`DeltaSync.changesAreLost`), and
     replaces the generation once changes have been missing from every listing for `KS_DELTA_GRACE_MS` (7 days) by the server's clock
     (`ks_changes_lost_since`, dropped as soon as a listing shows them again), no listed base is of unknown coverage, and every file
-    that could hold them, asked for by name and by each revision known, is gone — a merged delta the listing stopped showing before a base held it included (`ks_unlisted_deltas`). Every device then sends all it holds into the
+    that could hold them, asked for by name and by each revision known, is gone — a merged delta the listing stopped showing before a base held it included (`ks_unlisted_deltas`). A delta
+    whose name is known (in `sync_applied` or `ks_unlisted_deltas`) is judged by that name, one merged past a gap in the numbers, beyond the cursor, too: a listed delta
+    of the same device and number is another file, a clone's, and makes up for nothing, and a base whose vector alone reaches the
+    number holds the delta only if the copy it folded is not known to be, or possibly, another one (`BaseCoverage.holds`). Every device then sends all it holds into the
     new generation. It does not judge while its own full send is unfinished, nor start on a network that forbids the full
     send. Changes that only devices no longer syncing hold do not come back; see [known-issues.md](known-issues.md).
   - **No false start.** A marker is positive evidence, and a marker is never deleted, so a listing that lags only

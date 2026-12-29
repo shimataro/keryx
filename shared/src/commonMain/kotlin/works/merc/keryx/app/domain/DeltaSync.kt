@@ -4175,12 +4175,8 @@ internal class DeltaSync(
         val segments = known.values.filter { it.name in listedBases }.flatMapTo(mutableSetOf()) { base ->
             base.parts.filterNot { (name, size) -> TransportFileName.parseSegment(name)?.let { listing.segments[it]?.size } == size }.keys
         }
-        // Deltas alone: a generation's first base has a number of the same count, and is there though its segment is gone.
-        val deltas = (appliedNames() + unlistedDeltas()).filter { name ->
-            TransportFileName.parse(name)?.let { it.kind == TransportFileKind.DELTA && (it.device to it.number) in missing } == true
-        }
         val candidates = UnreferencedFiles.decode(state(SYNC_STATE_KS_UNREFERENCED)).bases.filterKeys { it !in listedBases } +
-            (segments + deltas).associateWith { emptySet() }
+            (segments + missing.deltas).associateWith { emptySet() }
         for ((name, revs) in candidates) {
             currentCoroutineContext().ensureActive()
             when (lookUpCopies(cloud, name, revs, "that holds changes no listed file does")) {
@@ -4192,18 +4188,35 @@ internal class DeltaSync(
         return true
     }
 
+    /** The [deltas] whose changes are in no listed file, by name, and the [numbers], per device, of others whose name is not known any more. */
+    private class MissingChanges(val deltas: Set<String>, val numbers: Set<Pair<String, Long>>) {
+        fun isEmpty() = deltas.isEmpty() && numbers.isEmpty()
+    }
+
     /**
-     * The changes, as device and number of the delta, that this device has merged or sent and that neither a listed delta nor a
-     * whole base it knows ([Listing.isWhole]) holds. A base of an earlier format counts by the names it covers.
+     * The changes that this device has merged or sent and that neither a listed delta nor a whole base it knows
+     * ([Listing.isWhole]) holds. A delta whose name is known is judged by it ([deltasHeldByNone]), wherever its number is: a
+     * listed copy with the same number is another file with other changes, and one above a gap is past the cursor. The rest is
+     * judged by its number. A base of an earlier format counts by the names it covers.
      */
-    private fun missingChanges(listing: Listing): Set<Pair<String, Long>> {
+    private fun missingChanges(listing: Listing): MissingChanges {
         val bases = loadBases()
         val whole = listing.bases.keys.mapNotNull { bases[it.fileName] }.filter(listing::isWhole)
         val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.device to it.number }
         val merged = readMergedState().cursor + (deviceId() to lastSeq())
-        return merged.flatMapTo(mutableSetOf()) { (device, last) ->
+        val numbers = merged.flatMapTo(mutableSetOf()) { (device, last) ->
             val covered = whole.maxOfOrNull { it.vector[device] ?: 0L } ?: 0L
             ((covered + 1)..last).map { device to it }.filter { (_, seq) -> (device to seq) !in listed && whole.none { it.coversSeq(device, seq) } }
+        }
+        return MissingChanges(deltasHeldByNone(appliedNames() + unlistedDeltas(), listing, whole), numbers)
+    }
+
+    /** Those of [names] that are deltas [listing] does not show and whose changes none of the bases [whole] holds ([BaseCoverage.holds]). */
+    private fun deltasHeldByNone(names: Set<String>, listing: Listing, whole: List<BaseCoverage>): Set<String> {
+        val unlisted = names.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA && it !in listing.deltas }
+        return unlisted.groupBy { it.device to it.number }.values.flatMapTo(mutableSetOf()) { copies ->
+            val copyNames = copies.mapTo(mutableSetOf()) { it.fileName }
+            copies.filter { copy -> whole.none { it.holds(copy, copyNames - copy.fileName) } }.map { it.fileName }
         }
     }
 
@@ -5070,7 +5083,8 @@ internal class DeltaSync(
      * the transaction all the same.
      *
      * A delta whose name leaves `sync_applied` while no whole base known here holds its change is kept in
-     * [SYNC_STATE_KS_UNLISTED_DELTAS], until one does or a listing shows it again: it may only be missing from the listing, which
+     * [SYNC_STATE_KS_UNLISTED_DELTAS], until one does or a listing shows it again (that very file: another copy of its number
+     * makes up for nothing): it may only be missing from the listing, which
      * [changesAreLost] asks the storage about by that name. A sync that changes none of this writes nothing.
      */
     private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
@@ -5101,10 +5115,8 @@ internal class DeltaSync(
         }
         val whole = known.filter(listing::isWhole)
         val unlistedBefore = unlistedDeltas()
-        val unlisted = (unlistedBefore + stale).filterTo(mutableSetOf()) { name ->
-            val delta = TransportFileName.parse(name)?.takeIf { it.kind == TransportFileKind.DELTA } ?: return@filterTo false
-            name !in listed && whole.none { it.coversSeq(delta.device, delta.number) }
-        }
+        // Judged beside the names staying in `sync_applied`, which can be other copies of the same number.
+        val unlisted = deltasHeldByNone(applied + unlistedBefore, listing, whole).filterTo(mutableSetOf()) { it in unlistedBefore || it in stale }
         if (stale.isEmpty() && record == before && unlisted == unlistedBefore && settled(storedDeparture()).isEmpty()) return
         db.transaction {
             val departure = storedDeparture()

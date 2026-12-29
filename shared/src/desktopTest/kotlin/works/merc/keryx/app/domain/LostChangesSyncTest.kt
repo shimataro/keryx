@@ -245,4 +245,119 @@ internal class LostChangesSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(a.db.hasFeed("fLate"))
         assertNotEquals(g1, generationOf(cloud))
     }
+
+    /** x and its clone each sent a first delta, and [lost] of the two is gone. Returns a, which merged both, and the names of the lost and the other. */
+    private suspend fun TestScope.oneOfTwoClonesDeltasLost(cloud: FakeCloudStorage, lost: Int): Triple<SyncDevice, TransportFileName, TransportFileName> {
+        val a = folder("a$lost", cloud)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val x = ids()
+        val deltas = listOf("fx1", "fx2").map { cloud.plantDelta(g1, x, 1, feedRow(it)) }
+        now += 60_000
+        a.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(a))
+        cloud.files.remove(deltas[lost].fileName)
+        return Triple(a, deltas[lost], deltas[1 - lost])
+    }
+
+    /** A listed delta of the same device and number is another file, and makes up for nothing. */
+    @Test
+    fun aClonesDeltaDoesNotStandInForTheLostOneOfItsNumber() = slowTest {
+        for (lost in 0..1) {
+            val cloud = FakeCloudStorage()
+            val (a, _, _) = oneOfTwoClonesDeltasLost(cloud, lost)
+            val g1 = generationOf(cloud)
+            a.syncDaily(7)
+            assertEquals(g1, generationOf(cloud))
+            a.syncDaily(2)
+            assertNotEquals(g1, generationOf(cloud))
+            val c = folder("c$lost", cloud)
+            c.syncOk()
+            assertEquals(setOf("fx1", "fx2"), feedIds(c))
+        }
+    }
+
+    /** Nor does a base that folded the other one only, even once that is deleted and no base names it any more. */
+    @Test
+    fun aBaseThatFoldedTheOtherClonesDeltaDoesNotStandInForTheLostOne() = slowTest {
+        val cloud = FakeCloudStorage()
+        val (a, lost, other) = oneOfTwoClonesDeltasLost(cloud, 0)
+        val g1 = generationOf(cloud)
+        a.syncDaily(1)
+        cloud.plantBase(g1, other.device, emptyMap(), feedRow("fx2"), *TransportFixtures.chainedRows(other))
+        a.syncDaily(1)
+        assertTrue(lost.fileName in a.state(SYNC_STATE_KS_UNLISTED_DELTAS).orEmpty())
+        cloud.files.keys.filter { TransportFileName.parse(it)?.device == other.device }.forEach(cloud.files::remove)
+        cloud.plantBase(g1, other.device, mapOf(other.device to 1L), feedRow("fx2"))
+        a.syncDaily(8)
+        assertNotEquals(g1, generationOf(cloud))
+        val c = folder("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(c))
+    }
+
+    /** A clone's delta only the listing misses replaces nothing. */
+    @Test
+    fun aClonesDeltaOnlyTheListingMissesReplacesNothing() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val x = ids()
+        val hidden = listOf("fx1", "fx2").map { cloud.plantDelta(g1, x, 1, feedRow(it)).fileName }.first()
+        now += 60_000
+        a.syncOk()
+        a.cloudOverride = { MissingListing(cloud) { it == hidden } }
+        a.syncDaily(20)
+        assertEquals(g1, generationOf(cloud))
+    }
+
+    /** A delta merged past a gap is past the cursor, and made up for all the same. */
+    @Test
+    fun aLostDeltaMergedPastAGapIsMadeUpFor() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g1 = generationOf(cloud)
+        val second = cloud.plantDelta(g1, ids(), 2, feedRow("fx"))
+        a.syncDaily(20)
+        assertTrue(a.db.hasFeed("fx"))
+        assertEquals(0L, a.db.sync_bookkeepingQueries.cursorAll().executeAsList().singleOrNull { it.device == second.device }?.seq ?: 0L)
+        assertEquals(g1, generationOf(cloud), "the first, never merged here, is not this device's to make up for")
+        assertNull(a.state(SYNC_STATE_KS_CHANGES_LOST_SINCE))
+
+        cloud.files.remove(second.fileName)
+        a.syncDaily(7)
+        assertEquals(g1, generationOf(cloud))
+        a.syncDaily(2)
+        assertNotEquals(g1, generationOf(cloud))
+        val c = folder("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fx"))
+    }
+
+    /** Which bases hold a delta no listing shows: by name, or by a vector that stands for no other copy of its number. */
+    @Test
+    fun aVectorHoldsADeltaUnlessItStandsForAnotherCopy() {
+        val g = ids()
+        val x = ids()
+        fun delta(number: Long, hash: Char) = TransportFileName(g, TransportFileKind.DELTA, x, number, 1, hash.toString().repeat(12))
+        val (mine, other) = delta(1, 'a') to delta(1, 'b')
+        fun base(vector: Long, covered: Set<String> = emptySet(), forks: Set<String> = emptySet(), seen: Set<String> = emptySet()) = BaseCoverage(
+            name = TransportFileName(g, TransportFileKind.BASE, x, 1, 1, "c".repeat(12)).fileName, vector = mapOf(x to vector), chains = emptyMap(),
+            covered = (covered + forks).associateWith { 1L }, forks = forks, seen = seen.mapTo(mutableSetOf()) { SeenCopy(x, 1, it, "") },
+            checkpoints = emptySet(), createdAt = 1,
+        )
+        fun BaseCoverage.holdsMine(vararg others: TransportFileName) = holds(mine, others.mapTo(mutableSetOf()) { it.fileName })
+        assertTrue(base(1).holdsMine())
+        assertTrue(!base(0).holdsMine())
+        assertTrue(!base(1).holdsMine(other), "the vector may stand for the other")
+        assertTrue(base(2).holdsMine(delta(2, 'b')), "another number")
+        assertTrue(!base(1, seen = setOf(other.fileName)).holdsMine())
+        assertTrue(!base(1, covered = setOf(other.fileName)).holdsMine())
+        assertTrue(base(1, forks = setOf(other.fileName)).holdsMine(other), "the other is not the one on the chain")
+        for (named in listOf(base(0, covered = setOf(mine.fileName)), base(1, forks = setOf(mine.fileName)), base(1, seen = setOf(mine.fileName)))) {
+            assertTrue(named.holdsMine(other))
+        }
+    }
 }

@@ -176,6 +176,20 @@ data class BaseCoverage(
     fun coveredBefore(delta: TransportFileName, seen: ServerSeen, cutoff: Long): Boolean =
         impliesByVector(delta, seen) && delta.createdAt <= cutoff
 
+    /**
+     * Whether this base holds the changes of [delta], a file the listing in hand does not show; [others] are the other copies
+     * of its `(device, seq)` this device knows of and the listing does not show either (a cloned database writes such copies, each with changes of its own).
+     * A base naming the file does. One whose vector alone reaches it does, unless the copy the vector stands for is known to
+     * be, or may be, another: one it names on its chain, or one of [others] it does not name as a fork.
+     */
+    fun holds(delta: TransportFileName, others: Set<String>): Boolean {
+        if (delta.fileName in covered || delta.fileName in seenNames) return true
+        if (delta.number > (vector[delta.device] ?: 0L)) return false
+        fun isOther(name: String) = name != delta.fileName &&
+            TransportFileName.parse(name)?.let { it.device == delta.device && it.number == delta.number } == true
+        return (covered.keys + seenNames - forks).none(::isOther) && (others - forks).none(::isOther)
+    }
+
     /** Whether this base covers `(device, seq)` by any delta — for the receiving cursor and gaps. */
     fun coversSeq(device: String, seq: Long): Boolean =
         seq <= (vector[device] ?: 0L) || (device to seq) in explicitSeqs
