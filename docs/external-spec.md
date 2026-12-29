@@ -164,7 +164,7 @@ connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
   release's SHA-256 digest (EdDSA signature on macOS) before installation. Install forms the app
   cannot update in-place (deb/rpm/Snap on Linux, Google Play or F-Droid builds on Android) open the
   release page instead, and the in-app "check for update" is hidden when an app store (Google Play or an
-  F-Droid client) installed the app. The
+  F-Droid client Keryx recognizes) installed the app. The
   F-Droid build omits the feature altogether. See [background-update.md](background-update.md) and
   [SECURITY.md](../SECURITY.md).
 - Article list / article view (reader view). **Articles are marked as read the instant they are selected**. Marking unread is available; the reader toolbar's button is a read/unread toggle showing the article's state (a filled dot while unread), so a tap is visibly acknowledged even with the list out of sight. Where the reader is swiped between articles (§9), "selected" means the swipe comes to rest on an article; the neighbours the reader keeps ready stay unread until swiped to.

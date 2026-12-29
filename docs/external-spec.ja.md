@@ -151,7 +151,7 @@ RSS 2.0 / Atom 1.0（RSS 1.0/RDF も緩く解釈）。JSON Feed は α 以降。
   開く。ダウンロードとインストールは常に個別の明示的なユーザー操作であり、ダウンロードしたファイルは
   インストール前に GitHub リリースの SHA-256 ダイジェスト（macOS では EdDSA 署名）で検証する。
   その場で更新できないインストール形態（Linux の deb/rpm/Snap、Android の Google Play / F-Droid 版）は
-  リリースページを開き、アプリストア（Google Play や F-Droid クライアント）からインストールした場合はアプリ内の
+  リリースページを開き、アプリストア（Google Play や、Keryx が認識する F-Droid クライアント）からインストールした場合はアプリ内の
   「アップデートを確認」を表示しない。F-Droid 版は
   この機能自体を持たない。詳細は
   [background-update.ja.md](background-update.ja.md) と [SECURITY.ja.md](../SECURITY.ja.md) を参照。
