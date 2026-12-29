@@ -120,7 +120,7 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   (`<name>.part`, also as soon as the download fails, `downloadAndValidateUnchecked`) and an unpacked file that was not
   valid (`downloadAndValidate`, and before it is downloaded again: `validCached`, `downloadAndValidateUnchecked`), and the downloads a batch of delta
   downloads that was cancelled leaves (`fetchDeltas`); the local copy of the pointer, once downloaded or written
-  (`downloadPointer`, `withPointerFile`); the unpacked copy a resumed send's saved file is checked through
+  (`downloadPointer`, `withPointerFile`), and that of a damaged body file's marker (`markUnusable`); the unpacked copy a resumed send's saved file is checked through
   (`pendingFileMatches`); a send's exported file (also one with no rows, committed without an upload) and a
   saved file that could not be written (`sendDeltas`, `recordAndUpload`); a first base's snapshot, segments and directory
   (`sendFirstBase`); body files downloaded or being built (`BodyFetcher`, `BodyUploader`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
@@ -221,7 +221,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, and `CloudDownloadNotSavedException`: a download this device could not write to its disk, both shown as any storage error), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, and `CloudDownloadNotSavedException`: a download this device could not write, unpack or check, both shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
@@ -266,7 +266,8 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     `data/cloud`). Rate-limit and transient retries are counted separately.
   - **A download that cannot be saved, every provider** (`data/cloud/CloudFileTransfer.kt`): a failure to open or write the destination file (a
     full disk, say) is an `IOException` as a dropped connection is, but becomes `CloudDownloadNotSavedException` where the file is written, and is not
-    retried within the operation. It is a `CloudStorageException` with no `ErrorKind` of its own; only an opened article's text tells it apart (`BodyProblem.LOCAL_FAULT`).
+    retried within the operation; so does a download this device then fails to unpack or check. It is a `CloudStorageException` with no `ErrorKind` of its own, told apart in two places: an opened
+    article's text (`BodyProblem.LOCAL_FAULT`), and the count of failed downloads, which must not take a sound file for one that cannot be had (`FailedDownloads`).
   - **How long a transfer may take, every provider** (`data/cloud/CloudFileTransfer.kt`): the 60 s request timeout holds
     for every request except those that carry the contents of a sync data file (a delta, a base, a pre-delta database),
     which can be hundreds of megabytes. Those may take up to `CLOUD_TRANSFER_TIMEOUT_MS` (1 h) as long as data keeps

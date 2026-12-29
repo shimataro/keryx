@@ -434,14 +434,13 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     once on Google Drive whose pointer writes both pass (the later one overwriting the earlier unnoticed,
     `FakeCloudStorage.skipNextRevisionCheck`; the earlier repair, a join of its generation and a change sent there forced
     from the same hook), the later pointer naming no replaced generation, so the earlier repair's device
-    receives the change from its generation and marks it before moving, and a device joining later gets the change
+    receives the change from its generation before moving and retires it by its receipt, and a device joining later gets the change
     though its sender never synced again; a pointer re-created once more repaired again; an automatic sync on a metered network stopping before the
     repair with the cloud untouched (and the next one there not listing at all), then repairing once unrestricted; a
     generation known to be retired only from `ks_retire_lost` repaired; a lost
     generation whose marker the same sync places, hidden from that sync's listing (`listingDelay`), kept in
     `ks_retire_lost` while the pointer names it — so repaired rather than rejoined — and forgotten by the sync after; the replaced generation kept until
-    exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (the repair's own
-    marker removed), the sync in which they may go ending the device's receiving from them and the next deleting them; and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
+    exactly 30 days after the repair's pointer write while its only listed marker is long past 30 days (a repair places none), the sync in which they may go ending the device's receiving from them and the next deleting them; and a repair's pointer write failing without a conflict failing the sync, the next sync dropping the
     pending record and repairing again; at most 50 deletions per sync, the next sync going on after the last name tried, so names
     whose delete keeps failing at the start of the order do not keep the rest from being deleted; nothing deleted from a listing that reports no server-side age at all (neither the
     markers' nor the archives'). Guards and costs carried
@@ -616,7 +615,7 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     counted as received only once whole; a stop between segments. `BodyFetchSyncTest`: visible articles only, bodies in pieces, a
     file gone or damaged, a metered network, a disconnect meanwhile, an opened article beside a running sync.
   - Folding and deleting (`FoldSyncTest`, `UnreferencedFilesTest`): nothing unchanged downloaded or uploaded; small segments joined, all
-    rewritten, body files repacked, and replaced when lost or damaged; no segment or body file deleted while anything may name it.
+    rewritten, body files repacked, and replaced when lost or damaged, no text of a damaged one lost whichever moment a fold is stopped at; no segment or body file deleted while anything may name it.
   - Changes gone from the cloud (`LostChangesSyncTest`): a generation that lost a base or a segment replaced after a week, by one device
     when two find it at once; never on a listing's word alone, nor while a base's coverage is unknown.
   - The bodies of hidden articles (`HiddenArticleBodySyncTest`): a body stays in the cloud however long ago its article was deleted, and

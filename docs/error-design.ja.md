@@ -112,8 +112,7 @@
   （`receiveBeforeLeaving`）。受信が終わらなかったときの受信の畳み込みファイル（`ks-receive.db`、`receive`）。ダウンロードの途中のファイル
   （`<name>.part`。ダウンロードが失敗した時点でも消す、`downloadAndValidateUnchecked`）と、有効でなかった展開ファイル
   （`downloadAndValidate`。もう一度ダウンロードする前にも消す、`validCached`、`downloadAndValidateUnchecked`）、キャンセルされたデルタの一括ダウンロードが
-  残したダウンロード（`fetchDeltas`）。ダウンロードした、または書き込んだポインタのローカルのコピー（`downloadPointer`、
-  `withPointerFile`）。再開する送信の保存ファイルを確かめるための展開コピー（`pendingFileMatches`）。送信の書き出した
+  残したダウンロード（`fetchDeltas`）。ダウンロードした、または書き込んだポインタのローカルのコピー（`downloadPointer`、`withPointerFile`）と、壊れた本文ファイルの印の手元のコピー（`markUnusable`）。再開する送信の保存ファイルを確かめるための展開コピー（`pendingFileMatches`）。送信の書き出した
   ファイル（行がなく、アップロードせずにコミットするものも含む）と、書き込めなかった保存ファイル（`sendDeltas`、`recordAndUpload`）。最初のベースのスナップショット・区分・
   目録（`sendFirstBase`）。ダウンロードした、または作っている本文ファイル（`BodyFetcher`、`BodyUploader`）。畳み込みの
   ファイル（`buildBase`）。DB アクセスではないが、同じ判断である:
@@ -210,7 +209,7 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 - 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
-  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`CloudDownloadNotSavedException`: この端末のディスクに書き込めなかったダウンロード。後の 2 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
+  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`CloudDownloadNotSavedException`: この端末で書き込み、展開、検査ができなかったダウンロード。後の 2 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
   `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
 - `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に
@@ -263,7 +262,8 @@ sealed class KeryxException(message: String) : Exception(message) {
     回数を別に数える。
   - **保存できないダウンロード（全プロバイダー共通）**（`data/cloud/CloudFileTransfer.kt`）: 保存先のファイルを開く、または書き込むときの失敗
     （ディスクが一杯など）は、接続の切断と同じ `IOException` だが、書き込む箇所で `CloudDownloadNotSavedException` にし、操作の中で再試行しない。
-    `CloudStorageException` の一種で、専用の `ErrorKind` はない。区別するのは開いた記事の本文だけである（`BodyProblem.LOCAL_FAULT`）。
+    `CloudStorageException` の一種で、専用の `ErrorKind` はない。ダウンロードした後にこの端末が展開や検査に失敗したときも同じである。区別するのは 2 か所で、
+    開いた記事の本文（`BodyProblem.LOCAL_FAULT`）と、ダウンロードの失敗の回数（健全なファイルを「取得できない」とみなさないため。`FailedDownloads`）である。
   - **転送にかけてよい時間（全プロバイダー共通）**（`data/cloud/CloudFileTransfer.kt`）: 60 秒のリクエストタイムアウトは、
     同期データのファイル（差分、ベース、差分同期以前のデータベース）の中身を運ぶリクエストを除く、すべてのリクエストに
     適用する。これらのファイルは数百 MB になりうるので、データが動いている限り `CLOUD_TRANSFER_TIMEOUT_MS`（1 時間）まで

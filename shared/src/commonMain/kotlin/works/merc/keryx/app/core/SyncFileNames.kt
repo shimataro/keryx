@@ -81,7 +81,7 @@ internal object SyncFileNames {
 
     /**
      * Whether [name] is a retirement marker of this build's form that names the generation which replaced the retired
-     * one (`ks-<gen>-<new>-v4-retired.json`, placed for a generation a reset or a self-repair replaced), as opposed to the
+     * one (`ks-<gen>-<new>-v4-retired.json`, placed for a generation a reset replaced), as opposed to the
      * fixed form `ks-<gen>-v4-retired.json`, an earlier build's form, or no marker at all.
      */
     fun isReplacedFormMarker(name: String): Boolean =

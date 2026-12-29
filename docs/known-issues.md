@@ -1128,14 +1128,14 @@ listing's server time alone, and the remaining bases dated by a clock running be
 
 **Triage**: `Expires over time`
 
-**Status**: fixed in this version; it remains while a device on v0.30.0 or earlier syncs.
+**Status**: not fixed on this side — it lives in v0.30.0 and earlier, and ends once every device is updated.
 
 Up to v0.30.0, renaming, moving, reordering, unsubscribing or resubscribing a feed also moved `feeds.updated_at`, the
 stamp of the feed's URL, site URL, title, description and favicon URL. When another device had stored a newer URL or
 title that the editing device had not received yet, the edit made the old values win on every device. A later refresh
 that meets the redirect or the changed title again repairs it, unless the old URL no longer redirects.
 
-This version moves that stamp only when one of those values changes. What an earlier build has already stamped cannot be
+Later builds move that stamp only when one of those values changes. What an earlier build has already stamped cannot be
 told from a real content change, so the only remedy is to update every device.
 
 ## Delta sync: a row's search tokens are not replaced when its text changes
@@ -2135,14 +2135,17 @@ parts through the other providers' upload sessions too, while keeping the create
 
 **Triage**: `Not fixable (external)`
 
-**Status**: a storage refusing its own file is outside Keryx; the change in the file is lost only in the last case below.
+**Status**: a storage refusing its own file is outside Keryx; the change in the file is lost only where the generation
+already had a retirement marker (below), or when the file is removed by hand.
 
 A device leaves a generation only once it has received its files ("Never pointed at again" in
 [sync-architecture.md](sync-architecture.md)). When the cloud storage lists a file but refuses its download every time:
 
-- in the generation in use, every sync that needs the file fails until the sync data is reset, or the file removed by hand. The
-  reset waits like any leaving, below, so it has to be tried again: at least 3 times, over 24 hours;
-- while the generation is being left or repaired, every sync fails for about a day (3 syncs and 24 hours). Unsent changes stay
+- in the generation in use, every sync that needs the file fails until the sync data is reset, or the file removed by hand. A
+  reset of it does not ask for the file, unless this device lacks an article's text and the file may tell where that is; it then has to be tried again
+  for about a day, as below;
+- while the generation is being left or repaired, every sync fails for about a day (3 syncs and 24 hours; a few days when
+  many files are refused and an article's text is looked for in them). Unsent changes stay
   on the device meanwhile, and the other files are received;
 - afterwards the old generation's files, and body files nothing names, are not deleted while the refused file is there, since
   its change may be in no other place. Resetting does not help: removing the file by hand does, and gives up its change;
@@ -2169,7 +2172,7 @@ sends what it holds. What this cannot bring back, or not at once:
 - where every device syncs automatically on a metered network only, the replacement, a full send, waits for another network, a manual sync,
   or the mobile-data setting "Always".
 
-Restoring the file from the storage's trash within the week ends all of it.
+Restoring the file from the storage's trash within the week, where the storage has one, ends all of it.
 
 ## Sync: a failed automatic sync is not tried again by itself
 
@@ -2180,12 +2183,12 @@ Restoring the file from the storage's trash within the week ends all of it.
 ### Symptom
 
 An automatic sync that fails for a passing reason, a dropped connection say, is not repeated on a timer. The next one comes with the next
-change, the next periodic refresh, leaving the app, or the next start. With the refresh interval set to "Manual only" there is no periodic
+change, the next periodic refresh, leaving the app, or the next start. With the refresh interval set to "Manual" there is no periodic
 one, so on a desktop left running, the last changes can stay unsent, and those of other devices unreceived, until the user does something.
 
 ### Workaround
 
-"Sync now", or a refresh interval other than "Manual only".
+"Sync now", or a refresh interval other than "Manual".
 
 ### What a real fix would need
 
