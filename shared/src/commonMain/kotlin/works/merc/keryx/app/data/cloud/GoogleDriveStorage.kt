@@ -6,17 +6,24 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
+import kotlinx.io.IOException
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -335,7 +342,7 @@ class GoogleDriveStorage(
             val response = postCreate(token, name, sourcePath, reservedId)
             if (response.status == HttpStatusCode.Conflict) return@withToken Result.Ok(ReservedCreate.ReservationUsed)
             if (!response.status.isSuccess()) return@withToken mapError(response)
-            val created = parseDriveFile(response.bodyAsText()).valueOrElse { return@withToken it }
+            val created = createdFile(token, name, response).valueOrElse { return@withToken it }
             resolveCreateRace(token, name, created).map { ReservedCreate.Created(it) }
         }
     }
@@ -570,25 +577,97 @@ class GoogleDriveStorage(
         listFilesByName(token, name).map { files -> files.minByOrNull { it.id } }
 
     /**
-     * Creates the file in appDataFolder via a multipart/related upload (metadata + media), under the pre-generated id
-     * [reservedId] when given. Returns the created file's id and version.
+     * Creates the file in appDataFolder ([postCreate]), under the pre-generated id [reservedId] when given. Returns the
+     * created file's id and version.
      */
     private suspend fun createFile(token: String, name: String, sourcePath: String, reservedId: String? = null): Result<DriveFile> {
         val response = postCreate(token, name, sourcePath, reservedId)
         if (!response.status.isSuccess()) {
             return mapError(response)
         }
-        return parseDriveFile(response.bodyAsText())
+        return createdFile(token, name, response)
     }
 
-    /** [createFile]'s request — the multipart `files.create` — answered as it came. */
+    /**
+     * The file a successful [postCreate] [response] names. That a resumable upload's last response honours the `fields` its
+     * session was started with is not documented, so a response without the version has the file read by its id instead.
+     */
+    private suspend fun createdFile(token: String, name: String, response: HttpResponse): Result<DriveFile> {
+        val obj = json.parseToJsonElement(response.bodyAsText()) as? JsonObject
+            ?: return Result.Err(CloudStorageException("Malformed file metadata response"))
+        val id = obj["id"]?.jsonPrimitive?.content
+        if (id == null || obj["version"] != null) return parseDriveFile(obj)
+        val read = getFileById(token, id, name).valueOrElse { return it }
+        return read?.let { Result.Ok(it) } ?: Result.Err(CloudStorageException("Created file disappeared immediately"))
+    }
+
+    /**
+     * [createFile]'s request — `files.create` — answered as it came: a multipart upload, or a resumable one for a file larger
+     * than Drive documents for a multipart upload ([MULTIPART_MAX_BYTES]).
+     */
     private suspend fun postCreate(token: String, name: String, sourcePath: String, reservedId: String?): HttpResponse {
-        val boundary = "keryx-${Random.nextLong().toULong()}"
         val metadata = buildJsonObject {
             reservedId?.let { put("id", it) }
             put("name", name)
             putJsonArray("parents") { add(APP_DATA_FOLDER) }
         }.toString()
+        val size = SystemFileSystem.metadataOrNull(Path(sourcePath))?.size ?: 0L
+        return if (size > MULTIPART_MAX_BYTES) {
+            postResumable(token, name, sourcePath, metadata, size)
+        } else {
+            postMultipart(token, name, sourcePath, metadata)
+        }
+    }
+
+    /**
+     * Creates the file through a resumable upload session ("Perform a resumable upload" in
+     * https://developers.google.com/workspace/drive/api/guides/manage-uploads): one request starts the session with the
+     * [metadata], a second sends the whole file of [size] bytes to it. An interrupted upload is not resumed: the file is sent
+     * again from its start, by the next sync like any failed write. Answers with whichever request failed, or the last one.
+     */
+    private suspend fun postResumable(token: String, name: String, sourcePath: String, metadata: String, size: Long): HttpResponse {
+        val content = FileUploadContent(sourcePath)
+        val started = client.post("$uploadBase/files") {
+            bearerAuth(token)
+            url {
+                parameters.append("uploadType", "resumable")
+                parameters.append("fields", "id,version")
+            }
+            header("X-Upload-Content-Type", content.contentType.toString())
+            header("X-Upload-Content-Length", size)
+            contentType(ContentType.Application.Json)
+            setBody(metadata)
+        }
+        if (!started.status.isSuccess()) return started
+        val session = sessionUrl(started)
+        return uploadFile(name, content) { body ->
+            try {
+                client.put(session) {
+                    bearerAuth(token)
+                    body()
+                }
+            } catch (e: IOException) {
+                // Not passed on as it is: the message of a timeout holds the URL ([sessionUrl]).
+                throw IOException("Sending the file to its upload session failed (${e::class.simpleName})")
+            }
+        }
+    }
+
+    /**
+     * The session URL [started] answered with, which the access token and the user's data go to: refused unless it is Drive's
+     * own. The URL alone lets whoever has it write to the session, so it is neither logged nor put into a message.
+     */
+    private fun sessionUrl(started: HttpResponse): Url {
+        val url = started.headers[HttpHeaders.Location]?.let { runCatching { Url(it) }.getOrNull() }
+        if (url == null || url.protocol != URLProtocol.HTTPS || url.host != UPLOAD_HOST || url.port != URLProtocol.HTTPS.defaultPort) {
+            throw CloudStorageException("$PROVIDER_NAME answered with no usable upload session")
+        }
+        return url
+    }
+
+    /** Creates the file with its [metadata] and contents in one multipart/related request. */
+    private suspend fun postMultipart(token: String, name: String, sourcePath: String, metadata: String): HttpResponse {
+        val boundary = "keryx-${Random.nextLong().toULong()}"
         val opening = buildString {
             append("--").append(boundary).append("\r\n")
             append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
@@ -717,6 +796,12 @@ class GoogleDriveStorage(
     }
 
     private companion object {
+        /** The largest file created in one request: "5 MB or less" is what Drive documents for a multipart upload. */
+        const val MULTIPART_MAX_BYTES = 5_000_000L
+
+        /** The host of [uploadBase], the only one an upload session may be on. */
+        const val UPLOAD_HOST = "www.googleapis.com"
+
         const val APP_DATA_FOLDER = "appDataFolder"
 
         /** The version [reserveCreate]'s rev carries: no file exists under the id yet, so it has none of its own. */

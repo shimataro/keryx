@@ -49,6 +49,10 @@ import kotlinx.serialization.json.putJsonArray
  *   and its metadata, in a single request" — https://developers.google.com/workspace/drive/api/reference/rest/v3/files/create),
  *   placed in the app-data folder by `parents: ["appDataFolder"]`
  *   (https://developers.google.com/workspace/drive/api/guides/appdata).
+ * - The same create as a resumable upload ("Perform a resumable upload" in the manage-uploads guide):
+ *   `POST /upload/drive/v3/files?uploadType=resumable` with the metadata answers `200 OK` with an empty body and the session's
+ *   URL in `Location`; a `PUT` of the whole file to that URL creates it. Which of the two requests answers an id in use with
+ *   the 409 is not documented; here it is the second. A `PUT` to an unknown session is a 404.
  * - `files.list` with `spaces=appDataFolder` (the same appdata guide), and a `q` of `trashed = false`, optionally
  *   with `name = '<name>' and`. Its lag is emulated by [hideFromListings] (every copy of a name) and
  *   [hideIdFromListings] (one copy).
@@ -111,6 +115,25 @@ internal class DriveEmulator {
      * the request: it is carried out only at [landDelayedCreates].
      */
     var delayCreate: (name: String) -> Boolean = { false }
+
+    /** The two requests of a resumable create. */
+    enum class ResumableStep { START, CONTENT }
+
+    /**
+     * When it returns an answer for a request of a resumable create, that request is answered with it and not carried out:
+     * a status, and the error's `reason`.
+     */
+    var refuseResumable: (ResumableStep) -> Pair<HttpStatusCode, String>? = { null }
+
+    /** What a resumable create's first request answers as `Location`, given the session's own URL; `null` leaves it out. */
+    var sessionLocation: (url: String) -> String? = { it }
+
+    /** When true, a create's answer leaves out the file's `version`. */
+    var createOmitsVersion = false
+
+    /** The metadata of the resumable creates started and not completed, by session id. */
+    private val sessions = mutableMapOf<String, JsonObject>()
+    private var nextSession = 1
 
     /** The creates [delayCreate] held back, each carrying itself out and answering the name it created, or `null`. */
     private val delayedCreates = mutableListOf<() -> String?>()
@@ -242,7 +265,9 @@ internal class DriveEmulator {
                     }
                 }
             }
-            request.method == HttpMethod.Post && path == "/upload/drive/v3/files" -> create(request)
+            request.method == HttpMethod.Post && path == "/upload/drive/v3/files" ->
+                if (params["uploadType"] == "resumable") startResumable(request) else create(request)
+            request.method == HttpMethod.Put && path == "/upload/drive/v3/files" -> completeResumable(request)
             request.method == HttpMethod.Patch && path.startsWith("/upload/drive/v3/files/") -> {
                 val file = files[path.removePrefix("/upload/drive/v3/files/")] ?: return notFound(path)
                 if (params["uploadType"] != "media") return error(HttpStatusCode.BadRequest, "badRequest", "uploadType")
@@ -274,7 +299,27 @@ internal class DriveEmulator {
         val boundary = request.body.contentType?.parameter("boundary")
             ?: return error(HttpStatusCode.BadRequest, "badRequest", "No multipart boundary")
         val (metadataPart, media) = multipartParts(request.body.toByteArray(), boundary)
-        val metadata = json.parseToJsonElement(metadataPart.decodeToString()) as JsonObject
+        return createFrom(json.parseToJsonElement(metadataPart.decodeToString()) as JsonObject, media)
+    }
+
+    /** The first request of a resumable create: keeps the metadata and answers with the session's URL. */
+    private suspend fun MockRequestHandleScope.startResumable(request: HttpRequestData): HttpResponseData {
+        refuseResumable(ResumableStep.START)?.let { (status, reason) -> return error(status, reason, reason) }
+        val session = "session${nextSession++}"
+        sessions[session] = json.parseToJsonElement(request.body.toByteArray().decodeToString()) as JsonObject
+        val location = sessionLocation("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=$session")
+        return respond(ByteArray(0), HttpStatusCode.OK, if (location == null) headersOf() else headersOf(HttpHeaders.Location, location))
+    }
+
+    /** The second: the whole file, which creates it. */
+    private suspend fun MockRequestHandleScope.completeResumable(request: HttpRequestData): HttpResponseData {
+        refuseResumable(ResumableStep.CONTENT)?.let { (status, reason) -> return error(status, reason, reason) }
+        val metadata = sessions.remove(request.url.parameters["upload_id"]) ?: return error(HttpStatusCode.NotFound, "notFound", "No such session")
+        return createFrom(metadata, request.body.toByteArray())
+    }
+
+    /** What every kind of create does once the server has its [metadata] and [media]. */
+    private fun MockRequestHandleScope.createFrom(metadata: JsonObject, media: ByteArray): HttpResponseData {
         val parents = (metadata["parents"] as? JsonArray)?.map { it.jsonPrimitive.content }
         if (parents != listOf(APP_DATA)) return error(HttpStatusCode.BadRequest, "badRequest", "parents")
         val name = metadata["name"]?.jsonPrimitive?.content ?: return error(HttpStatusCode.BadRequest, "badRequest", "name")
@@ -304,7 +349,9 @@ internal class DriveEmulator {
         }
         val file = store(id, name, media)
         createAttempts += CreateAttempt(name, requestedId, HttpStatusCode.OK)
-        return done(DriveRequest(Kind.CREATE, name)) { okJson(metadataOf(file)) }
+        return done(DriveRequest(Kind.CREATE, name)) {
+            okJson(if (createOmitsVersion) JsonObject(metadataOf(file) - "version") else metadataOf(file))
+        }
     }
 
     private fun store(id: String, name: String, content: ByteArray): DriveFile {

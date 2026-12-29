@@ -287,6 +287,11 @@ reservation with no name lookup first, answering "in use" (Drive's 409) once a c
 deleted (the emulator's documented assumption), losing to a lower-id file of the name (its own file deleted, a conflict),
 and failing as a storage error otherwise; the emulator carrying out a delayed create later unless its id is in use by
 then; the emulator refusing `generateIds` outside the app-data space; and Dropbox, OneDrive and Nextcloud reserving nothing, with no request
+- Google Drive's resumable create (`GoogleDriveResumableUploadTest.kt`, against `DriveEmulator`): a file of 5,000,000 bytes going in one request and one a byte
+  larger through a session, whole and with the long transfer timeout; an answer without the version having the file read by its id; a failure of either of
+  the two requests mapped like any other (a full storage, sign-in, a 5xx, a 404, a 308) and not retried, but for a rate limit, which starts a new session; a
+  session URL that is missing, relative, not HTTPS, or on another host or port refused before anything is sent to it, and never in an error's message; a lost
+  answer not doubling the file; a reserved id sent with the start; and the lower id staying of two files created at once
 - `CloudStorage.rename` per provider (`DropboxStorageTest.kt`/`GoogleDriveStorageTest.kt`/`OneDriveStorageTest.kt`, including the destination-conflict and absent-source cases) and `core/CloudBackupPathTest.kt` for the archive name the pre-delta migration uses (the UTC-formatted stamp and the
   archive's id, two archives of one second named apart, an id that is not a lowercase UUID refused), and
   for telling an archive name's form (`cloudBackupForm`: `CURRENT` for the `keryx-archive-<stamp>-<id>` names this
@@ -838,7 +843,7 @@ Delta sync (see "Sync Flow" in [sync-architecture.md](sync-architecture.md)) is 
 - Star an article and sync both devices once, so both hold the star; then — before either syncs again — unstar it on device A and unstar-then-star it on device B, and sync both twice: both end up starred (the later action wins). This presumes the two devices' clocks are roughly in sync — each device stamps `starred_at` from its own clock and the merge keeps the greater stamp, so enough clock skew reverses the winner. An operation that does not change the value writes nothing (the star updates are guarded on the state changing), so the initial state must make both devices' operations real changes.
 - Connect a third, freshly installed device: it downloads one `ks-<gen>-b-…` base plus the deltas after it — not every delta ever written — and its first upload is small.
 - Make enough changes to pass the fold threshold (or lower `KS_COMPACT_MIN_DELTAS` in a debug build): a new base appears; a week later (or with `KS_DELTA_GRACE_MS` lowered) the deltas it covers are deleted, and a device that had been offline the whole time still catches up.
-- Connect with a library of several hundred articles: the storage holds `ks-<gen>-s-…` and `ks-p-…` files, none above about 4 MiB, beside one
+- Connect with a library of several hundred articles: the storage holds `ks-<gen>-s-…` and `ks-p-…` files, none above about 8 MiB, beside one
   `ks-<gen>-b-…`. Connect a second, empty device: every article arrives, and the settings row shows that article text is being fetched.
 - On a device that has just received an article, open it before its text has arrived (stop the sync by going offline): the title shows
   with an explanation; go online and choose it again: the text appears.

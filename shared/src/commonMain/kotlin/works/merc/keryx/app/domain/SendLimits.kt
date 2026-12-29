@@ -13,7 +13,7 @@ import works.merc.keryx.app.platform.Gzip
 data class SendLimits(
     val packed: Long = KS_SEND_MAX_GZ_BYTES,
     val unpacked: Long = KS_SEND_MAX_BYTES,
-    val inlineBody: Long = unpacked / 4,
+    val inlineBody: Long = unpacked / 8,
 ) {
     /** The most bytes of rows a delta is begun with. The file is larger than its rows: pages are not full, and the feeds and tags have indexes. */
     val mostRowBytes: Long get() = unpacked / 4 * 3

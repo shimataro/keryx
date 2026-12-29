@@ -24,12 +24,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Every OS additionally runs createDistributable + native packaging below, so this matches the
     # 30 min budget release.yml's packaging jobs use.
-    # Windows gets 45: its runner runs the file-database sync tests far slower than the others (before
+    # Windows gets 75: its runner runs the file-database sync tests far slower than the others (before
     # the "Speed up temp-file I/O (Windows)" step below, :shared's desktop tests took about 42 minutes
-    # there against under 3 on ubuntu-latest, which overran this budget).
-    # ubuntu-latest gets 45 too: it alone runs the whole `build` (the Android flavors, R8 and lint included), and its
+    # there against under 3 on ubuntu-latest). With that step the whole step takes about 25 to 40 minutes, but
+    # runners differ in disk speed by about half, and a slow one was cut off at 45 with about 40% of the tests to go.
+    # ubuntu-latest gets 45: it alone runs the whole `build` (the Android flavors, R8 and lint included), and its
     # runners differ in speed by about half, so a slow one was cut off at 30 while packaging, with every test passed.
-    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'ubuntu-latest') && 45 || 30 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || matrix.os == 'ubuntu-latest' && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
