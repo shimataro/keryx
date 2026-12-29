@@ -56,7 +56,7 @@ class CloudStorageFullException(message: String) : CloudStorageException(message
 class CloudDownloadTooLargeException(message: String, val rev: String? = null) : CloudStorageException(message)
 
 /**
- * A download could not be written on this device (a full disk, say), however well the connection does. To the user of a sync
+ * A download could not be written, unpacked or checked on this device (a full disk, say), however well the connection does. To the user of a sync
  * an ordinary storage error; told apart so that fetching an opened article's text does not blame the connection
  * (`domain/BodyFetcher`).
  */

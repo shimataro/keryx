@@ -434,11 +434,13 @@ class CacheCleanupSyncTest {
 
         b.start()
 
-        assertTrue(b.sync.state(SYNC_STATE_KS_GENERATION) != generation, "b was meant to replace the generation")
+        assertEquals(ErrorKind.CLOUD_STORAGE, b.sync.repo.lastSyncError.value, "the repair waits for its receive")
+        assertEquals(generation, b.sync.state(SYNC_STATE_KS_GENERATION))
         assertEquals(ARTICLES, b.alive())
         assertNull(b.lastCleanup())
 
         b.start()
+        assertTrue(b.sync.state(SYNC_STATE_KS_GENERATION) != generation, "b was meant to replace the generation")
         assertEquals(ARTICLES, b.alive(), "what a sent has arrived by now")
         assertEquals(now, b.lastCleanup())
     }

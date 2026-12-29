@@ -1226,7 +1226,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * before leaving. Every listing of that sync shows A alone (B hidden from listings), and right after the receive
      * before leaving's listing A is deleted and the name hidden from name lookups: A's download fails and its fallback
      * finds nothing, but B — moved by the join from the record of g1 to the departure copies — is found by its id, so
-     * the delta is not taken as gone. The repair completes, a records B again for the unseen delta, and once B is shown
+     * the delta is not taken as gone and the sync fails, a staying in g1. The next sync, whose listing shows neither copy, completes the repair, a records B again for the unseen delta, and once B is shown
      * the trailing receive merges it.
      */
     @Test
@@ -1257,8 +1257,13 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             false
         }
         now += 60_000
-        a.syncOk()
+        assertIs<Result.Err>(a.repo.sync(), "a listed file that could not be downloaded keeps a in g1 for now")
         assertEquals(2, listingsInG1, "the sync's listing and its receive before leaving's")
+        assertEquals(g1, a.state(SYNC_STATE_KS_GENERATION))
+        assertFalse(late in trailing(a)[g1].orEmpty(), "not taken as gone: ${trailingFull(a)}")
+        // No listing shows the file any more.
+        now += 60_000
+        a.syncOk()
         val fresh = checkNotNull(a.state(SYNC_STATE_KS_GENERATION))
         assertTrue(fresh != g1 && fresh != g2, "a replaced g1: $fresh")
         assertFalse(a.db.hasFeed("fLate"))
@@ -1785,7 +1790,8 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
      * g1 retired and leaves it again after receiving from it: that receive's listing shows A again (B hidden from
      * listings), and right after it A is deleted and X's name hidden from name lookups, so A's download fails and its
      * fallback finds nothing — but B, recorded by the ordinary receive in the rejoined g1, is found by its id, so X is not
-     * taken as gone: the leaving join records B for the unseen X, and once B is shown the trailing receive merges it.
+     * taken as gone: the sync fails, c staying in g1. The next one, whose listing no longer shows X, leaves g1, its join
+     * recording B for the unseen X, and once B is shown the trailing receive merges it.
      */
     @Test
     fun aRejoinedGenerationsOrdinaryReceiveRecordsTheCopiesOfItsKnownFilesForTheSelfRepair() = slowTest {
@@ -1861,8 +1867,12 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
             false
         }
         now += 60_000
-        c.syncOk()
+        assertIs<Result.Err>(c.repo.sync(), "a listed file that could not be downloaded keeps c in g1 for now")
         assertEquals(2, listingsInG1, "the sync's listing and its receive before leaving's")
+        assertEquals(g1, c.generation())
+        // No listing shows X any more.
+        now += 60_000
+        c.syncOk()
         val fresh = c.generation()
         assertTrue(fresh != g1 && fresh != g2, "c replaced g1: $fresh")
         assertFalse(c.db.hasFeed("fX"))

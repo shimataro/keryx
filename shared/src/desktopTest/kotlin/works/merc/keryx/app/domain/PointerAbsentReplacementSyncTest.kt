@@ -699,7 +699,7 @@ internal class PointerAbsentReplacementSyncTest : StaleCloudFilesSyncTestBase() 
         assertEquals(namesBefore, cloud.names(), "nothing written to the cloud")
         assertEquals(r.g2, r.b.generation(), "b stays in g2")
         assertNull(r.b.state(SYNC_STATE_KS_RETIRE_LOST))
-        assertFalse(r.b.db.hasFeed("fdLast"))
+        assertTrue(r.b.db.hasFeed("fdLast"), "the files that did arrive are merged all the same")
 
         now += 60_000
         r.b.syncOk()

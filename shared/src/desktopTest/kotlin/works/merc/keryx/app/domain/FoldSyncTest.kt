@@ -9,6 +9,7 @@ import works.merc.keryx.app.core.KS_BODY_FILE_NAMED_WITHIN_MS
 import works.merc.keryx.app.core.KS_COMPACT_MIN_DELTAS
 import works.merc.keryx.app.core.KS_DELTA_GRACE_MS
 import works.merc.keryx.app.core.KS_SMALL_SEGMENTS
+import works.merc.keryx.app.core.KS_UNOBTAINABLE_AFTER_MS
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.NetworkCondition
 import works.merc.keryx.app.core.Result
@@ -840,8 +841,8 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * b replaces a retired generation, and the receive before that, whose failure does not hold it up, cannot read the bases. Nor
-     * can what is to find out where the body is: the network turns metered as that lists the files and back at the next
+     * b replaces a retired generation whose bases have been refused for so long that the receive before that no longer waits for
+     * them. Nor can what is to find out where the body is: the network turns metered as that lists the files and back at the next
      * listing, or the storage goes on failing. b stays in the generation until it knows.
      */
     @Test
@@ -854,6 +855,11 @@ internal class FoldSyncTest : StaleCloudFilesSyncTestBase() {
             val generation = generationOf(cloud)
             cloud.plantMarker(generation)
             val bases = cloud.of(TransportFileKind.BASE).map { it.fileName }
+            cloud.downloadHook = { if (it in bases) cloud.queueDownload(Result.Err(CloudStorageException("simulated"))) }
+            repeat(3) {
+                assertIs<CloudStorageException>(b.repo.sync(SyncTrigger.AUTOMATIC).errorOrNull)
+                now += KS_UNOBTAINABLE_AFTER_MS / 2
+            }
             var listings = 0
             cloud.listHook = { network.set(if (++listings == 3 && metered) METERED else NetworkCondition.UNRESTRICTED) }
             cloud.downloadHook = { if (it in bases && (listings < 3 || !metered)) cloud.queueDownload(Result.Err(CloudStorageException("simulated"))) }

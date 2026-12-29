@@ -300,16 +300,18 @@ places were read again, comma-separated), `ks_unusable_body_files` (JSON: the bo
 `ks_body_places_in` (the generations left for new ones no pointer is known to name yet, comma-separated; see "Bases and Garbage Collection" there),
 `ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
 time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
+`ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed; see "Never pointed
+at again" in [sync-architecture.md](sync-architecture.md)),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
 line: step 2's clone detection never counts a listed file of one of these names; cleared by a join — see step 2 of
 "Sync Flow" and step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
-`ks_retire_lost`; a move from transport format 3, and a self-repair of a generation awaiting this device's receipt, add a
+`ks_retire_lost`; a move from transport format 3, and a self-repair, add a
 third field, `received`, as it is retired by a receipt marker placed after its receive instead), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_after_receive` (comma-separated `<old>|<new>`
-pairs: a move from transport format 3, or a self-repair of a generation awaiting this device's receipt, whose pointer write
+pairs: a move from transport format 3, or a self-repair, whose pointer write
 is known to have won, `<old>` retired by this device's receipt
 marker rather than a retirement marker, placed after a send once this device's `ks_trailing_receive` shows every listed
 file of `<old>` seen, none awaiting an update and no other unseen copy recorded; removed once that receipt is placed, and

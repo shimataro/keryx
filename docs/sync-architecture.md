@@ -137,8 +137,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   When in doubt, the choice that cannot lose anything wins; only between choices that both lose nothing do (2) and
   (3) decide. Choices made this way: an old generation or archive whose age cannot be told is kept rather than deleted
   ("Stale Generations and Archives"); a device receives from its generation before leaving it, at the cost of a
-  download ("Never pointed at again"); a self-repair whose receive fails goes on with what it merged and receives the
-  rest afterwards, rather than stopping or discarding it ("Self-repair").
+  download ("Never pointed at again"); a file that
+  cannot be downloaded keeps the device in its generation for a day, and is asked for afterwards for as long as it is there
+  ("Never pointed at again").
 - **The transport files are SQLite** (gzip-compressed), in a dedicated *transport schema* — the synced tables and
   columns only, with no UNIQUE or foreign-key constraints, plus a few metadata tables. The merge attaches them with
   `ATTACH DATABASE`, as before.
@@ -514,13 +515,14 @@ see "Bodies"), `ks_bases` (what this device knows of its generation's bases — 
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
-without a time — see step 6 of "Receiving"), `ks_own_written` (the exact name of every file this device uploaded in
+without a time — see step 6 of "Receiving"), `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed, each with the
+server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_own_written` (the exact name of every file this device uploaded in
 its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: a reset's or a
 self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_after_receive` (comma-separated `<old>|<new>` pairs: a move
-from transport format 3, or a self-repair of a generation awaiting this device's receipt, whose pointer write is known to
+from transport format 3, or a self-repair, whose pointer write is known to
 have won, `<old>` retired by this device's receipt marker rather than a retirement marker, kept until every part of that
 receipt is placed; `ks_retire_pending` carries a third field, `received`, for such a move or repair until then — "Moving
 from transport format 3", "Self-repair"), `ks_retire_lost` (comma-separated
@@ -1224,7 +1226,15 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     without files, which is harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
     device's cursor below it while everything else is merged; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
-    by a later sync — never without its files received; what the failed attempt learned of the copies — its listing's
+    by a later sync — never without its files received. A file that cannot be downloaded stops none of the others: they are
+    fetched and merged, and the sync fails with it afterwards. Only once it **cannot be had** — its download failed in at
+    least 3 syncs (`KS_UNOBTAINABLE_MIN_FAILURES`), the first at least 24 hours ago (`KS_UNOBTAINABLE_AFTER_MS`) by the
+    server's clock, with no success since (`ks_failed_downloads`) — is the generation left without it, not settled, so
+    receiving afterwards goes on asking for it. A file refused for good thus never keeps a device in a generation, and a
+    passing failure never leaves a change behind. Failures that say nothing of the file do not count: rejected credentials, a download
+    this device could not save, unpack or check, a sync that could not tell the server's time. After 3 failures in a row
+    (`KS_DOWNLOAD_FAILURES_IN_ROW`) the rest of the receive is left to the next sync, which tries the files that failed
+    last, so every other file is reached; what the failed attempt learned of the copies — its listing's
     entries and those a download's fallback by name reached — is kept for that sync, with what the ordinary receives
     before it recorded of the files this device has not merged (`ks_departure_copies`, "Receiving afterwards" below) — with one
     exception: cloud data the receive finds unusable
@@ -1289,7 +1299,8 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
     brings unchanged records nothing (a stamp the triggers do not watch is queued by the merge itself, see "Local
     Bookkeeping"). It never fails the sync, since the generation left is not the current one: a
-    transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
+    file that cannot be downloaded is left unseen and the others are received without it, up to 3 failures in a row, the
+    files that failed before being tried last; any other transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
     transfer ("Network Gate"), while deltas are still received on a restricted one, and it stays unseen while a segment of it is
     missing or waits for such a network (the base and its other segments are merged all the same); and unusable cloud data offers no
     reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
@@ -1425,20 +1436,18 @@ promise that nothing is deleted. So does a file this build renamed to that form 
   first receives what the generation's files hold — an exhaustive receive that never waits for what is gone, so a change
   only a device that has since stopped syncing sent there reaches the new base — then joins a new generation, recording
   the replaced one for receiving afterwards with what that receive settled, uploads its full state as the base, records
-  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (the known pointer revision), and marks
-  the replaced generation `ks-<gen>-<new>-v4-retired.json`. It does not record that generation in `ks_retire_lost`: its
-  own marker, dated by the repair, is the one it places. A generation this device left after receiving from it and still
-  retires with its receipt (`ks_retire_lost_after_send`, "Never pointed at again"), which a pointer names again, gets no
-  such marker: the repair records it in `ks_retire_pending` with the third field `received`, which moves it to
+  `ks_retire_pending`, and replaces the pointer checked against the revision this sync read (the known pointer revision). It
+  places no retirement marker for the replaced generation, nor records it in `ks_retire_lost`: `ks_retire_pending` carries
+  the third field `received`, which moves the record to
   `ks_retire_after_receive` once the write has won, as a move from transport format 3 does, and this device's receipt
   naming the new generation retires it once every listed file of it has been received and a send has gone out — a
   retirement marker would let its files go 30 days later whatever became of the send carrying what was received from it.
   The sync ends there — no receive from the new generation, send,
   fold or deletion — and every other device, an earlier build's included, sees the new generation and rejoins it with
-  a full send, so data only another device held comes back. A failure of that receive does not stop the repair:
-  unusable data, a failed download, even a failed listing leave the generation all the same with what earlier receives
-  settled recorded as seen, and receiving afterwards takes up the rest — a repair waiting on a generation whose files
-  may be partly gone or broken could otherwise never finish. A file of a newer transport schema the repair's receive
+  a full send, so data only another device held comes back. A failure of that receive is treated as
+  in "Never pointed at again": a file gone is not waited for, unusable data stops the receive but not the repair, and a
+  file that cannot be downloaded fails the sync until it counts as one that cannot be had — the marker that asked for the
+  repair may let the generation's files go within days, so what a passing failure missed might never be had again. A file of a newer transport schema the repair's receive
   meets is the exception (`SchemaVersionException`): it is not broken but needs a newer build, so the sync fails with
   it and asks the user to update the app ("Validating Cloud Files"), changing nothing in the cloud; the repair runs
   once the app is updated. A newer file the repair's receive did not meet but that this device recorded as awaiting an
@@ -1465,7 +1474,7 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     ("Network Gate") and changes nothing in the cloud; and its receive stops, changing nothing, before a base download
     the network does not allow (the network can change between the two checks). A manual sync always repairs.
   - **30 days.** The repair writes the pointer, so the replaced generation — and every other generation the pointer no
-    longer names — is kept for 30 days from that write even if the repair's marker never arrives ("The cloud storage's
+    longer names — is kept for 30 days from that write, whatever marker it had before ("The cloud storage's
     clock" below).
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
     does not name the new generation) and the repair runs again.

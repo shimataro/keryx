@@ -415,14 +415,16 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     generation's files deleted and the pointer re-created naming it — after which the device left in it rejoins with a
     full send and its unreceived change reaches the other device, with no further replacement; no repair for an unmarked
     generation whose base only the listing lag hides; the repair receiving from the retired generation first — a change
-    of a device that never syncs again reaching the new generation, the pointer carrying `"replaced":null`, the repair's
-    own marker placed with no pending record left, and the generation recorded for receiving afterwards; a sound
+    of a device that never syncs again reaching the new generation, the pointer carrying `"replaced":null`, no marker
+    placed and no pending record left, and the generation recorded for receiving afterwards, which its receipt retires; a sound
     generation recorded as lost only because the pointer looked absent twice in one sync (`metadataHook` queueing two absent
     lookups, another device's change forced inside the first leaving's `BEFORE_LEAVING_JOIN`), its change kept by the
     repair's receive, and the repair placing no retirement marker for that generation, which it left after receiving
     from it: it waits in `ks_retire_after_receive` and the next sync's receipt naming the repair's generation retires it,
-    settling every record that kept it waiting; a repair over unusable data, or whose receive's download fails, replacing the generation all the
-    same with no reset offered, what it did not receive arriving through receiving afterwards; a repair over a delta of
+    settling every record that kept it waiting; a repair over unusable data replacing the generation all the
+    same with no reset offered, what it did not receive arriving through receiving afterwards; one whose receive's download
+    fails failing the sync, the next one receiving the file and repairing (`RefusedDownloadSyncTest`: a file refused for a
+    day no longer holds a generation being left, repaired or reset, nor the other files of one already left); a repair over a delta of
     a newer transport schema failing the sync with `SchemaVersionException` instead, nothing written and the device
     still in the generation; a receive stopped before
     a base download when the network turns metered after the repair's own gate (`FakeCloudStorage.listHook`), with

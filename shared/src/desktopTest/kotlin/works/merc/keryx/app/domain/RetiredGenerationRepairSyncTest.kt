@@ -38,12 +38,6 @@ import works.merc.keryx.app.insertFeed
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
 
-    /** Replaces the pointer by one naming [generation], as an earlier build re-creating a removed pointer would. */
-    private fun FakeCloudStorage.pointTo(generation: String) {
-        files.remove(SYNC_POINTER_PATH.removePrefix("/"))
-        put(SYNC_POINTER_PATH, SyncPointer.encode(generation).encodeToByteArray())
-    }
-
     /**
      * Whether [name] is a marker that retires a generation this device lost the pointer write for: the fixed form, or —
      * once this device has left it after receiving from it — its receipt marker.
@@ -89,7 +83,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         val fresh = generationOf(cloud)
         assertTrue(fresh != g1 && fresh != g2, "a new generation: $fresh")
         assertEquals(fresh, a.generation())
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud), "the replaced generation is marked: ${cloud.names()}")
+        assertFalse(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud), "a receipt retires what a repair replaces, not a marker")
         assertTrue(transportsOf(cloud, fresh).any { TransportFileName.parse(it)?.kind == TransportFileKind.BASE }, "its base")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
 
@@ -177,7 +171,6 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(winner, b.generation())
         val markers = markersIn(cloud)
         assertTrue(StaleCloudFiles.markerName(lost) in markers, "a's lost generation is marked: $markers")
-        assertTrue(StaleCloudFiles.markerName(g1, winner) in markers)
         assertFalse(StaleCloudFiles.markerName(g1, lost) in markers, "a's replacement never happened")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         // a left its lost generation after receiving from it, so its receipt retires it and settles the record.
@@ -283,7 +276,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         val f2 = generationOf(cloud)
         assertTrue(f2 != g1 && f2 != g2 && f2 != f1, "replaced again: $f2")
         assertEquals(f2, a.generation())
-        assertTrue(markersIn(cloud).containsAll(setOf(StaleCloudFiles.markerName(g1, f1), StaleCloudFiles.markerName(g1, f2))))
+        assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "only the reset's marker")
         assertTrue(a.db.hasFeed("fa"))
     }
 
@@ -322,7 +315,6 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh, "repaired once the network allows it")
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
         assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 
@@ -428,8 +420,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * The replaced generation's files stay 30 days from the repair's pointer write, even when its only listed marker
-     * is the earlier reset's, long past the grace period — the repair's own marker is removed here, as one that never
-     * arrived. The repair left g1 after receiving from it, so a goes on receiving from it until its files may go: the
+     * is the earlier reset's, long past the grace period: a repair places none. The repair left g1 after receiving from it, so a goes on receiving from it until its files may go: the
      * sync in which they may ends that, and the one after deletes them.
      */
     @Test
@@ -452,8 +443,11 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh)
         val repairedAt = now
-        cloud.files.remove(StaleCloudFiles.markerName(g1, fresh))
         assertEquals(setOf(StaleCloudFiles.markerName(g1, g2)), markersIn(cloud), "only the old marker, 40 days old")
+
+        // The next sync, having received everything of g1, retires it by a receipt: the 30 days count from there.
+        a.syncOk()
+        assertTrue(retiredByReceipt(cloud, g1), "${cloud.names()}")
 
         now = repairedAt + KS_STALE_GENERATION_GRACE_MS - 1
         a.syncOk()
@@ -494,7 +488,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(g1, generationOf(cloud), "the pointer was not replaced")
         val firstTry = a.generation()
         assertNotEquals(g1, firstTry)
-        assertEquals("$g1|$firstTry", a.state(SYNC_STATE_KS_RETIRE_PENDING))
+        assertEquals("$g1|$firstTry|received", a.state(SYNC_STATE_KS_RETIRE_PENDING))
 
         now += 60_000
         a.syncOk()
@@ -502,8 +496,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertTrue(fresh != g1 && fresh != firstTry, "repaired again: $fresh")
         assertEquals(fresh, a.generation())
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
-        assertFalse(StaleCloudFiles.markerName(g1, firstTry) in markersIn(cloud), "the failed try retired nothing")
+        assertTrue(markersIn(cloud).none { it != StaleCloudFiles.markerName(g1) && StaleCloudFiles.markerGeneration(it) == g1 }, "${markersIn(cloud)}")
         assertTrue(a.db.hasFeed("fa"))
     }
 
@@ -522,8 +515,8 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
 
     /**
      * z sends a change into g1 and never syncs again; g1 is then marked retired. a's repair receives z's change from
-     * g1 before replacing it, writes a pointer naming no replaced generation, marks g1 with its own marker, keeps no
-     * pending retirement, and goes on receiving from g1 afterwards; a device joining the new generation gets z's change.
+     * g1 before replacing it, writes a pointer naming no replaced generation, keeps no pending retirement, and goes on
+     * receiving from g1 afterwards, which its receipt retires; a device joining the new generation gets z's change.
      */
     @Test
     fun aRepairReceivesFromTheRetiredGenerationFirst() = runTest {
@@ -547,7 +540,7 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(fresh, a.generation())
         assertTrue(a.db.hasFeed("fzLast"), "z's last change was received from g1 before the repair")
         assertEquals(JsonNull, pointerReplaced(cloud), "a repair's pointer names no replaced generation")
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud), "g1 is marked by the repair: ${markersIn(cloud)}")
+        assertFalse(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud), "a receipt retires what a repair replaces, not a marker")
         assertNull(a.state(SYNC_STATE_KS_RETIRE_PENDING))
         assertTrue(g1 in trailing(a), "a goes on receiving from g1: ${trailing(a)}")
 
@@ -555,6 +548,10 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         c.syncOk()
         assertEquals(fresh, c.generation())
         assertEquals(setOf("fa", "fz", "fzLast"), feedIds(c), "z's change reached the new generation")
+
+        now += 60_000
+        a.syncOk()
+        assertTrue(retiredByReceipt(cloud, g1), "g1 is retired once all of it was received: ${cloud.names()}")
     }
 
     /**
@@ -707,7 +704,6 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertNotEquals(g1, fresh, "repaired despite the unusable file")
         assertEquals(fresh, a.generation())
         assertFalse(offeredAReset(a))
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
 
         now += 60_000
         a.syncOk()
@@ -802,12 +798,12 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
     }
 
     /**
-     * The repair's receive from g1 fails on a download (a queued 503): the repair goes on all the same, and the delta it
-     * could not download — z's last change, z never syncing again — is received from g1 by a's next sync and reaches
-     * a device joining later.
+     * The repair's receive from g1 fails on a download (a queued 503): the sync fails and nothing is replaced, since the
+     * marker may let g1's files go within days. The next sync receives the delta — z's last change, z never syncing again —
+     * and repairs, so it reaches a device joining later.
      */
     @Test
-    fun aRepairWhoseReceiveFailsStillRepairsAndReceivesTheRestLater() = runTest {
+    fun aRepairWhoseReceiveFailsWaitsForTheNextSync() = runTest {
         val cloud = FakeCloudStorage()
         val a = device("a", cloud)
         val z = device("z", cloud)
@@ -829,18 +825,17 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         }
 
         now += 60_000
-        a.syncOk()
+        assertIs<Result.Err>(a.repo.sync())
         assertTrue(failed, "the receive's download failed")
-        val fresh = generationOf(cloud)
-        assertNotEquals(g1, fresh, "repaired all the same")
-        assertEquals(fresh, a.generation())
-        assertFalse(a.db.hasFeed("fzLast"))
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
+        assertEquals(g1, generationOf(cloud), "not replaced yet")
+        assertEquals(g1, a.generation())
+        assertFalse(offeredAReset(a))
 
         cloud.downloadHook = null
         now += 60_000
         a.syncOk()
-        assertTrue(a.db.hasFeed("fzLast"), "received from g1 by the next sync")
+        assertNotEquals(g1, generationOf(cloud), "repaired by the next sync")
+        assertTrue(a.db.hasFeed("fzLast"))
         val c = device("c", cloud)
         c.syncOk()
         assertEquals(setOf("fa", "fz", "fzLast"), feedIds(c))
@@ -882,7 +877,6 @@ internal class RetiredGenerationRepairSyncTest : StaleCloudFilesSyncTestBase() {
         assertIs<Result.Ok<Unit>>(a.repo.sync(SyncTrigger.AUTOMATIC))
         val fresh = generationOf(cloud)
         assertNotEquals(g1, fresh, "repaired once the network allows it")
-        assertTrue(StaleCloudFiles.markerName(g1, fresh) in markersIn(cloud))
         assertFalse(a.repo.syncDeferredForNetwork.value)
     }
 

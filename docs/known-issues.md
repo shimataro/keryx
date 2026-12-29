@@ -2109,6 +2109,29 @@ it. Google Drive takes a file over 5 MB through a resumable upload session, so t
 Splitting the directory as well, into parts whose references are checked across files, and rows cut into pieces — or uploading in
 parts through the other providers' upload sessions too, while keeping the create-only guard a single request gives today.
 
+## Delta sync: a file that cannot be downloaded holds a generation for a day, and its old data for good
+
+**Triage**: `Not fixable (external)`
+
+**Status**: a storage refusing its own file is outside Keryx; the change in the file is lost only in the last case below.
+
+A device leaves a generation only once it has received its files ("Never pointed at again" in
+[sync-architecture.md](sync-architecture.md)). When the cloud storage lists a file but refuses its download every time:
+
+- in the generation in use, every sync that needs the file fails until the sync data is reset, or the file removed by hand. The
+  reset waits like any leaving, below, so it has to be tried again: at least 3 times, over 24 hours;
+- while the generation is being left or repaired, every sync fails for about a day (3 syncs and 24 hours). Unsent changes stay
+  on the device meanwhile, and the other files are received;
+- afterwards the old generation's files, and body files nothing names, are not deleted while the refused file is there, since
+  its change may be in no other place. Resetting does not help: removing the file by hand does, and gives up its change;
+- a generation that already had a retirement marker of this version's form when it was repaired is deleted about 30 days after
+  the later of that marker and the repair, the refused file with it;
+- a refusal that reads as rejected credentials (HTTP 403) is not counted, since nothing tells the two apart: Keryx asks to
+  reconnect, and the generation is not left until the file is removed by hand.
+
+Which change is in a file that cannot be read is unknown, so nothing better can be done in Keryx; a storage that serves the
+file again ends all of it.
+
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 
 **Triage**: `Fixable with a redesign`
