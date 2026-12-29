@@ -212,4 +212,52 @@ internal class RefusedDownloadSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setOf("fa", "fGood") + (1..5).map { "fRefused$it" }, feedIds(a))
         assertNull(a.state(SYNC_STATE_KS_FAILED_DOWNLOADS))
     }
+
+    /** A segment that failed once is no longer held against once it is received. */
+    @Test
+    fun aReceivedSegmentForgetsItsFailures() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1) = deviceIn(cloud)
+        val segment = segmentFile(g1, gone, 1, TransportFixtures.article("a1", "fx", content = "text"))
+        cloud.put(segment.first.fileName, segment.second)
+        // A delta past a gap, for which the base is asked.
+        cloud.plantDelta(g1, gone, 2, feedRow("fy"))
+        cloud.plantBase(g1, gone, mapOf(gone to 1L), feedRow("fx"), partRow(segment))
+        cloud.files.remove(pointerName)
+        cloud.refuse { it == segment.first.fileName }
+        assertIs<Result.Err>(a.repo.sync())
+        assertEquals(setOf(segment.first.fileName), failures(a).keys)
+
+        cloud.refuse(refused = null)
+        now += 60_000
+        a.syncOk()
+        assertNotEquals(g1, a.generation())
+        assertEquals("text", a.db.articlesQueries.getById("a1").executeAsOne().content)
+        assertNull(a.state(SYNC_STATE_KS_FAILED_DOWNLOADS))
+    }
+
+    /** A segment merged before and asked again where a text is, refused each time: its failures add up over the syncs. */
+    @Test
+    fun aMergedSegmentRefusedForItsPlacesHoldsTheGenerationForADayOnly() = runTest {
+        val cloud = FakeCloudStorage()
+        val (a, g1) = deviceIn(cloud)
+        cloud.plantBodies(1, storedBody("other") to null)
+        val segment = segmentFile(g1, gone, 1, TransportFixtures.article("a1", "fx", namesContent = "text"))
+        cloud.put(segment.first.fileName, segment.second)
+        cloud.plantDelta(g1, gone, 2, feedRow("fy"))
+        cloud.plantBase(g1, gone, mapOf(gone to 1L), feedRow("fx"), partRow(segment))
+        cloud.refuse { name -> name == segment.first.fileName && a.db.articlesQueries.getById("a1").executeAsOneOrNull() != null }
+        a.syncOk()
+        assertTrue(segment.first.fileName in a.db.sync_bookkeepingQueries.appliedAll().executeAsList())
+
+        cloud.files.remove(pointerName)
+        repeat(3) {
+            now += 60_000
+            assertIs<Result.Err>(a.repo.sync())
+            assertEquals(it + 1, failures(a).getValue(segment.first.fileName).syncs)
+        }
+        now += KS_UNOBTAINABLE_AFTER_MS
+        a.syncOk()
+        assertNotEquals(g1, a.generation())
+    }
 }

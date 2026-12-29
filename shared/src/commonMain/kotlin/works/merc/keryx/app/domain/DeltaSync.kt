@@ -1107,7 +1107,8 @@ internal class DeltaSync(
             val merged = appliedNames() + (result.valueOrNull as? Received.Done)?.settled.orEmpty()
             clearFailedDownloads(
                 earlier.keys.filter { fileName ->
-                    // Not received here: the segments of a generation left, and body files.
+                    // Not a segment, forgotten as it is downloaded ([receiveSegments]): one merged before can still be refused
+                    // where its places are asked for ([refreshBodyLocations]), and that count must add up over the syncs. Nor a body file.
                     val name = TransportFileName.parse(fileName) ?: return@filter false
                     // A listed base settled without a download still counts where its places are asked for ([refreshBodyLocations]).
                     name !in failures.failed && (downloads.pathFor(name) != null || fileName in merged && name !in listing.bases)
@@ -4464,6 +4465,7 @@ internal class DeltaSync(
         for (names in missing.sortedWith(failures?.order ?: BY_NAME).chunked(KS_DOWNLOAD_CONCURRENCY)) {
             if (!bulkTransferAllowed()) return Result.Ok(SegmentsReceived.DEFERRED)
             val fetched = fetchDeltas(cloud, names, listing, downloads, failures = failures).valueOrElse { return it }
+            clearFailedDownloads(fetched.filter { (_, coverage) -> coverage != null }.map { (name, _) -> name.fileName })
             for ((name, coverage) in fetched) {
                 if (coverage == null) {
                     Log.warn(TAG, "Sync: base $base names segment $name, which is not in the cloud (yet); leaving the base")
