@@ -69,9 +69,11 @@ Resolve which document to work on, in this order:
       or workaround, find out why it is there (comments, tests, git
       history, `docs/known-issues.md`) and keep what it protects.
     - **Tests** — behavior at risk is covered by an existing test, or the
-      plan adds a test or manual check. An existing test is changed or
-      removed only when the behavior it asserts changes intentionally,
-      never just to make it pass.
+      plan adds a test or manual check. What an existing test asserts is
+      changed, weakened, or removed only when that behavior changes
+      intentionally, never just to make the test pass. Adapting a test to
+      a changed API, or strengthening it, is fine as long as it still
+      checks the same behavior.
 
     Revise the plan to remove any regression you find.
 12. **Commit strategy** — every plan includes a Commit Strategy section:
