@@ -4213,10 +4213,10 @@ internal class DeltaSync(
 
     /** Those of [names] that are deltas [listing] does not show and whose changes none of the bases [whole] holds ([BaseCoverage.holds]). */
     private fun deltasHeldByNone(names: Set<String>, listing: Listing, whole: List<BaseCoverage>): Set<String> {
-        val unlisted = names.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA && it !in listing.deltas }
-        return unlisted.groupBy { it.device to it.number }.values.flatMapTo(mutableSetOf()) { copies ->
+        val known = names.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA } + listing.deltas.keys
+        return known.groupBy { it.device to it.number }.values.flatMapTo(mutableSetOf()) { copies ->
             val copyNames = copies.mapTo(mutableSetOf()) { it.fileName }
-            copies.filter { copy -> whole.none { it.holds(copy, copyNames - copy.fileName) } }.map { it.fileName }
+            copies.filter { copy -> copy !in listing.deltas && whole.none { it.holds(copy, copyNames - copy.fileName) } }.map { it.fileName }
         }
     }
 

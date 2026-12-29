@@ -178,9 +178,10 @@ data class BaseCoverage(
 
     /**
      * Whether this base holds the changes of [delta], a file the listing in hand does not show; [others] are the other copies
-     * of its `(device, seq)` this device knows of and the listing does not show either (a cloned database writes such copies, each with changes of its own).
+     * of its `(device, seq)` this device knows of, listed or not (a cloned database writes such copies, each with changes of its own).
      * A base naming the file does. One whose vector alone reaches it does, unless the copy the vector stands for is known to
-     * be, or may be, another: one it names on its chain, or one of [others] it does not name as a fork.
+     * be, or may be, another: one it names on its chain, or one of [others] it does not name as a fork. A
+     * listed one too: a base names it on its chain only if the fold's own listing showed it, and that can have missed it.
      */
     fun holds(delta: TransportFileName, others: Set<String>): Boolean {
         if (delta.fileName in covered || delta.fileName in seenNames) return true

@@ -296,6 +296,22 @@ internal class LostChangesSyncTest : StaleCloudFilesSyncTestBase() {
         assertEquals(setOf("fx1", "fx2"), feedIds(c))
     }
 
+    /** Nor does one that folded the other from a base, its own listing missing that delta, which is listed again since. */
+    @Test
+    fun aVectorThatMayStandForAListedClonesDeltaDoesNotStandInForTheLostOne() = slowTest {
+        val cloud = FakeCloudStorage()
+        val (a, lost, other) = oneOfTwoClonesDeltasLost(cloud, 0)
+        val g1 = generationOf(cloud)
+        cloud.plantBase(g1, other.device, mapOf(other.device to 1L), feedRow("fx2"))
+        a.syncDaily(2)
+        assertEquals(lost.fileName, a.state(SYNC_STATE_KS_UNLISTED_DELTAS))
+        a.syncDaily(7)
+        assertNotEquals(g1, generationOf(cloud))
+        val c = folder("c", cloud)
+        c.syncOk()
+        assertEquals(setOf("fx1", "fx2"), feedIds(c))
+    }
+
     /** A clone's delta only the listing misses replaces nothing. */
     @Test
     fun aClonesDeltaOnlyTheListingMissesReplacesNothing() = slowTest {
