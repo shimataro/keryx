@@ -19,8 +19,9 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   [sync-architecture.md](sync-architecture.md).
 - Logical deletion uses `deleted_at` (NULL = alive). A row's last-write-wins stamps are listed below.
 - **Last-write-wins stamps only move forward.** Every local write that sets a last-write-wins stamp writes
-  `MAX(now, previous + 1)` on its row, and a per-field stamp moves only when its own field actually changes. The
-  merge orders only differing stamps; an equal one falls to its value-based tie rule (see
+  `MAX(now, previous + 1)` on its row, and a per-field stamp moves only when its own field actually
+  changes — except a feed's, which move whenever the user makes the edit, also to the value already there: naming a feed what it is
+  already named wins over another device's earlier rename. The merge orders only differing stamps; an equal one falls to its value-based tie rule (see
   [sync-architecture.md](sync-architecture.md)), which knows nothing of which write came later — so a write stamped
   at the row's current value (two writes in one millisecond, or one right after a merge brought that stamp in)
   could lose to the older value. In particular, a delete and the event that undoes it never share a stamp:
@@ -450,7 +451,7 @@ the previous settings, or no file if there was none.
 | `fontSizeScale` | number | 1.0 |
 | `refreshIntervalMinutes` | int | 30 |
 | `startMinimized` | boolean | false |
-| `cloudStorageType` | string\|null (`"dropbox"` / `"google_drive"` / `"onedrive"` / null=local only. `CloudStorageType.id`) | null |
+| `cloudStorageType` | string\|null (`"dropbox"` / `"google_drive"` / `"onedrive"` / `"nextcloud"` / null=local only. `CloudStorageType.id`) | null |
 | `notificationEnabled` | boolean | true |
 | `lastCacheCleanupAt` | int\|null | null |
 | `lastFtsRebuiltAt` | int\|null | null (24h gate for FTS full rebuild. Updated by daily heal) |

@@ -161,7 +161,7 @@ is an OAuth client registered against this app's identity:
 Google Drive is offered only where `GoogleApiAvailability.isGooglePlayServicesAvailable` reports
 `ConnectionResult.SUCCESS` — Play services installed, enabled, and up to date. Anything short of
 that (a de-Googled ROM, but equally a device where Play services is disabled or needs an update)
-sees just Dropbox / OneDrive / local-only, since an authorization request could not be served there
+sees just Dropbox / OneDrive / Nextcloud / local-only, since an authorization request could not be served there
 anyway. See `CloudStorageAvailability.android.kt`.
 
 Unlike desktop, where `keryx://` needs an OS-level registration step (see each provider's note
@@ -1739,7 +1739,7 @@ Overview:
    `compose.desktop.mac.signing.identity`.
 3. For distribution notarization only, prepare an app-specific password and set `macOS { notarization { appleID/password/teamId } }`, then run `./gradlew :composeApp:notarizeDmg`. Notarization is not required for local testing.
 
-No special entitlements are required for Keychain access (just ensure `get-task-allow` is not added; jpackage's Developer ID signing uses hardened runtime, which satisfies the requirement). See [sync-architecture.md](sync-architecture.md) "Cloud Authentication (OAuth PKCE + Offline Access) > Token Storage" for token storage details, which covers all three providers, not just Dropbox.
+No special entitlements are required for Keychain access (just ensure `get-task-allow` is not added; jpackage's Developer ID signing uses hardened runtime, which satisfies the requirement). See [sync-architecture.md](sync-architecture.md) "Cloud Authentication (OAuth PKCE + Offline Access) > Token Storage" for token storage details, which covers every provider, not just Dropbox.
 
 ## Notes
 

@@ -15,7 +15,7 @@
 ## ディレクトリー構成
 
 コードは次の Gradle モジュールに分かれている。いずれもパッケージルート `works.merc.keryx.app` と同じソースセット名を共有するので、
-以下のツリーはそれらの `src/` を合わせたものである：
+以下のツリーはそれらの `src/` を合わせたものである。表とツリーに挙げるファイル名は抜粋で、すべてではない：
 
 | モジュール | 内容 |
 | --- | --- |
@@ -42,7 +42,7 @@
     data/cloud/nextcloud/  NextcloudStorage（WebDAV）, NextcloudLoginFlow（Login Flow v2）, NextcloudServerProbe（status.php）, normalizeNextcloudUrl, revokeNextcloudAppPassword — sync-architecture.ja.md の「Nextcloud（Login Flow v2）」参照
     data/opml/    OpmlCodec
     domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql（同期マージの同一性ステップ: 同一のタグ/フォルダーの行をすべて正準 id へ移す）, TagFolderIdRekey（`KERYX_SCHEMA_CALLBACKS`: v2→v3 でタグ/フォルダーを名前から導かれる id へ振り直す。各プラットフォームのデータベースドライバーと `DatabaseMerger` が実行する）, FeedIdentitySql（同期マージとリダイレクトの統合のフィード/記事の同一性の処理: 1 つの同一性のフィードとその記事をすべて正規の id へ移す）, RowFold（転送ファイルの畳み込みと同一性の処理が共有する畳み込みの規則）、SendLimits（同期ファイルの大きさの上限）, BodyUploader / BodyFetcher（本文ファイル。sync-architecture.ja.md の「本文」参照）, IdRemapSql/IdRemaps（タグ・フォルダー・フィード・記事 id の振り直し——後述の「id の振り直し」を参照）, CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport（interface + CustomUri）, AuthorizationLauncher（interface + schemeOf。`OAuthConnectFlow` が認可 URL をどう開くか——デスクトップ/Android は既定でシステムのブラウザ、Apple アプリは Swift に委ねる。下記「KeryxSdk」参照）, LoginPageLauncher（インターフェース + BrowserLoginPageLauncher — Nextcloud の Login Flow v2 がサインインページを表示し、そこから戻る方法）, OAuthCallbackParams, OAuthUriParser（parseOAuthUri。すべての `keryx://`・ループバックのリダイレクト処理が共有）, StartupMaintenanceTasks（runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex）, BackgroundRefreshLoop（backgroundUpdateLoop——デスクトップ版自身のポーリングループ。Apple 版の `KeryxSdk.startMaintenance()` も使う。Android は `WorkManager` でスケジュールするため、これに相当するものはない）, RefreshCycleRunner（すべての更新経路が共有する 更新 → 通知 → 同期 のサイクル）, NetworkUsagePolicy（現在の回線でどの自動通信を許可するか——sync-architecture.ja.md の「ネットワークゲート」参照）, UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller（expect 相当の interface）/AvailableUpdate/UpdateState（アプリ内アップデート——下記「アプリ内アップデート」参照）
-    di/           SharedModule（sharedModule + updateModule + presentationModule）と HttpClientFactory［:shared］、AppModule（+ expect platformModule）と ImageLoaderSetup［:composeApp］
+    di/           SharedModule（sharedModule + updateModule + presentationModule）・HttpClientFactory・CloudPlatformModule（各プラットフォームのモジュールが使うクラウドプロバイダーの DI 配線——cloudSessionSingles と各プロバイダーの組み立て）［:shared］、AppModule（+ expect platformModule）と ImageLoaderSetup［:composeApp］
     presentation/ ［:shared］すべての UI が共有する、UI フレームワーク非依存の画面状態：home/（HomeViewModel——ホーム画面の
                   フィルタ・選択・記事リスト・検索・未読のみ・新着の状態と操作。ArticleContentCache、HomeRefreshController、
                   NewArticleTracking。FeedListExpansion——フォルダ・タグの開閉状態（端末ローカルに永続化）。NameOrdinals——同名のタグ/フォルダーを見分ける「(2)」の序数（`tagFolderLabels`）。両 UI のために 1 か所で決める。IdRemapping——マージが振り直したタグ・フォルダー・フィードの id へ、`HomeViewModel` が保持するすべての id を移す。
@@ -96,7 +96,7 @@
                   KeryxIcons/FlatButtons/FlatToggles/SegmentedControl/KeryxSearchBar/… — expect/actual
                   分割された、全ペイン共通のプレーンな M3 見た目のコンポーネント）, menu/（MenuController）
     LaunchArg.kt  起動時の引数（`keryx://` URI か `.opml` パスか）を分類する — プラットフォーム非依存、パッケージ直下
-  commonMain/sqldelight/works/merc/keryx/app/data/local/db/  *.sq（7 テーブル）
+  commonMain/sqldelight/works/merc/keryx/app/data/local/db/  *.sq（スキーマとクエリ）, *.sqm（マイグレーション）
   commonMain/composeResources/  values/strings.xml（英語、デフォルト/フォールバック）,
     values-ja/strings.xml（日本語、同じキー集合）, drawable/（アイコンは SVG ではなく Android
     Vector Drawable XML — Compose Multiplatform の SVG デコーダはデスクトップ/iOS 専用で Android では
@@ -109,9 +109,7 @@
   jvmCommonMain/kotlin/…/  デスクトップと Android の両方が共有する actual（どちらのプラットフォーム
     API にも依存しない）: Gzip, Sha1, Sha256, SecureRandom（secureRandomBytes）, ContentDigest, FileTokenStorage,
     AppInfo（共有生成 BuildConfig を読むだけ）, FileSystemExtras,
-    ZipExtractor（アプリ内アップデート——下記「アプリ内アップデート」参照）,
-    di/CloudPlatformModule.kt（両プラットフォームの platformModule が呼ぶ共有クラウドプロバイダー DI 配線
-    ——cloudSessionSingles, dropboxProvider, oneDriveProvider）
+    ZipExtractor（アプリ内アップデート——下記「アプリ内アップデート」参照）
   desktopMain/kotlin/…/  main.kt（起動処理の各段階は DesktopStartup・LaunchArgDispatcher・ActivationRequests・MainWindowSupport に分けてある）+ StartupTasks.kt（runStartupTasks/handleOpenedOpmlFile というデスクトップ固有のオーケストレーションのみ。実際のメンテナンス処理と定期ループはどちらも commonMain の StartupMaintenanceTasks/BackgroundRefreshLoop にある）+ jvmCommonMain がカバーしない `platform/` expect の actual（例: AppDirs, FilePicker, DatabaseMerger, TransportConnections, DatabaseFile, PlatformModule, InstallLocation, PlatformScrollbar, BackHandler, ClipboardEntries, CursorIcons, NotificationPermission, NativeMenu, SelfUpdateCheck, WindowChrome、および WebView をホストする一群 NativeWebViewSupport/NativeWebViewScrollbar/NativeWebViewAccessibility/NativeWebViewVisibility/NativeWebViewScroll/ReaderWebViewFactory。最後の 2 つはデスクトップでは何もしない／ライブラリ既定の factory を使う。下記「Article Reader」を参照）+ LoopbackRedirectTransport, SingleInstanceCoordinator, UriSchemeRegistration + LinuxUriSchemeRegistrar + LinuxOpmlAssociationRegistrar, TokenStorage 実装（KeyringTokenStorage/SecurityCliTokenStorage/LibSecretTokenStorage——3つとも commonMain の SecretStoreTokenStorage の outcome 合成ロジックを使う。SecurityCliTokenStorage は、そのバックエンド SecurityKeychainStore をメモリ内キャッシュで包む形で使う）, DesktopOs（isMacOs/isWindows/isLinux/isSnap/isTouchPrimary=false/hasNativeAppMenu=true/hasSystemTray=true）, DesktopLookAndFeel（Swing L&F: Linux は FlatLaf。テキストアンチエイリアスヒントの正規化も担う——hint が存在しない場合、DEFAULT、OFF のいずれでもグレースケールアンチエイリアスに解決され、Swing 面のテキストが Compose 描画部と並んだ際にジャギーにならない）。さらに、`expect` を持たないパッケージルート直下のデスクトップ専用クラスとして: IconBadge（Dock/タスクバー/ウインドウアイコンの未読件数バッジ——external-spec.ja.md §7 参照）、MacActivationPolicy（生の `objc_msgSend` 呼び出し——known-issues.ja.md の「macOS: 通知バナーをクリックしてもトレイに収納中のウインドウが復元されない」内「本当の修正に必要なこと」参照）、WindowStatePersistence、UpdateMenuActions（onUpdateMenuItemClicked——トレイとメニューバーの更新項目に共通のクリックハンドラ）、DesktopShell（main.kt が使うウインドウの前面化・フォーカス、Dock アイコン、`java.awt.Desktop` ハンドラの補助関数）
     tray/      KeryxTray（プラットフォーム分岐）, MacTray, LinuxTray, WindowsTray +
                StatusNotifierItem/dbusmenu の D-Bus オブジェクト、TrayActionPolicy（トレイのアイコン/
@@ -353,6 +351,13 @@ Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `o
 ### FtsManager / FtsSearch
 
 `articles_fts`（FTS5 trigram, `content='articles'`）を生 SQL で管理する。SQLDelight のスキーマには含めない。
+`FtsSearch.search()` は語の長さで
+分岐する — 3 文字以上の語は `articles_fts MATCH`（ランク順）を実行するが、trigram トークナイザはそれより
+短い語を索引化できないため、2 文字の語は `LIKE` フィルタとして扱う（長い語が1つでもあればマッチ済みの行への
+追加 AND、全語が2文字ならマッチ ID なしの単独 `LIKE` 走査を `published_at DESC` 順・
+`SEARCH_FALLBACK_RESULT_LIMIT` 上限で行う。FTS ランクが存在しないため）。両経路のハイライトマーカーは
+FTS5 の `highlight()` ではなく Kotlin 側（`markTerms`）で生成し、`LIKE` で拾った短い語も FTS 一致と
+同じ見え方でマークされる。正確な文字数の閾値は [db-schema.ja.md](db-schema.ja.md) の `articles_fts` 節を参照。
 - **ライブ DB の `articles_fts` は決して DROP しない** — 索引は端末から出ない：転送ファイルは同期対象の
   テーブルだけから作る（`DeltaExporter`）ので、
   どこでも DROP する必要がなく、実行中の検索が `no such table` に当たることはない。
@@ -369,13 +374,7 @@ Android の `actual` は `AndroidSqliteDriver` を生成する。こちらは `o
   欠けている行は `prepareSearchIndex()` が補完するので、テーブルの有無はシーンが active になるかどうかに
   左右されない。
 - **並行性。** `DatabaseDriverFactory` で設定する `busy_timeout` により、検索は増分投入や rebuild の
-  短い書き込みロックをエラーにせず待ち抜ける。`FtsSearch.search()` は語の長さで
-分岐する — 3 文字以上の語は `articles_fts MATCH`（ランク順）を実行するが、trigram トークナイザはそれより
-短い語を索引化できないため、2 文字の語は `LIKE` フィルタとして扱う（長い語が1つでもあればマッチ済みの行への
-追加 AND、全語が2文字ならマッチ ID なしの単独 `LIKE` 走査を `published_at DESC` 順・
-`SEARCH_FALLBACK_RESULT_LIMIT` 上限で行う。FTS ランクが存在しないため）。両経路のハイライトマーカーは
-FTS5 の `highlight()` ではなく Kotlin 側（`markTerms`）で生成し、`LIKE` で拾った短い語も FTS 一致と
-同じ見え方でマークされる。正確な文字数の閾値は [db-schema.ja.md](db-schema.ja.md) の `articles_fts` 節を参照。
+  短い書き込みロックをエラーにせず待ち抜ける。
 
 ### NetworkConditionMonitor（expect / actual）
 
@@ -434,8 +433,8 @@ ATTACH DATABASE マージは**専用の JDBC コネクション 1 本**で行う
 判定した DB ファイルを削除する — バンドル AAR の逆アセンブルで確認済み。`platform/AndroidSqliteSupport.kt`
 参照）。
 
-この端末が送る転送ファイルを作る `DeltaExporter` にも同じ「ロジックは commonMain、コネクションは actual」
-という分割が当てはまる: `domain/DeltaExportSql`（`MergeSql` と同様、純粋なデータ）が、差分と最初のベースのスナップショットが実行する
+この端末が送る差分を作る `DeltaExporter`（と、ベースのセグメントとディレクトリを作る `BaseExporter`）にも同じ
+「ロジックは commonMain、コネクションは actual」という分割が当てはまる: `domain/DeltaExportSql`（`MergeSql` と同様、純粋なデータ）が、差分と最初のベースのスナップショットが実行する
 すべての文を持つので、どのプラットフォームも同じ文を同じ順序で実行する。
 異なるのはコネクションだけで、`TransportConnections` の `expect` が供給する（JDBC、requery のバンドル SQLite、
 `RawSqliteConnection`）。requery が書き込み可能なコネクションで作る Android の `android_metadata` テーブルは、
@@ -1271,7 +1270,7 @@ JVM ドライバがステートメントごとに開く接続で読むため、�
 **本文がこの端末にない記事。** 記事の行は文章より先に届くことがある（[sync-architecture.ja.md](sync-architecture.ja.md) の
 「本文」）。そうした記事を選ぶと、`HomeViewModel.obtainMissingBody` が `OPENED_BODY_FETCH_DELAY_MS` だけ待ってから（J/K で一覧を
 送っていく間は何も取得しないため）`SyncRepository.fetchBody` に求める。答えが出るまで、リーダーは `bodyPending` が true の `Header` を表示し、
-その後は `showArrivedBody` が文章を表示するか、`Header.problem`（`BodyProblem`）が、文章がない理由と次にすることを示す。失敗の後も（この端末自身の障害でも）記事の行を見続ける（`articles` への書き込みのたびと、取得した文章の保存のたび、`SyncRepository.storedBodies`）ので、後の同期が届けた文章も表示する。文言は、
+その後は `showRow` が文章を表示するか、`Header.problem`（`BodyProblem`）が、文章がない理由と次にすることを示す。失敗の後も（この端末自身の障害でも）記事の行を見続ける（`articles` への書き込みのたびと、取得した文章の保存のたび、`SyncRepository.storedBodies`）ので、後の同期が届けた文章も表示する。文言は、
 Compose では `ui/i18n/BodyProblemMessages.kt`、SwiftUI では `NotificationMapping.swift` にある。もう選ばれていない記事の結果は、
 保存はするが画面には影響せず、pager のページは `ArticleContentCache.arrived` を通して受け取る。取得するのは選択中の記事だけで、pager が用意しておく
 前後の記事は取得しない。
@@ -1710,11 +1709,9 @@ intent（新しく記録し直すので、本文を読み込み中の選択は D
 外し、残りは次の `articles` の変更で reconcile が合わせる。
 
 同一フィルタの選び直しは、両方のピン・選択・カーソルをすべてそのまま残す（上記の
-`selectFilter` の早期 return）。記事一覧は今や、常に画面上のペインである（`Triple`/`Dual`）か、
+`selectFilter` の早期 return）。記事一覧は、常に画面上のペインである（`Triple`/`Dual`）か、
 リーダーで読んでいる間を除き narrow レイアウトが画面上に保ち続ける唯一のペインである
-（`Single`）かのどちらかなので、これは妥当な挙動になった——現在のフィルタを選び直すことが、
-かつてのように「そこへの**復帰**」と「そこへの**入場**」を区別する必要が二度となくなったためである
-（この、今は削除された仕組みについては上記「Home の適応的ペインレイアウト」の「iOS」を参照）。
+（`Single`）かのどちらかなので、現在のフィルタを選び直しても、最初から始めるべき一覧に入ることにはならない。
 一方、実際のフィルタ変更はそこに至るどの経路でも変わらず `_selectedArticle` を両方のピンと
 一緒にクリアする。これはピンそのものにとって本質的に重要である——選択を残したままだと、次に
 ユーザーが「未読のみ」を再度 ON にした瞬間に `HomeViewModel.retrimPinnedReadStates`
@@ -2125,8 +2122,8 @@ macOS では、ドロップの行き先を決めて適用するのは `SidebarDr
   は行の内容が描かれている部分でマウスダウンを取るため、アイコンや名前をクリックしても選択されない。`Button` の行は
   ドラッグそのものを奪う。
 - プロバイダーのクロージャはドラッグ開始時に実行され、すべてのドロップ先はそのドラッグ中の項目を基に検証する。
-  ペイロードは専用のエクスポート型（`works.merc.keryx.app.feedlistitem`、`project.yml` の
-  `UTExportedTypeDeclarations` で宣言）を使うため、他アプリからのテキストのドラッグが並べ替えと誤認されることはない。
+  ペイロードは項目の種類ごとに専用のエクスポート型（`works.merc.keryx.app.feedlistitem.feed` と
+  `works.merc.keryx.app.feedlistitem.folder`。`project.yml` の `UTExportedTypeDeclarations` で宣言）を使うため、他アプリからのテキストのドラッグが並べ替えと誤認されることはない。
 - **フィードとフォルダーのドロップは、すべて SwiftUI ではなく `SidebarDropGuard`
   （`Home/Sidebar/SidebarDropGuard.swift`）が決めて適用する。** SwiftUI 自身のドロップ処理は、フォルダーの
   ドロップの適用で落ち、ほかのドロップも断ったり違う位置にしたりし、カーソルに「+」を付けた
@@ -2487,7 +2484,7 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 ### `KeryxSdk`：Swift からの入口
 
 `sdk/KeryxSdk.kt`（appleMain）は、Swift アプリが生成する唯一のもの：
-`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`
+`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:openLoginPage:closeLoginPage:useDataProtectionKeychain:)`
 は `suspend` 関数で、データベースの処理を呼び出し元のスレッドでは行わない（上の「起動」参照）。オブジェクトグラフ
 （`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`。Koin は内部に隠す）を構築し、DB を開き——
 失敗はここで Swift のエラーとして現れ、`startupFailureKind(error:)` が起動失敗画面に出す種類へ直す——`homeViewModel`・`notificationCenter`・
@@ -2530,8 +2527,10 @@ iOS 27.1 シミュレーターで計測した結果と、そこから決めた�
 `openAuthorization` は `((url: String, callbackScheme: String) -> Unit)?`——`null`（既定）ならシステムのブラウザに
 フォールバックする。これは、実際にプロバイダーへ接続することのないプレビューやテストが安全に無視できる値。
 出荷版アプリは `ASWebAuthenticationSession` を開くクロージャを渡す（上記「`:shared` 内の Apple ターゲット」参照）。
-**3 つのコールバック（`newArticlesText`・`postOsNotification`・`openAuthorization`）はすべて
-`nonisolated` な文脈で組み立てなければならない**——Kotlin 側はこれらを自身のバックグラウンド
+`openLoginPage`（`((url: String) -> Unit)?`）と `closeLoginPage`（`(() -> Unit)?`）は、アプリへ何も返さない Nextcloud の
+サインインページを開き、閉じる。`openLoginPage` も `null` ならシステムのブラウザにフォールバックする。
+**`start` に渡すコールバック（`newArticlesText`・`postOsNotification`・`openAuthorization`・`openLoginPage`・
+`closeLoginPage`）はすべて `nonisolated` な文脈で組み立てなければならない**——Kotlin 側はこれらを自身のバックグラウンド
 ディスパッチャから呼び出す（例えばバックグラウンド/起動時の更新で見つかった新着記事を伝える
 `NewArticleNotifier` は `Dispatchers.Default` 上で動く）。`@MainActor` な型・メソッドの中で書いた
 クロージャリテラルはその分離を引き継いでしまい、Swift 6 はそこに実行時の「実行キューが一致して

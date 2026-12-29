@@ -124,7 +124,7 @@ ON CONFLICT(id) DO UPDATE SET
 -- deleted_updated_at never goes backwards or repeats on a row: MAX(now, previous + 1), so an
 -- unsubscribe and a resubscribe made within the same millisecond still order strictly. The sync
 -- merge's last-write-wins on it orders only differing stamps and settles an equal one by its tie rule
--- (the cloud side wins), which knows nothing of which event came later, so an equal stamp could let
+-- (the values decide, SyncLww), which knows nothing of which event came later, so an equal stamp could let
 -- the earlier event win. updated_at stays: no content changes (see upsert). See docs/db-schema.md.
 softDelete:
 UPDATE feeds SET deleted_at = :deleted_at, deleted_updated_at = MAX(:deleted_updated_at, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
@@ -146,9 +146,9 @@ UPDATE feeds SET deleted_at = NULL, deleted_updated_at = MAX(:deleted_updated_at
 -- Each user-edit stamp below (custom_title_updated_at, folder_updated_at, sort_order_updated_at)
 -- moves only forward on its row, as deleted_updated_at does: MAX(now, previous + 1), and leaves
 -- updated_at alone (see upsert). The sync merge
--- settles an equal stamp by its tie rule (the cloud side wins), which knows nothing of which write
+-- settles an equal stamp by its tie rule (the values decide, SyncLww), which knows nothing of which write
 -- came later, so an edit stamped at the value the row already holds — two edits within one
--- millisecond, or one made right after a merge brought that stamp in — would lose to the older
+-- millisecond, or one made right after a merge brought that stamp in — could lose to the older
 -- value on the next merge. See docs/db-schema.md.
 updateCustomTitle:
 UPDATE feeds SET custom_title = :custom_title, custom_title_updated_at = MAX(:custom_title_updated_at, COALESCE(custom_title_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);

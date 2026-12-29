@@ -19,7 +19,8 @@
 - 論理削除は `deleted_at`（NULL = 生存）。行の last-write-wins のスタンプは下に挙げる。
 - **last-write-wins のタイムスタンプは前にしか進まない。** last-write-wins のタイムスタンプを書くローカルの書き込みは
   すべて行の上で `MAX(今の時刻, 前の値 + 1)` を書き、フィールドごとのスタンプは自分のフィールドが実際に変わったときだけ
-  進める。マージが順序をつけられるのは時刻の違う書き込みだけで、同じ時刻だと値で決めるタイブレーク規則
+  進める。ただしフィードのものは、今と同じ値への編集でも、利用者が編集するたびに進む: 今と同じ名前を付け直すと、ほかの端末の
+  それより前の改名に勝つ。マージが順序をつけられるのは時刻の違う書き込みだけで、同じ時刻だと値で決めるタイブレーク規則
   （[sync-architecture.ja.md](sync-architecture.ja.md) 参照）で決まる。この規則はどちらが後の書き込みかを知らないので、
   行の今の値と同じ時刻の書き込み（1 ミリ秒の中の 2 回の書き込みや、マージがその時刻を取り込んだ直後の書き込み）は
   古い値に負けうる。特に、削除と、それを打ち消す操作に同じ時刻がつくことはない: `tags` / `folders` の `updated_at` と
@@ -456,7 +457,7 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 | `fontSizeScale` | number | 1.0 |
 | `refreshIntervalMinutes` | int | 30 |
 | `startMinimized` | boolean | false |
-| `cloudStorageType` | string\|null（`"dropbox"` / `"google_drive"` / `"onedrive"` / null=ローカルのみ。`CloudStorageType.id`） | null |
+| `cloudStorageType` | string\|null（`"dropbox"` / `"google_drive"` / `"onedrive"` / `"nextcloud"` / null=ローカルのみ。`CloudStorageType.id`） | null |
 | `notificationEnabled` | boolean | true |
 | `lastCacheCleanupAt` | int\|null | null |
 | `lastFtsRebuiltAt` | int\|null | null（FTS 全再構築の 24h ゲート。日次 heal で更新） |

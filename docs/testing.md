@@ -616,7 +616,9 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     counted as received only once whole; a stop between segments. `BodyFetchSyncTest`: visible articles only, bodies in pieces, a
     file gone or damaged, a metered network, a disconnect meanwhile, an opened article beside a running sync.
   - Folding and deleting (`FoldSyncTest`, `UnreferencedFilesTest`): nothing unchanged downloaded or uploaded; small segments joined, all
-    rewritten, body files repacked and replaced when lost; no segment or body file deleted while anything may name it.
+    rewritten, body files repacked, and replaced when lost or damaged; no segment or body file deleted while anything may name it.
+  - Changes gone from the cloud (`LostChangesSyncTest`): a generation that lost a base or a segment replaced after a week, by one device
+    when two find it at once; never on a listing's word alone, nor while a base's coverage is unknown.
   - The bodies of hidden articles (`HiddenArticleBodySyncTest`): a body stays in the cloud however long ago its article was deleted, and
     reaches a device that joined afterwards once the article is seen again, though every device that held it is gone — in every arrival
     order: a star unaware of the deletion, an undelete, a fold of a starred and a hidden row, a star received from a left generation.
@@ -624,8 +626,8 @@ then; the emulator refusing `generateIds` outside the app-data space; and Dropbo
     `SchemaV4MigrationTest`) and the files' schemas and checks (`BodyFilesTest`, `SegmentFilesTest`).
 - Schema version 5: `SchemaV5MigrationTest` (a deletion already there gets no basis), and a generation of version-4 transport files gone on
   with rather than replaced (`ChainedVectorSyncTest`, `TransportFilesTest`).
-- the multi-device simulation (`SyncSimulationTest`, and `SyncSimulationFaultTest` for clocks apart, clones and listings
-  that miss files): three devices with their own databases share one
+- the multi-device simulation (`SyncSimulationTest`, and `SyncSimulationFaultTest` for clocks apart, clones, listings
+  that miss files, and a storage that loses, damages and refuses files): three devices with their own databases share one
   `FakeCloudStorage` whose listing lags, repeats names and shows deleted files; seeded random operations (subscribing
   and unsubscribing through `FeedRepository` over a `MockEngine` feed, renaming, folders, tags, read/unread, star/unstar,
   cache cleanup, a global setting) interleave with syncs in random order, syncs interrupted at every hook point (then a

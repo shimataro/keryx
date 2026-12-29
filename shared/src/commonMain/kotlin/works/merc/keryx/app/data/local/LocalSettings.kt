@@ -15,7 +15,7 @@ data class LocalSettings(
     val fontSizeScale: Double = 1.0,
     val refreshIntervalMinutes: Int = 30,
     val startMinimized: Boolean = false,
-    val cloudStorageType: String? = null, // CloudStorageType.id: "dropbox" | "google_drive" | "onedrive" | null (local only)
+    val cloudStorageType: String? = null, // CloudStorageType.id of the connected provider; null = local only
     val notificationEnabled: Boolean = true,
     val lastCacheCleanupAt: Long? = null,
     /** Size/position while floating (neither maximized nor fullscreen); the restore target once

@@ -35,6 +35,12 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   feed without a favicon and without a "no favicon found" record, so the next refresh looks it up and
   stores it again; propagating it would cancel the whole refresh, including feeds fetched but not yet
   applied.
+- The steps of startup maintenance and of the periodic refresh loop (`runMaintenanceStep`: the refresh cycle's stages, the cache cleanup, the
+  update check, the index rebuild). A failure ends its own step alone and the next run does it again; propagating it would skip the
+  steps after it, or end the loop for the rest of the session.
+- Re-reading the articles of a failed read/star write (`HomeViewModel.revertFailedArticleWrite`, "Local Write Failures" below). The
+  failed write is reported already. A failure here drops the pins that write set, and the next change to `articles` brings the rest in
+  line; propagating it would end the app over the display alone.
 - The FTS search query (`ArticleRepository.search`): a failing index returns no hits rather than an error.
 - The "last synced" read for the Cloud Sync settings tab (`CloudSyncController`): UI state only.
 - Counting the articles whose text is not on this device, for the question asked before a disconnect or switch

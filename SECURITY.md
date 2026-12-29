@@ -44,8 +44,8 @@ To help us triage and fix the issue quickly, please include as much of the
 following as you can:
 
 - A clear description of the vulnerability and its potential impact.
-- The affected version, platform (Windows / macOS / Linux / Android), and configuration
-  (e.g. whether cloud sync was enabled and with which provider).
+- The affected version, platform (Windows / macOS / Linux / Android / iOS / iPadOS), and
+  configuration (e.g. whether cloud sync was enabled and with which provider).
 - Step-by-step reproduction instructions, and a proof of concept if possible.
 - Any relevant logs, stack traces, or screenshots.
 - Suggested remediation, if you have one.

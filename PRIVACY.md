@@ -188,7 +188,8 @@ developer:
   `*.githubusercontent.com` when you actually download an update) — so the app can tell you when an
   update is available, and fetch it if you choose to install it. No account information, telemetry, or
   identifiers are sent. On Android, this is skipped entirely when Keryx was installed through Google Play
-  (self-update only makes sense for the GitHub-distributed build); on iOS and iPadOS, and in the macOS app
+  or an F-Droid client, and in the F-Droid build however it was installed (self-update only makes sense for
+  the GitHub-distributed build); on iOS and iPadOS, and in the macOS app
   from the Mac App Store, Keryx makes no update requests to GitHub — the App Store delivers updates. In the macOS
   app from GitHub Releases, the check instead reads
   the latest release's update feed (`appcast.xml`, from `github.com`) — automatically, unless you turn

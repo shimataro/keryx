@@ -368,8 +368,8 @@ const val SYNC_DEBOUNCE_MS = 5_000L
 
 /**
  * Debounce window for a reading-state change (read / unread / star) — see
- * [works.merc.keryx.app.domain.SyncScheduler.scheduleDeferredSync]. Every sync re-uploads the
- * whole database, so syncing after each article read would cost one full upload per article.
+ * [works.merc.keryx.app.domain.SyncScheduler.scheduleDeferredSync]. Every sync that has something to
+ * send uploads a file of its own, so syncing after each article read would leave one file per article.
  */
 const val DEFERRED_SYNC_DEBOUNCE_MS = 5 * MILLIS_PER_MINUTE
 

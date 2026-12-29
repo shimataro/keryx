@@ -194,8 +194,9 @@ SELECT id FROM articles WHERE feed_id IN ? AND (deleted_at IS NULL OR is_starred
 -- existing one that merely re-entered a list's query (re-starred, its feed moved into the viewed
 -- folder/tag). This relies on the live table's implicit rowid being stable and monotonic:
 -- refresh upserts and the sync merge both use INSERT ... ON CONFLICT DO UPDATE (never INSERT OR
--- REPLACE, which would delete and re-insert under a new rowid), rows are only ever soft-deleted
--- (never physically removed, so a freed max rowid can't be reused), and a plain VACUUM (which may
+-- REPLACE, which would delete and re-insert under a new rowid), the table's highest rowid is never
+-- freed and so never reused (rows are soft-deleted; only an identity merge removes one, and of the rows
+-- it folds the one with the highest rowid stays: FeedIdentitySql), and a plain VACUUM (which may
 -- renumber an implicit rowid) never runs on the live DB.
 -- articles_fts's content_rowid already depends on the same guarantee.
 maxRowId:

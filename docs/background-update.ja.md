@@ -12,10 +12,11 @@
 
 ## デスクトップ実装（`desktopMain/main.kt` + `StartupTasks.kt`）
 
-`main()` でアプリスコープのコルーチンを起動し、`refreshIntervalMinutes` の間隔でループする。以下は
-要約で、各周回のエラー処理と、独立した間隔で走るアップデート確認は省略している。`backgroundUpdateLoop`
-自体はデスクトップ専用（単純なコルーチンループ。Android 側の対応物は `WorkManager` の
-`PeriodicWorkRequest` — 上のプラットフォーム方針の表と後述の「Android 実装」を参照）だが、毎周回
+`main()` でアプリスコープのコルーチンを起動し、`backgroundUpdateLoop`（`:shared` の
+`domain/BackgroundRefreshLoop.kt`）を `refreshIntervalMinutes` の間隔でループさせる。以下は
+要約で、各周回のエラー処理と、独立した間隔で走るアップデート確認は省略している。Apple アプリも
+`KeryxSdk.startMaintenance()` から同じループを使う。Android は使わない（対応物は `WorkManager` の
+`PeriodicWorkRequest` — 上のプラットフォーム方針の表と後述の「Android 実装」を参照）が、毎周回
 実行する処理はプラットフォーム非依存の commonMain のコードなので、Android 側の worker は重複実装せず
 同じ実装を呼んでいる: `domain/RefreshCycleRunner.kt` の `RefreshCycleRunner.run`（更新 → 新着記事通知 →
 同期のサイクル。手動更新と引っ張って更新も、その `runIfIdle` 経由で同じものを通る。手動更新は、自動のサイクルが
@@ -115,10 +116,7 @@ FTS の再構築に枠を使わないようにするため。起動時シーケ�
 `KoinPlatform.getKoin()` から解決する）は、デスクトップの `backgroundUpdateLoop` が毎周回実行する
 のとまったく同じ手順を実行する: `RefreshCycleRunner.run`（フィード更新とその新着記事通知 →
 `CloudSession.isConnected()` が真なら `SyncRepository.sync(SyncTrigger.AUTOMATIC)`）→ `shouldCheckForUpdate` が true の場合のみ `checkForUpdateAndNotify` → `maybeRebuildFtsIndex`。
-Android の `CloudSession` は Dropbox と OneDrive に加え、Play 開発者サービスが利用できる環境でのみ
-Google Drive も持つ（[sync-architecture.ja.md](sync-architecture.ja.md) の
-「Android での Google Drive」参照）ため、ユーザーがそのいずれとも連携していない場合、あるいは
-連携済みでも `autoSyncSuspended` が真の間（直前の `CloudDataIncompatibleException` により、リセットまたは手動同期成功まで
+クラウドプロバイダーに接続していない場合、あるいは接続済みでも `autoSyncSuspended` が真の間（直前の `CloudDataIncompatibleException` により、リセットまたは手動同期成功まで
 `SyncTrigger.AUTOMATIC` の試行がゲートされる状態。`SyncRepository.sync` 自身の KDoc 参照）は
 `sync()` が本当の no-op になる。捕捉した例外（`sync()` 自身の `Result` 型ではなく予期しない失敗）は
 `Result.retry()` を返し、リトライは `WorkManager` 自身のバックオフ方針に委ねる。`sync()` が
@@ -555,7 +553,8 @@ Compose 版から SwiftUI アプリへの一度きりの移行（SwiftUI アプ�
 ## フィード更新の効率化
 
 `FeedFetcher` は `If-None-Match`（ETag）/ `If-Modified-Since`（Last-Modified）を送り、304 なら
-新着なしとして空を返す。更新後の ETag / Last-Modified は `feeds` テーブルに保存する。
+新着なしとして空を返す。更新後の ETag / Last-Modified は、同期しない端末ローカルの `feed_fetch_state` テーブルに
+保存する。
 
 304 応答は `FetchedFeed.notModified` で区別され、`FeedRepository` は保存済みの検証子を書き換えない。
 そのため次回も同じ条件付きヘッダを送れる。表示中で本文を待っている記事
@@ -606,9 +605,8 @@ self-replace 成果物の掃除——を足すだけで、残りは `runStartupM
 `runStartupMaintenance` 呼び出しを `MaintenanceGate`（プロセスにつき1回限り、Worker とは同時に走らず、実行中の Worker を待つ）で
 包むだけである（理由はそのファイル自身の KDoc を参照）:
 
-1. クラウドプロバイダーに接続済みなら初回同期（`SyncRepository.sync(SyncTrigger.AUTOMATIC)`）——
-   デスクトップは Dropbox / OneDrive / Google Drive、Android も同じ 3 種（ただし Google Drive は
-   Play 開発者サービスが利用できる環境のみ）。起動時であっても前述の
+1. クラウドプロバイダーに接続済みなら、そのプロバイダーとの初回同期
+   （`SyncRepository.sync(SyncTrigger.AUTOMATIC)`）。起動時であっても前述の
    `SyncTrigger.AUTOMATIC` のゲートを迂回するわけではなく、`autoSyncSuspended` が真の間は、
    この呼び出しでダウンロードもマージもアップロードも行われない。
 2. フィード更新とその新着記事通知。1 と 2 は `SYNC_THEN_REFRESH` 順の1回の `RefreshCycleRunner.run`

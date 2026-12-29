@@ -134,10 +134,9 @@ Split into what every target needs in common, and what's specific to the Android
   dedicated upload key — leaving it unset simply signs `playRelease` with the same keystore as
   everything else, so the four keys above are enough to build and install everything locally; see
   build.md's "Publishing to Google Play" for why the two keys exist in the first place.
-- **A connected Android device or running emulator**: only needed to run one of the two Android
-  instrumented suites — `androidDeviceTest` (`DatabaseMerger`'s Android actual
-  against the real bundled SQLite) and `androidApp`'s own suite (Compose UI gesture tests) — see
-  [testing.md](testing.md) for both. Building, `./gradlew build`, and every other
+- **A connected Android device or running emulator**: only needed to run one of the three Android
+  instrumented suites — `:shared`'s, `:composeApp`'s (not run on CI) and `:androidApp`'s; see
+  "Execution" in [testing.md](testing.md) for what each covers. Building, `./gradlew build`, and every other
   test task work without one. Running the emulator at a usable speed on Linux needs **KVM**
   (hardware acceleration) — see the
   [official guide](https://developer.android.com/studio/run/emulator-acceleration) for setup.
@@ -343,10 +342,11 @@ the one being pushed. Debug variants pin a fixed `versionCode` (see [build.md](b
 "Android (APK / AAB)"), so this error on a debug install means a non-debug APK — built with a higher
 `versionCode` — is the one currently on the device.
 
-### A `keryx.db` from an earlier development build is not migrated
+### A `keryx.db` from a development build older than v0.30.0 is not migrated
 
-A `keryx.db` created by an earlier development build of this branch — one that already reached
-`user_version` 3 before `2.sqm` took its current form — is not migrated: the v2→v3 upgrade, including
+This applies only to a database or sync data from a development build made before v0.30.0; if you have
+only used released versions, there is nothing to do. A `keryx.db` from such a build that already reached
+`user_version` 3 before `2.sqm` took its released form is not migrated: the v2→v3 upgrade, including
 the tag/folder re-key, runs only when crossing version 2. Delete the local `keryx.db` (under the data
 directory, see "Data Directory"), reset or disconnect the cloud sync data if one was connected, and let
 the app recreate the database.
