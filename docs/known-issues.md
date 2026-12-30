@@ -2215,7 +2215,9 @@ sync starts over each time too.
 
 ### Workaround
 
-Leaving the app open once until a sync has finished ("Sync now").
+Leaving the app open once until a sync has finished ("Sync now"). After a download that failed, or that the device had no room for, the preparation
+is not tried again for a day, and a sync in that time finishes without it: what kept the file from being had must be put right (space freed
+up, say), and the app left open for a sync again once the day has passed.
 
 ### What a real fix would need
 
