@@ -56,7 +56,7 @@ class HomeDrawerTest {
      * @param onFocusedPaneChange Mirrors `HomeScreen`'s own `onSelectionAdvance` on the drawer's
      *   `FeedListPane` — a row selection there also moves `focusedPane` to `HomePane.ArticleList`,
      *   not just closing the drawer, so a subsequent ↑/↓ has somewhere to land (see
-     *   `HomeScreen.kt`'s own comment on this call site for the bug this fixes).
+     *   `HomePaneContents.kt`'s own comment on this call site for the bug this fixes).
      */
     @Composable
     private fun DrawerTestHost(
