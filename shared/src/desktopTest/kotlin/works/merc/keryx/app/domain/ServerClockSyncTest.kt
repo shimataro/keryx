@@ -115,16 +115,6 @@ class ServerClockSyncTest {
         syncOk()
     }
 
-    /** The coverage of the base file [name] as stored in [cloud]. */
-    private fun coverageOf(cloud: FakeCloudStorage, name: TransportFileName): BaseCoverage {
-        val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName)) { "no ${name.fileName}" })
-        try {
-            return TransportFiles.readCoverage(plain.absolutePath, name)
-        } finally {
-            plain.delete()
-        }
-    }
-
     /** A [CloudStorage] whose listing leaves out the names [hidden] accepts, as a lagging listing would. */
     private class LaggingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
         override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {

@@ -126,15 +126,6 @@ class ChainedVectorSyncTest {
     private fun listedIn(cloud: FakeCloudStorage): (TransportFileName) -> ServerSeen =
         { if (it.fileName in cloud.names()) ServerSeen.Listed(0) else ServerSeen.Unlisted }
 
-    private fun coverageOf(cloud: FakeCloudStorage, name: TransportFileName): BaseCoverage {
-        val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName)) { "no ${name.fileName}" })
-        try {
-            return TransportFiles.readCoverage(plain.absolutePath, name)
-        } finally {
-            plain.delete()
-        }
-    }
-
     /** A [CloudStorage] whose listing leaves out the names [hidden] accepts. */
     private class LaggingListing(private val inner: FakeCloudStorage, private val hidden: (String) -> Boolean) : CloudStorage by inner {
         override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = when (val r = inner.list(prefix)) {

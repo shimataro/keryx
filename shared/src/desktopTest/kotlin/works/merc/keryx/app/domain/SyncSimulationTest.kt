@@ -106,6 +106,9 @@ class SyncSimulationTest {
         val listedCloud: CloudStorage = MissingListing(cloud) { hidden(it) }
         var clones = 0
 
+        /** Whether the devices fold. */
+        var folding = true
+
         /** What the storage does to the files, from a stream of its own; drawn from only by runs with `storageFaults`. */
         val faultRandom = Random(seed * 31 + 23)
         var lostFiles = 0
@@ -200,7 +203,7 @@ class SyncSimulationTest {
         existingDbFile: File? = null,
     ) : AutoCloseable {
         val clock = sim.clockFor(index)
-        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, existingDbFile = existingDbFile).also { it.sendLimits = sim.sendLimits }
+        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, compactionAllowed = { sim.folding }, existingDbFile = existingDbFile).also { it.sendLimits = sim.sendLimits }
         val db get() = sync.db
         val articles = ArticleRepository(db, FtsSearch(sync.driver), SyncScheduler {}, clock, Dispatchers.Unconfined)
         val feeds = FeedRepository(
@@ -685,6 +688,7 @@ class SyncSimulationTest {
         sendLimits: SendLimits? = null,
         absence: Long = KS_DELTA_GRACE_MS,
         storageFaults: Boolean = false,
+        clonesDeltasLost: Boolean = false,
     ): Int = runBlocking {
         val sim = Sim(seed, skew, sendLimits)
         val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it, if (clonesAndGaps) sim.listedCloud else sim.cloud) }
@@ -714,7 +718,13 @@ class SyncSimulationTest {
                 sim.cloud.ghostListings = { sim.random.nextLong(2) }
                 sim.cloud.duplicateNames = sim.random.nextInt(10) == 0
                 val device = devices[sim.random.nextInt(devices.size)]
-                if (clonesAndGaps) injectCloneOrGap(sim, devices)
+                if (clonesAndGaps) {
+                    try {
+                        injectCloneOrGap(sim, devices, losesItsDelta = clonesDeltasLost)
+                    } finally {
+                        sim.folding = true
+                    }
+                }
                 if (storageFaults) loseOrDamageAFile(sim)
                 when {
                     step == resetAt -> {
@@ -758,6 +768,10 @@ class SyncSimulationTest {
             assertTrue(sim.sharedNameOps > 0, "seed $seed: no shared-name operation ran ($stats)")
             if (storageFaults) {
                 assertTrue(sim.lostFiles > 0 && sim.damagedFiles > 0 && sim.refusedFile != null, "seed $seed: $stats")
+                recoverFromStorageFaults(sim, devices, seed)
+            } else if (clonesDeltasLost) {
+                assertTrue(sim.lostFiles > 0, "seed $seed: $stats")
+                sim.hidden = { false }
                 recoverFromStorageFaults(sim, devices, seed)
             } else {
                 assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
@@ -829,9 +843,10 @@ class SyncSimulationTest {
 
     /**
      * [SyncSimulationFaultTest]'s chaos, drawn from [Sim.gapRandom]: the next listings leave out a random part of the
-     * transport files (or none), and now and then a clone of a device writes one change and vanishes.
+     * transport files (or none), and now and then a clone of a device writes one change and vanishes — and what it sent does too, with
+     * [losesItsDelta], once one of the devices has merged it.
      */
-    private suspend fun injectCloneOrGap(sim: Sim, devices: List<Device>) {
+    private suspend fun injectCloneOrGap(sim: Sim, devices: List<Device>, losesItsDelta: Boolean) {
         val r = sim.gapRandom
         val seedOfGap = r.nextInt()
         sim.hidden = if (r.nextInt(5) == 0) { name -> Math.floorMod((name.hashCode() xor seedOfGap), 4) == 0 } else { _ -> false }
@@ -842,6 +857,8 @@ class SyncSimulationTest {
             // The copy's listing shows nothing written so far, so it does not see the original's later deltas.
             val unseen = sim.cloud.names()
             val clone = Device(sim, "clone${sim.clones}-${original.sync.label}", 0, MissingListing(sim.cloud) { it in unseen }, copy)
+            // A base that folded the change would hold it still. The clone sees no base, so it would fold at once, whatever the limits.
+            sim.folding = !losesItsDelta
             try {
                 val before = groups(clone).toSet()
                 operate(sim, clone)
@@ -854,6 +871,32 @@ class SyncSimulationTest {
                 sim.clones++
             } finally {
                 clone.close()
+            }
+            val sent = sim.cloud.transportNames().filter { it.kind == TransportFileKind.DELTA && it.fileName !in unseen }.map { it.fileName }
+            if (losesItsDelta && sent.isNotEmpty()) {
+                // One device gets it, not the original, which would notice the clone.
+                val holder = devices.filter { it !== original }[r.nextInt(devices.size - 1)]
+                val (delayed, ghosts, hidden) = Triple(sim.cloud.listingDelay, sim.cloud.ghostListings, sim.hidden)
+                sim.cloud.listingDelay = { 0L }
+                sim.hidden = { false }
+                // A listing shows a new file only after the delay it was written with.
+                repeat(4) {
+                    val result = holder.sync.repo.sync()
+                    if (result is Result.Err) fail("the holder's sync failed: ${result.exception}")
+                }
+                sim.cloud.listingDelay = delayed
+                sim.cloud.ghostListings = ghosts
+                sim.hidden = hidden
+                val applied = holder.sync.db.sync_bookkeepingQueries.appliedAll().executeAsList()
+                if (applied.containsAll(sent)) {
+                    // Else what is lost here would only be a copy.
+                    for (base in sim.cloud.transportNames().filter { it.kind == TransportFileKind.BASE }) {
+                        val coverage = coverageOf(sim.cloud, base)
+                        assertTrue(sent.none(coverage::names), "$base has folded the clone's change")
+                    }
+                    sent.forEach(sim.cloud.files::remove)
+                    sim.lostFiles++
+                }
             }
         }
     }

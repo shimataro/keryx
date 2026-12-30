@@ -2165,11 +2165,9 @@ nothing better can be done in Keryx.
 
 ## Delta sync: changes in a lost base come back only from a device that holds them
 
-**Triage**: `Fixable with a redesign`, `Not fixable (external)`
+**Triage**: `Not fixable (external)`
 
-**Status**: a base or segment deleted from the cloud storage by something other than Keryx (by hand, say), or lost by the storage.
-`Fixable with a redesign` covers the last item of the list only, the lost delta of a cloned database; the change in it can be missing from
-devices that join later, and from those that had not received it when it was lost. The rest is external.
+**Status**: a base, a segment or a delta no base holds yet, deleted from the cloud storage by something other than Keryx (by hand, say), or lost by the storage.
 
 Once the deltas a base folded are deleted, the base and its segments are the only copy in the cloud. When one of them is lost, a device that
 merged it replaces the sync data after about a week ("Self-repair" in [sync-architecture.md](sync-architecture.md)), and every device
@@ -2179,24 +2177,82 @@ sends what it holds. What this cannot bring back, or not at once:
 - until the replacement, a device that joins, or was away for longer than the deltas stay, lacks those changes;
 - where every device syncs automatically on a metered network only, the replacement, a full send, waits for another network, a manual sync,
   or the mobile-data setting "Always";
-- where two copies of a cloned database (a restored backup, say) each sent a change under the same number, and one of the two files is lost
-  after a base folded the other, a device that knows the folded one's name no more, and sees no base naming it, takes that base to hold the lost one.
-  It takes all of this: both copies sent at nearly the same time, each before it could see the other's file (else the later one notices the other
-  and takes a new sync identity first); the file was lost to something other than Keryx, before a base folded it; and no device that has the change
-  got to replace the sync data before the folded file, and then its name in the bases, were gone, being away or on a metered network only for
-  that long. Nothing tells the user, and the devices go on differing until the same item changes again.
+- where a device cannot tell whether a change it merged is still there (it was away for long, say, and another copy of a cloned database sent
+  one under the same number), it sends what the cloud lacks only after about another week of syncing, on a network as in the item above, and
+  once every file the generation lists can be downloaded;
+- a base sent by an earlier version, whose format does not show which changes it folded, is taken for replaced by a later base that names the changes it
+  names; a change of it that is in no other file is not missed when it is lost.
 
 ### Workaround
 
-Restoring the file from the storage's trash within the week, where the storage has one, ends all of it. For the last item, resetting the cloud
-sync data does too, as long as a device that has the change still syncs: every device then sends all it holds.
+Restoring the file from the storage's trash within the week, where the storage has one, ends all of it. Resetting the cloud
+sync data does not bring back more, but at once: every device then sends all it holds.
 
 ### What a real fix would need
 
 A storage that keeps every file until Keryx deletes it. A change whose only copy is gone cannot be had back from anywhere else.
-For the last item, a device would have to take a delta for held only on evidence, not because a base's vector reaches its number: a base that
-names it, or one shown to have folded such a base (`BaseCoverage.dominates`). Lacking that for a week, it would join the same sync data anew, which sends
-only what the cloud does not have.
+
+## Delta sync: a device whose syncs are all cut short may never finish preparing a rejoin
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a device that has not known for a week whether changes it merged are still in the cloud ("Changes that may be in no
+file any more" in [sync-architecture.md](sync-architecture.md)), and whose every sync ends early (an iOS app sent to the background, say),
+before it has checked all the sync data. The device keeps its own data.
+
+### Symptom
+
+The device goes on sending and receiving changes and fetching article text as usual, but does not get to send what the cloud may lack. A change that is
+indeed in no file any more stays missing on the devices that never received it. The downloads stay in the cache meanwhile, at most one copy of
+the generation.
+
+### Diagnosis
+
+Before it rejoins, the device downloads everything it will then receive (`DeltaSync.prepareRejoin`). A sync cut short leaves the files it had,
+and the next one goes on from them, but unpacks and checks each of them anew (`DeltaSync.canReceiveAnew`, `validCached`), since nothing records
+which copies were found sound. With much data, that alone can take all the time a sync gets. A file whose download does not fit into one
+sync starts over each time too.
+
+### Workaround
+
+Leaving the app open once until a sync has finished ("Sync now"). After a download that failed, or that the device had no room for, the preparation
+is not tried again for a day, and a sync in that time finishes without it: what kept the file from being had must be put right (space freed
+up, say), and the app left open for a sync again once the day has passed.
+
+### What a real fix would need
+
+A lasting record of the cached copies found sound, tied to the very files, so that a later sync need not check them before the rejoin (the
+receive after it does so anyway), and downloads that go on from where they stopped, with every provider.
+
+## Delta sync: after a stopped replacement, automatic sync over mobile data can wait for another network
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: open. Needs a base that has lost a segment to something other than Keryx, a device whose replacement of the sync data was stopped
+halfway (the app was ended, or the storage was full, say), and then a new base another device folds. Nothing is lost: the changes stay
+on the device and are sent later.
+
+### Symptom
+
+Until the sync data is replaced, which that device tries again only after about another week, its automatic syncs on a network that allows
+changes only neither send nor receive once another device has folded a new base. One sync on an unrestricted network, or a manual one, sets this right until
+the next fold. The Cloud Sync settings tab shows the sync as waiting, and a warning follows after a day.
+
+### Diagnosis
+
+Stopped after it left the generation, the device joins it again, and can never receive the broken base whole. So no receive counts as
+complete (`ks_received_server_at` is not recorded), and each one fetches every base the device does not know, as after a long absence
+(`stale` in `DeltaSync.receive`). The broken base itself is passed over on any network, but a new one is a bulk transfer, for which the sync waits. A
+device that joins such a generation for the first time is in the same position.
+
+### Workaround
+
+"Sync now", a sync over Wi-Fi, or the mobile-data setting "Always".
+
+### What a real fix would need
+
+A receive that counts as complete but for the bases known to be broken, with a record of these, so that a device that syncs regularly takes
+the deltas and leaves new bases alone. Whatever only a broken base holds must go on counting as not received.
 
 ## Sync: a failed automatic sync is not tried again by itself
 

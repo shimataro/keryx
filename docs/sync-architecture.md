@@ -517,7 +517,10 @@ bases are learned again — so it can tell what a base covers without downloadin
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
 without a time — see step 6 of "Receiving"), `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed, each with the
 server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation — "Changes in no file any more"),
-`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, comma-separated; same section), `ks_own_written` (the exact name of every file this device uploaded in
+`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, or none is known to have folded them, comma-separated; same section),
+`ks_merged_evidence` (JSON: the latest of the bases this device has merged, also in part, and of those naming a delta it has merged, with their coverage, and the merged deltas so named — "Changes that may be in no file any more"),
+`ks_rejoin_preparing` (JSON: the files to receive after a rejoin are being downloaded, from when on that is tried again after a failure, and whether they are kept until then; same section),
+`ks_changes_unproven_since` (JSON: the files found gone, or bases found without a segment, for which that evidence is wanting, each with the server's time since when; same section), `ks_replacing` (the generation this device set out to replace for what it lacks, until the pointer names another or it is received again — "Self-repair"), `ks_own_written` (the exact name of every file this device uploaded in
 its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: the generation a reset, a
 self-repair or a move replaced, to be retired once its pointer write is known to have won — the last two by a receipt marker; see "Stale Generations and
@@ -652,7 +655,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
    for that receive first ("Orphaned generations" under "Stale Generations and Archives"). Between the two, a sync that finds changes
-   merged before to have been in no file for a week replaces the generation and ends there ("Changes in no file any more" under "Self-repair").
+   merged before to have been in no file for a week replaces the generation and ends there ("Changes in no file any more" under "Self-repair"),
+   and one that has not known for a week whether some are replaces it too where a base has lost a segment, or else, once everything below is done, rejoins the generation, receives again and sends what that lacks ("Changes that may be in no file any more" there).
 4. **Send** (see "Sending"); then replace the pre-delta files step 1 merged ("Migration"), and place a receipt marker for every generation this device receives from that is
    unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
    (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
@@ -660,7 +664,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    Then **fetch the bodies** visible articles name and this device does not hold (see "Bodies").
 5. **Fold and collect garbage**, when the thresholds are met (see "Bases and Garbage Collection").
 6. **Delete stale generations and archives** old enough to go (see "Stale Generations and Archives").
-7. Record `last_synced_at`, unless the send left rows behind ("Sending").
+7. Record `last_synced_at`, unless the send left rows behind ("Sending"). A rejoin for changes that may be in no file any more (step 3) comes after this, and
+   however it ends, the time stays: everything known to be unsent has been sent by then.
 
 An automatic sync on a network that allows deltas only stops before any bulk transfer these steps would start, and
 records nothing in step 7 (see "Network Gate" below).
@@ -754,7 +759,9 @@ only the retries of a revision-checked write (the pointer, a reset's stub); delt
    copy's from the receive's start, a copy a fallback by name reached as soon as the fallback found it, before its
    contents were requested), so the
    record and the generation's files stay while that copy is found ("Receiving afterwards"). A recorded base that a later receive still needs (it covers a delta this device has not
-   merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged: a base with its segments, and the deltas below the folding thresholds. The cache is
+   merged, so the receive fetches it) stays until it is merged; "still needs" is the same test the receive uses. What stays is therefore at most one sync's worth of files not yet merged (a base with its segments, and the deltas below the folding thresholds), and the directories of bases read only for
+   evidence ("Changes that may be in no file any more"), until those bases are listed no more. While a rejoin for such changes is being prepared (`ks_rejoin_preparing`), every listed base, segment and delta stays:
+   at most one copy of the generation, for as long as one of its files cannot be had. The cache is
    the platform's cache directory (`AppDirs.cacheDir()/ks-sync`: user-private, never backed up, and the OS may clear
    it, which costs only a download), not the temp directory, which is `/tmp` on Linux and readable by other local
    users there, and so no place for the user's data to stay between syncs. Pruning is best effort and never fails a
@@ -1487,6 +1494,31 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     number holds the delta only if the copy it folded is not known to be, or possibly, another one (`BaseCoverage.holds`). Every device then sends all it holds into the
     new generation. It does not judge while its own full send is unfinished, nor start on a network that forbids the full
     send. Changes that only devices no longer syncing hold do not come back; see [known-issues.md](known-issues.md).
+  - **Changes that may be in no file any more.** A vector that reaches a number does not say which copy of it was folded: where two
+    copies of a cloned database each wrote one, a base can hold one while the other is lost. So a device keeps evidence of what it
+    has merged (`ks_merged_evidence`, `MergedEvidence`). A delta no listing shows any more counts as held only if a whole base was
+    seen naming it (in `ks_covered` or `ks_seen`). Such a base, and every base merged (recorded in the transaction of the merge, of its first
+    part already, since what only a base brings has no name), gives way to one that replaces it: a whole base that dominates it
+    (`BaseCoverage.dominates`) and also names every delta it has in `ks_covered` and on none of its chains, which domination alone takes for
+    folded by their number, or whose own chain comes out of those names (`BaseCoverage.chainsThrough`); or one this device folded it into itself. What proves this does not last, a replaced base being deleted a week after the
+    one replacing it was listed, so as soon as a delta or a base is unproven, the coverage of the listed bases not known is read (the
+    directory only, no segment), the newest first, until nothing is unproven. It is used for this alone and does not go into `ks_bases`,
+    where a base counts as merged once its vector reaches no further than the
+    cursors. A device that syncs at least weekly thus knows, folds and deletions notwithstanding. One away for about two weeks or longer, or
+    only on a metered network for that long, may not.
+    Each unproven file waits for itself from when a lookup first finds it gone, not merely unlisted, as a new one can be (`ks_changes_unproven_since`).
+    When it has been so for `KS_DELTA_GRACE_MS` (7 days) by the server's clock, every listed base has been read, and a lookup finds it gone again, the device rejoins its own generation, as after a detected clone (`DeltaSync.changesAreUnproven`): it receives
+    the bases with their segments again and sends what they lack, usually nothing. Nobody else has to do anything. Since a device that joined with one
+    file it cannot get would exchange nothing any more, it first downloads and checks everything it would receive, which the receive after the rejoin then
+    uses (`DeltaSync.prepareRejoin`). That can take longer than a sync is given, so all else a sync does goes first, and what was downloaded stays for the next sync to go on from
+    (`ks_rejoin_preparing`). If something cannot be had, the device does not rejoin, goes on syncing, and tries again a day later (`KS_REJOIN_RETRY_MS`); if it could not save a file, what it has
+    downloaded goes meanwhile, to give the room back. If what is gone is a segment of
+    a base that a lookup finds still there, the generation is replaced instead, as above: that base can never be received whole again, so a device joining would
+    never be done receiving, and on a metered network would exchange nothing. This goes for any listed base that no other replaces, merged here or not,
+    after a week of its own (one that was gone altogether and is back without a segment starts it then), and until then nothing rejoins. It is looked for only while something else is unproven, since only then are the bases read: a broken base alone,
+    all this device merged being proven, sets off nothing. A sync that did not read a base, on a metered network say, leaves its week running. A lookup that fails changes nothing: it is asked again with the next sync. While a base seen before is there
+    but not listed, the listing is not relied on. "Changes in no file any more" goes first, and this waits while that one's week runs. Without a server time,
+    during a full send, and on a network that forbids one, the device goes on syncing and keeps the record. An unreadable record vouches for nothing.
   - **No false start.** A marker is positive evidence, and a marker is never deleted, so a listing that lags only
     delays the repair to a later sync; a base missing from the listing is never taken as a sign of retirement, since
     Drive's and OneDrive's lag cannot be told from it, and on its own never sets off a replacement (the item above asks for a week and
@@ -1505,7 +1537,11 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     longer names — is kept for 30 days from that write, whatever marker it had before ("The cloud storage's
     clock" below).
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
-    does not name the new generation) and the repair runs again.
+    does not name the new generation) and the repair runs again. So it is with a marker, which that sync meets again. Where a device
+    replaces a sound generation for what it lacks (the two items above), it joins that generation again and exchanges changes as usual, so that a
+    replacement that keeps failing, for want of room say, holds nothing up; should it still be needed, it is found so after another week. But having joined
+    anew, it needs every file there, also those it had merged and could do without: if that receive fails, it goes on with the
+    replacement in the same sync, since its receive before leaving does not insist on files that cannot be had (`ks_replacing`).
 - **Orphaned generations.** Google Drive's revision check is not atomic, so two devices replacing the pointer at once
   — a move from transport format 3, a self-repair, a reset — can both succeed ("Google Drive: an upload can overwrite
   another device's upload unnoticed" in [known-issues.md](known-issues.md)). The overwritten write's generation is then
@@ -1682,7 +1718,7 @@ again" in [known-issues.md](known-issues.md).
 
 ### Joining, Reset, Disconnect
 
-- **Joining** (connecting, switching provider, a generation change, a detected clone): issue a new `ks_device_id`
+- **Joining** (connecting, switching provider, a generation change, a detected clone, changes that may be in no file any more): issue a new `ks_device_id`
   and clear the cursors, `sync_applied`, the outbox and `ks_attempt` — in the same transaction, set
   `sync_capture = (enabled 1, full_pending 1)`, so every write from then on is recorded, and queue everything held here in it. Then receive everything and
   make the full send (what the cloud does not hold; "Sending"). The result is what the pre-delta "merge, then upload the whole database" produced.
@@ -2047,14 +2083,16 @@ before every bulk transfer, before any local state is changed for it, and once i
   generation by a reset, before receiving from it);
 - the recorded send to resume (step 0) is a full send — before its upload;
 - the legacy watch finds `keryx.db.gz` changed — before it is absorbed, and, after the send, before its archive is uploaded;
-- a clone detected in the listing or in the bases — before rejoining;
+- a clone detected in the listing or in the bases — before rejoining (for changes that may be in no file any more, the sync does not stop:
+  it goes on without reading bases or rejoining; it stops only if the network changes after the rejoin);
 - the listing shows that the pointer names a retired generation — before replacing it ("Self-repair"), and again once
   its receive is done, before the replacement's full send: what that receive merged stays (merging is idempotent), and
   the repair resumes on a network that allows it;
 - receiving — before each base download (`firstBases`, including every unknown base when away too long, and the
   unknown bases fetched for a gap), discarding what was folded so far: directories and deltas are merged only at the end,
   so nothing of them is merged or recorded, while the segments of an earlier base of the same receive, merged already, stay;
-- receiving a base's segments — before each few of them; those merged stay merged and recorded;
+- receiving a base's segments — before each few of them, unless a sound copy of each is in the cache already, as after a prepared rejoin (a base's directory likewise), or a lookup
+  finds one it lacks gone: such a base cannot be had whole on any network, so the sync passes it over and goes on, as it does on an unrestricted one; those merged stay merged and recorded;
 - sending while `full_pending` is set, and a generation's first base — before **each** file (`domain/SendGate`), so a send of many files stops
   soon after the network turns metered. What is committed or uploaded stays, and the next sync goes on from there (a first
   base in another generation, with the same body files).
@@ -2065,12 +2103,12 @@ Receiving from a generation this device left ("Receiving afterwards" under "Neve
 rule without stopping the sync: its bases wait for such a network, left unseen (and the generation's record kept) until
 then, while its deltas are received — merged and recorded — on any network, and the sync goes on.
 
-There is no partial sync — sending deltas past a skipped base: clone detection relies on the bases, and a send under
-a stale generation or a clone's identity would go to the wrong place. A receive merged before the stop stays merged
+There is no partial sync — sending deltas past a base skipped for the network: clone detection relies on the bases, and a send under
+a stale generation or a clone's identity would go to the wrong place. Only a base no network can bring whole, one of its segments being gone, is passed over, as on an unrestricted network. A receive merged before the stop stays merged
 (merging is idempotent), and a file already being transferred finishes even if the network changes meanwhile, as in a fold. Folding is governed by `compactionAllowed` alone, as before. A sync that stopped this way did reach the cloud,
 so as far as errors go it succeeded — `lastSyncError` clears, no notification, `autoSyncSuspended` lifts — but it
 may have sent nothing, so the pending-changes flag is restored as on a failure, `last_synced_at` is not recorded
-(only a completed sync records it), and the deferral is raised requiring `FULL`.
+(only a sync that got through step 6 records it), and the deferral is raised requiring `FULL`.
 
 The outcome also says where the sync stopped (`DeferralStage`). A stop before the receive was done (`RECEIVE`: a base,
 a join or rejoin, a self-repair or the replacement of this device's own generation, the pre-delta file, a resumed full send) is remembered (`receiveDeferralPending`); while it holds and
@@ -2090,7 +2128,7 @@ and once the waiter sees enough it checks again under the lock that the requirem
 **A deferral that lasts.** An ordinary deferral resolves itself once an unrestricted network returns, so it is shown
 only in the Cloud Sync settings tab's connected row. But one that needs a bulk transfer can leave a device syncing
 nothing at all for as long as it stays on mobile data, so every time a deferral is recorded, `SyncRepository` also
-checks how long ago the last sync completed (`last_synced_at`, recorded only on `SyncOutcome.Completed` and on a successful reset of the cloud data, and kept
+checks how long ago the last sync completed (`last_synced_at`, recorded only by a sync that got through step 6 with everything sent and on a successful reset of the cloud data, and kept
 across processes, unlike the deferral itself). When that is at least `SYNC_DEFERRAL_WARNING_MS` (24 hours) — whatever
 the deferral's reason — it posts one coalesced `WARNING` to the notification center
 (`NotificationText.SyncDeferredLong`, next action `ShowSettingsTab(cloud_sync)`, where the reason and "Sync Now"

@@ -63,7 +63,8 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
 - When sync files disappear from the cloud storage (deleted by hand, say) and no file left there holds some of the changes they held, Keryx starts the sync data
   there anew by itself, in a sync about a week after one first found those changes missing, if they still are; every device then sends all it holds, so that a device connected later gets everything too. This can upload a lot;
-  automatic sync keeps to the mobile-data setting below. The previous data stays for about 30 days, as after a reset.
+  automatic sync keeps to the mobile-data setting below. The previous data stays for about 30 days, as after a reset. It does the same when only part of a full copy has disappeared and
+  a device cannot tell whether the changes it has are all there still. When a device cannot tell that though no full copy lacks a part, it downloads the sync data once more and sends only what is missing there.
 - How much is synced is limited by the space in the cloud storage, not by the size of the library, except that two things have to fit into one
   file each: the title and link of one article, and the list of feeds, folders and tags with the settings and the index of the files holding
   the articles and their text, which grows slowly with the library (see [known-issues.md](known-issues.md)). Article text stays there with no time limit, a deleted

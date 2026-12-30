@@ -278,6 +278,12 @@ const val KS_UNOBTAINABLE_AFTER_MS = MILLIS_PER_DAY
 const val KS_DELTA_GRACE_MS = 7 * MILLIS_PER_DAY
 
 /**
+ * How long a device that has to rejoin its generation, but could not download all a rejoin receives, waits before it tries again
+ * (`DeltaSync.prepareRejoin`).
+ */
+const val KS_REJOIN_RETRY_MS = MILLIS_PER_DAY
+
+/**
  * A device whose last receive is older than [KS_DELTA_GRACE_MS] minus this margin fetches the bases
  * of its generation, since a delta it never saw may have been garbage-collected meanwhile. The
  * margin covers listing delay. Both ages are the server's, whatever the device's clock says.
@@ -633,10 +639,32 @@ const val SYNC_STATE_KS_FAILED_DOWNLOADS = "ks_failed_downloads"
 const val SYNC_STATE_KS_CHANGES_LOST_SINCE = "ks_changes_lost_since"
 
 /**
- * The deltas this device has merged that a listing showed no more while no whole base known here held them: comma-separated file
+ * The deltas this device has merged that a listing showed no more while no base was known to have folded them: comma-separated file
  * names. `DeltaSync.changesAreLost` looks them up before it takes their changes for lost.
  */
 const val SYNC_STATE_KS_UNLISTED_DELTAS = "ks_unlisted_deltas"
+
+/** What tells this device that the changes it has merged are in the cloud still (JSON; see `domain/MergedEvidence`). */
+const val SYNC_STATE_KS_MERGED_EVIDENCE = "ks_merged_evidence"
+
+/**
+ * The files with changes this device has merged that were found gone, nothing telling it that the changes are in another still, each
+ * with the server's time of that, and whether it is a base that is there without a segment (JSON; `DeltaSync.changesAreUnproven`). Apart from [SYNC_STATE_KS_CHANGES_LOST_SINCE]: a loss found later must wait its own time.
+ */
+const val SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE = "ks_changes_unproven_since"
+
+/**
+ * That this device downloads what it will receive once it rejoins its generation, and from when on it tries again after a failure
+ * (JSON; `DeltaSync.prepareRejoin`). The downloads stay in the cache meanwhile.
+ */
+const val SYNC_STATE_KS_REJOIN_PREPARING = "ks_rejoin_preparing"
+
+/**
+ * The generation this device set out to replace since it no longer holds everything (`DeltaSync.repairRetiredGeneration`), until the
+ * pointer names another or this device has received from it again. Should it be stopped in between, it joins that generation again,
+ * and nothing there tells it to go on, unlike a retirement marker.
+ */
+const val SYNC_STATE_KS_REPLACING = "ks_replacing"
 
 /**
  * What the fold that recorded [SYNC_STATE_KS_LOST_BODY_FILES] searched for their texts (JSON; see `domain/BodySearch`): only of a
