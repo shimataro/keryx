@@ -17,6 +17,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_WRITTEN
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_AT_EARLIER
 import works.merc.keryx.app.core.SYNC_STATE_KS_RECEIVED_SERVER_AT
+import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 import works.merc.keryx.app.insertFeed
@@ -415,7 +416,7 @@ class ServerClockSyncTest {
         cloud.serverNowAnswer = { Result.Err(CloudStorageException("offline")) }
         val a = device("a", cloud)
         a.db.insertFeed("fa", now = 1)
-        assertIs<Result.Err>(a.repo.sync())
+        assertIs<CloudStorageException>(a.repo.sync().errorOrNull)
         assertTrue(cloud.names().isEmpty())
 
         cloud.serverNowAnswer = null
