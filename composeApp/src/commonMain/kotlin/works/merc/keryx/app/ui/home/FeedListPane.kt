@@ -1,28 +1,17 @@
 package works.merc.keryx.app.ui.home
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -35,25 +24,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import works.merc.keryx.app.core.ArticleFilter
@@ -82,29 +63,13 @@ import works.merc.keryx.app.resources.home_add_tag
 import works.merc.keryx.app.resources.home_all_feeds
 import works.merc.keryx.app.resources.home_folder_name_duplicate
 import works.merc.keryx.app.resources.home_folders
-import works.merc.keryx.app.resources.home_search_clear
-import works.merc.keryx.app.resources.home_search_placeholder
 import works.merc.keryx.app.resources.home_starred
 import works.merc.keryx.app.resources.home_tag_name_duplicate
 import works.merc.keryx.app.resources.home_tags
-import works.merc.keryx.app.resources.menu_settings
 import works.merc.keryx.app.ui.common.KeryxIcon
 import works.merc.keryx.app.ui.common.KeryxIcons
-import works.merc.keryx.app.ui.common.KeryxTextField
-import works.merc.keryx.app.ui.common.TooltipIconButton
 import works.merc.keryx.app.presentation.home.DropBoundary
 import works.merc.keryx.app.presentation.home.buildFeedListDropIndex
-
-/** How close to the feed list's top/bottom edge a drag must come before the list auto-scrolls, so a
- * drop target outside the current viewport can still be reached without letting go of the drag. */
-private const val AUTO_SCROLL_EDGE_ZONE_DP = 56
-
-/** Auto-scroll speed reached when a drag sits exactly on the feed list's top/bottom edge, ramping
- * down to zero at the inner boundary of [AUTO_SCROLL_EDGE_ZONE_DP]. */
-private const val AUTO_SCROLL_MAX_SPEED_DP_PER_SEC = 900
-
-/** Auto-scroll tick length (~60fps). */
-private const val AUTO_SCROLL_FRAME_MS = 16L
 
 /**
  * Test tag on the pane's single non-virtualized drag-host `Box` (see its doc comment below),
@@ -926,161 +891,4 @@ internal fun FeedListPane(
         creatingTagForFeedId = creatingTagForFeedId,
         onCreatingTagForFeedIdChange = { creatingTagForFeedId = it },
     )
-}
-
-/**
- * The feed list's own search field (shown only at `PaneLayout.Triple` — see [FeedListPane]'s call
- * site). Stateless: [focusRequester] and the focus flag reported through [onFocusedChange] are owned
- * by [FeedListPane], which consumes the search-focus latch and reports text-entry focus upward.
- */
-@Composable
-private fun FeedListSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    focusRequester: FocusRequester,
-    onFocusedChange: (Boolean) -> Unit,
-) {
-    KeryxTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        singleLine = true,
-        placeholder = stringResource(Res.string.home_search_placeholder),
-        leadingIcon = { KeryxIcon(KeryxIcons.Search, contentDescription = null) },
-        trailingIcon = {
-            if (query.isNotEmpty()) {
-                val clearLabel = stringResource(Res.string.home_search_clear)
-                TooltipIconButton(tooltip = clearLabel, size = 32.dp, onClick = { onQueryChange("") }) {
-                    KeryxIcon(KeryxIcons.CloseFilled, contentDescription = clearLabel)
-                }
-            }
-        },
-        modifier = Modifier.fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .focusRequester(focusRequester)
-            .onFocusChanged { onFocusedChange(it.isFocused) },
-    )
-}
-
-/**
- * The feed list's fixed footer, below its scrolling drag-host `Box`: the notification center's entry
- * point ([NotificationCenterRow], left out when [notifVm] is `null` — tests only) and, when
- * [hasNativeAppMenu] is `false`, the in-pane settings row that sends [onSettingsClick]. Renders
- * nothing when neither row applies.
- */
-@Composable
-private fun FeedListFooter(
-    notifVm: NotificationCenterViewModel?,
-    notificationCount: Int,
-    onNotificationNavigated: () -> Unit,
-    hasNativeAppMenu: Boolean,
-    onSettingsClick: () -> Unit,
-    isTouchPrimary: Boolean,
-) {
-    // The fixed footer: the notification center's entry point and, on a platform with no
-    // native application menu bar (Android — see hasNativeAppMenu's own KDoc), the in-pane entry
-    // point to Settings; this pane's header carries the app's title instead
-    // (FeedListToolbarRow). No HorizontalDivider above it: the ui-guidelines skill's divider
-    // policy reserves that for semantic section breaks within the scrolling list, not for a
-    // fixed-row/scroll-area boundary, which the shared surfaceContainerLow tone already reads
-    // clearly enough on its own (see FeedListToolbarRow, which gets the same treatment at the
-    // opposite edge). The notification row is always there, empty or not, so the footer never
-    // changes height under the list; its count (SidebarRow draws it only when > 0) is what says
-    // something has arrived.
-    val showNotificationRow = notifVm != null
-    if (showNotificationRow || !hasNativeAppMenu) {
-        // The bottom inset clears the navigation bar on Android's edge-to-edge layout (see
-        // HomeScreen's Scaffold) — this footer, not the scrolling list above it, is the pane's
-        // last element, so the inset lives here instead of the list's contentPadding. Zero on
-        // desktop (WindowInsets.safeDrawing).
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-            if (notifVm != null) {
-                NotificationCenterRow(
-                    notifVm = notifVm,
-                    count = notificationCount,
-                    onNavigated = onNotificationNavigated,
-                    isTouchPrimary = isTouchPrimary,
-                )
-            }
-            if (!hasNativeAppMenu) {
-                SidebarRow(
-                    icon = { KeryxIcon(KeryxIcons.Tune, null) },
-                    label = stringResource(Res.string.menu_settings),
-                    count = null,
-                    selected = false,
-                    focused = false,
-                    onClick = onSettingsClick,
-                    isTouchPrimary = isTouchPrimary,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Drives feed-list auto-scroll while a drag's pointer sits in an edge zone: while
- * [dragPointerYState] is non-null, scrolls [listState] toward whichever edge of [hostBoundsState]
- * the pointer is near, faster the closer it is, and refreshes [dragController]'s hover state each
- * frame so the insertion line tracks the rows sliding underneath a motionless pointer.
- */
-@Composable
-private fun FeedListAutoScrollEffect(
-    dragPointerYState: State<Float?>,
-    hostBoundsState: State<Rect>,
-    listState: LazyListState,
-    dragController: FeedListDragController,
-) {
-    val autoScrollEdgeZonePx = with(LocalDensity.current) { AUTO_SCROLL_EDGE_ZONE_DP.dp.toPx() }
-    val autoScrollMaxSpeedPxPerSec = with(LocalDensity.current) { AUTO_SCROLL_MAX_SPEED_DP_PER_SEC.dp.toPx() }
-    LaunchedEffect(autoScrollEdgeZonePx, autoScrollMaxSpeedPxPerSec) {
-        snapshotFlow { dragPointerYState.value != null }.collectLatest { dragging ->
-            if (!dragging) return@collectLatest
-            while (true) {
-                delay(AUTO_SCROLL_FRAME_MS)
-                val pointerY = dragPointerYState.value ?: continue
-                val bounds = hostBoundsState.value
-                val velocity = autoScrollVelocityPxPerSec(
-                    pointerY = pointerY,
-                    viewportTop = bounds.top,
-                    viewportBottom = bounds.bottom,
-                    edgeZonePx = autoScrollEdgeZonePx,
-                    maxSpeedPxPerSec = autoScrollMaxSpeedPxPerSec,
-                )
-                if (velocity == 0f) continue
-                listState.scrollBy(velocity * AUTO_SCROLL_FRAME_MS / 1000f)
-                // The pointer hasn't moved, but the rows underneath it have — without this the
-                // insertion line and drop highlight would stay pinned to the row that was there
-                // when the last pointer event arrived.
-                dragController.refreshHover()
-            }
-        }
-    }
-}
-
-/**
- * A sticky section header in the feed list ("Folders", "Tags"): the section [title] and its trailing
- * "add" button. Painted with the pane's own tone so rows scrolling beneath a pinned header never show
- * through it (see the ui-guidelines skill's "Sticky section headers").
- */
-@Composable
-private fun FeedListSectionHeader(
-    title: String,
-    addTooltip: String,
-    addIcon: DrawableResource,
-    onAdd: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(start = listRowHorizontalMargin() + FEED_LIST_ROW_START_PADDING, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.weight(1f),
-        )
-        TooltipIconButton(tooltip = addTooltip, onClick = onAdd, size = 32.dp) {
-            KeryxIcon(addIcon, addTooltip, modifier = Modifier.size(20.dp))
-        }
-    }
 }

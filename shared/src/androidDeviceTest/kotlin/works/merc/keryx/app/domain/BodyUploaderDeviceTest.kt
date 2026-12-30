@@ -44,6 +44,7 @@ class BodyUploaderDeviceTest {
         override suspend fun rename(from: String, to: String, rev: String) = error("unused")
         override suspend fun metadata(path: String): Result<CloudFileMeta?> = Result.Ok(null)
         override suspend fun list(prefix: String) = Result.Ok(emptyList<CloudFileEntry>())
+        override suspend fun serverNow() = Result.Ok(null)
     }
 
     @Test

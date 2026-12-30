@@ -22,13 +22,13 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import org.koin.core.Koin
 import org.koin.mp.KoinPlatform
-import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.errorOrNull
 import works.merc.keryx.app.domain.NetworkUsagePolicy
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.SyncRepository
 import works.merc.keryx.app.domain.SyncTrigger
+import works.merc.keryx.app.domain.isRetryableSyncFailure
 import works.merc.keryx.app.platform.AndroidAppContext
 
 private const val DEFERRED_SYNC_WORK_NAME = "deferred_sync"
@@ -134,8 +134,7 @@ class DeferredSyncWorker(context: Context, params: WorkerParameters) : Coroutine
                 // stopped before a bulk transfer: the sync was deferred (reported as Ok) and this job
                 // is the one unique job, so finishing would leave the deferral with nothing to run it. The retry keeps the job's network constraint.
                 sync.syncDeferredForNetwork.value -> Result.retry()
-                // Same retry rule as FeedRefreshWorker: only a storage failure is worth repeating.
-                syncResult.errorOrNull is CloudStorageException -> Result.retry()
+                syncResult.errorOrNull?.isRetryableSyncFailure == true -> Result.retry()
                 else -> Result.success()
             }
         } catch (e: CancellationException) {

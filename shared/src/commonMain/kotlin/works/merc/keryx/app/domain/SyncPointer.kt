@@ -29,7 +29,7 @@ import works.merc.keryx.app.core.SchemaVersionException
  * receives from and replaces before sending anything ("Moving from transport format 3"). An earlier build reads format
  * 4 as newer than it understands ([SchemaVersionException]) and stops before it lists, sends, folds or deletes anything.
  *
- * An optional `"created":true` says the pointer was created where none was in place (step 1's `Pointer.Absent`
+ * An optional `"created":true` says the pointer was created where none was in place (step 1's `SyncCloudPointer.Absent`
  * branch: a generation's first device, or a device replacing its own generation once no pointer names it — "Never
  * pointed at again"), not written over another pointer by a reset or a self-repair. A device leaving a generation of
  * its own for such a pointer's receives from it first, since no reset retired it. The field is optional and was added

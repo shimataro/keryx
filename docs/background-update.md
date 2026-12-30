@@ -130,9 +130,9 @@ new-article notification, then — if `CloudSession.isConnected()` — `SyncRepo
 `SyncRepository.sync`'s own KDoc). A caught exception (an unexpected failure, not `sync()`'s own
 `Result` type) returns `Result.retry()`, deferring to `WorkManager`'s own backoff policy; `sync()`
 returning a `Result.Err` instead is handled separately — `Result.retry()` only for the category
-`error-design.md`'s auto-retry table marks retryable (`CloudStorageException`), leaving the
+`error-design.md`'s auto-retry table marks retryable (`isRetryableSyncFailure`), leaving the
 permanent failures it marks non-retryable (`CloudAuthException`/`SchemaVersionException`/
-`CloudDataIncompatibleException`) for the next regularly-scheduled run instead.
+`CloudDataIncompatibleException`, and a sync file larger than a device accepts) for the next regularly-scheduled run instead.
 
 **Metered networks and Data Saver.** The periodic job keeps its `NetworkType.CONNECTED` constraint:
 on a metered network the feed refresh still runs, and the sync step follows the "automatic sync over
@@ -155,7 +155,7 @@ line with the setting through `WorkManager.updateWork` (`NetworkUsagePolicy.defe
 its enqueue time and its attempt count are kept, an attempt already running is not interrupted, and the next
 attempt waits on the new constraint. The worker just runs `SyncRepository.sync(SyncTrigger.AUTOMATIC)`, which
 on a network that allows it passes the network gate (and remains subject to `autoSyncSuspended`), retrying
-a `CloudStorageException` as `FeedRefreshWorker` does — and also when the flag is up again afterwards
+a failure `isRetryableSyncFailure` accepts, as `FeedRefreshWorker` does — and also when the flag is up again afterwards
 (the network turned restrictive before the gate ran, or the sync stopped before a bulk transfer, so the
 sync was deferred and this job is the only one left to run it; the retry keeps the job's network
 constraint). This is what syncs the pending changes once

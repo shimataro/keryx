@@ -121,8 +121,8 @@ FTS の再構築に枠を使わないようにするため。起動時シーケ�
 `sync()` が本当の no-op になる。捕捉した例外（`sync()` 自身の `Result` 型ではなく予期しない失敗）は
 `Result.retry()` を返し、リトライは `WorkManager` 自身のバックオフ方針に委ねる。`sync()` が
 `Result.Err` を返した場合は別途扱われ、`error-design.md` のオートリトライ表がリトライ可能と定める
-分類（`CloudStorageException`）に限り `Result.retry()` とし、リトライ不可と定める恒久的な失敗
-（`CloudAuthException`/`SchemaVersionException`/`CloudDataIncompatibleException`）は次回の
+分類（`isRetryableSyncFailure`）に限り `Result.retry()` とし、リトライ不可と定める恒久的な失敗
+（`CloudAuthException`/`SchemaVersionException`/`CloudDataIncompatibleException`、端末が受け付けるより大きい同期ファイル）は次回の
 定期実行に委ねる。
 
 **従量制回線とデータセーバー。** 周期ジョブの `NetworkType.CONNECTED` 制約は維持する: 従量制回線でも
@@ -146,7 +146,7 @@ FTS の再構築に枠を使わないようにするため。起動時シーケ�
 中断されず、次の試行から新しい制約で待つ。
 Worker は `SyncRepository.sync(SyncTrigger.AUTOMATIC)` を呼ぶだけで、
 同期が許可される回線ではネットワークゲートを通過し（`autoSyncSuspended` の対象であることは変わらない）、
-`FeedRefreshWorker` と同じく `CloudStorageException` のときにリトライし、同期の後でフラグが再び立っている
+`FeedRefreshWorker` と同じく `isRetryableSyncFailure` が認める失敗のときにリトライし、同期の後でフラグが再び立っている
 ときもリトライする（ゲート評価前に回線が制限付きに戻って同期が保留された場合や、同期が大きな転送の手前で
 止まった場合で、この一意なジョブだけがそれを実行できるため。リトライでもジョブのネットワーク制約は維持される）。アプリを閉じた後で端末が
 Wi-Fi につながったときに保留中の変更を同期するのはこのジョブ — `SyncRepository` 自身のプロセス内の待機

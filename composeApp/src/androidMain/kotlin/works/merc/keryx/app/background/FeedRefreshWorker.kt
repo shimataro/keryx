@@ -9,7 +9,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.koin.core.Koin
 import org.koin.mp.KoinPlatform
-import works.merc.keryx.app.core.CloudStorageException
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SystemClock
 import works.merc.keryx.app.core.errorOrNull
@@ -19,6 +18,7 @@ import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.RefreshCycleRunner
 import works.merc.keryx.app.domain.SyncTrigger
 import works.merc.keryx.app.domain.checkForUpdateAndNotify
+import works.merc.keryx.app.domain.isRetryableSyncFailure
 import works.merc.keryx.app.domain.maybeRebuildFtsIndex
 import works.merc.keryx.app.domain.shouldCheckForUpdate
 import works.merc.keryx.app.maintenanceGate
@@ -65,13 +65,13 @@ class FeedRefreshWorker(context: Context, params: WorkerParameters) : CoroutineW
             // between the refresh and the sync isn't mistaken for idle (e.g. by a pull-to-refresh
             // joining this run). No `step` wrapper: an exception here is caught below and retried.
             val syncResult = koin.get<RefreshCycleRunner>().run(trigger = SyncTrigger.AUTOMATIC)
-            // Retry only the failure category error-design.md documents as auto-retryable
-            // (CloudStorageException) — CloudAuthException/SchemaVersionException/
+            // Retry only what error-design.md documents as auto-retryable (isRetryableSyncFailure) —
+            // CloudAuthException/SchemaVersionException/
             // CloudDataIncompatibleException are permanent until the user acts, and retrying them
             // would just burn battery on a doomed repeat attempt (already recorded in the
             // notification center by SyncRepository itself). A `null` result means no provider is
             // connected, so there is nothing to retry.
-            val retrySync = syncResult?.errorOrNull is CloudStorageException
+            val retrySync = syncResult?.errorOrNull?.isRetryableSyncFailure == true
             // Mirrors the shared backgroundUpdateLoop (domain/BackgroundRefreshLoop.kt), which only
             // rechecks for an update once the user's configured interval has elapsed — unlike this
             // worker's own refresh cadence, which WorkManager floors at 15 minutes regardless of

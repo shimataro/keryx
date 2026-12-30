@@ -11,7 +11,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -93,7 +92,6 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
-import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.onOk
 import works.merc.keryx.app.core.errorKind
@@ -118,7 +116,6 @@ import works.merc.keryx.app.platform.NeededBody
 import works.merc.keryx.app.platform.DeltaScope
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.Gzip
-import works.merc.keryx.app.platform.GzipFormatException
 import works.merc.keryx.app.platform.TransportFiles
 import works.merc.keryx.app.platform.TransportValidation
 import works.merc.keryx.app.platform.ValidationTarget
@@ -333,6 +330,9 @@ internal class DeltaSync(
      */
     private val onReceived: () -> Unit = {},
 ) {
+    /** The downloads kept in [syncCacheDir]. */
+    private val downloadCache = SyncDownloadCache(syncCacheDir)
+
     /** Called at each [SyncHookPoint] with the file name concerned; for tests only. */
     var testHook: (suspend (SyncHookPoint, String) -> Unit)? = null
 
@@ -410,240 +410,6 @@ internal class DeltaSync(
         ownGeneration = { ownGeneration() },
         testHook = { testHook },
     )
-
-    private sealed interface Pointer {
-        data object Absent : Pointer
-        /**
-         * The pointer at [rev] names [generation]; [created] when it carries `"created":true` — written where no
-         * pointer was in place, not over another one by a reset or self-repair ([SyncPointer]) — and [replaced], what
-         * its `"replaced"` says of the generation a reset's write replaced (a self-repair's always says `null`).
-         */
-        data class Present(
-            val generation: String,
-            val rev: String,
-            val created: Boolean = false,
-            val replaced: SyncPointer.Replaced = SyncPointer.Replaced.Absent,
-            /** The pointer's `format`, [SYNC_POINTER_FORMAT] or [SYNC_POINTER_FORMAT_EARLIER] ([SyncPointer.Parsed]). */
-            val format: Long = SYNC_POINTER_FORMAT,
-            /**
-             * Whether [created] and [replaced] were read from the pointer itself (or this device's record of its own
-             * creation); `false` when its download was skipped for an unchanged revision, so they are the defaults.
-             */
-            val fieldsRead: Boolean = true,
-            /** The earlier resets' discards the pointer carries (`"discarded"`, [SyncPointer]); empty unless [fieldsRead]. */
-            val discarded: List<SyncPointer.Discard> = emptyList(),
-        ) : Pointer {
-            /** Whether [generation] is an earlier build's, which this build moves from ([moveFromEarlierFormat]). */
-            val earlierFormat: Boolean get() = format < SYNC_POINTER_FORMAT
-
-            /** The generation [replaced] names as the one a reset discarded, or `null` for none. */
-            val replacedGeneration: String? get() = (replaced as? SyncPointer.Replaced.Generation)?.generation
-
-            /**
-             * Every discard this pointer records — [discarded], and the generation [replaced] names with [generation] —
-             * which a write replacing it writes as its own `"discarded"` ([SyncPointer.discardsToCarry]).
-             */
-            val discardsToCarry: List<SyncPointer.Discard> get() = SyncPointer.discardsToCarry(generation, replaced, discarded)
-
-            /**
-             * Whether a device leaving [own], a generation of its own, for this pointer receives from [own] first: the
-             * pointer was [created] where none was in place, or it replaced a generation other than [own] — or one
-             * its writer could not tell. A write that created a pointer removed meanwhile, or (Google Drive) overwrote
-             * another device's, replaced a generation its writer never saw, so only a pointer whose `"replaced"` names
-             * [own] — or an earlier build's reset with no such field — retired [own] by a reset.
-             */
-            fun leavesAfterReceiving(own: String): Boolean = created || when (replaced) {
-                SyncPointer.Replaced.Absent -> false
-                is SyncPointer.Replaced.Generation -> replaced.generation != own
-                SyncPointer.Replaced.Unknown -> true
-            }
-        }
-    }
-
-    /**
-     * The current generation's files, deduplicated by name (Drive can list a name twice), with the revisions of
-     * every entry the listing shows per name ([revs], duplicates included — the copies of one name Google Drive can
-     * hold, which the deduplication keeps one of, and which tell whether a file whose download failed is gone,
-     * [lookUpCopies]), the names of the retired generations' files and archives the same listing showed old enough to delete
-     * ([doomed], see [StaleCloudFiles.deletable]), and whether the generation the pointer names must not be
-     * current ([currentRetired]: the listing shows its retirement marker, or this device lost the pointer write for
-     * it) — which [syncAttempt] repairs by replacing it — and, for every generation this device still receives from
-     * ([SYNC_STATE_KS_TRAILING_RECEIVE]), its files the same listing shows ([trailing]); and whether it shows the
-     * pointer with more than one revision ([duplicatePointer], see [deleteDuplicatePointers]).
-     *
-     * [copies] holds every listing entry of each listed delta, duplicates included, for its server-side times
-     * ([seen], and garbage collection's age check, [listedCopiesOldEnough]); [baseCopies] the same for each listed segment and
-     * base, for the age garbage collection requires of a base it deletes a delta on the account of; [serverNow] is the
-     * server's time of the listing ([listingServerNow]), which a fold dates its base by — `null` when unknown.
-     */
-    private class Listing(
-        val deltas: Map<TransportFileName, CloudFileEntry>,
-        val bases: MutableMap<TransportFileName, CloudFileEntry>,
-        val doomed: List<String>,
-        val currentRetired: Boolean,
-        val copies: Map<TransportFileName, List<CloudFileEntry>>,
-        val serverNow: Long?,
-        val trailing: Map<String, TrailingFiles> = emptyMap(),
-        val duplicatePointer: Boolean = false,
-        val revs: Map<TransportFileName, Set<String>> = emptyMap(),
-        val baseCopies: Map<TransportFileName, List<CloudFileEntry>> = emptyMap(),
-        /**
-         * The orphaned generations this listing shows ([orphanedGenerations]) that this device does not receive from
-         * yet: [syncAttempt] records each for the trailing receive before receiving, and [trailing] already holds their
-         * files.
-         */
-        val orphans: Set<String> = emptySet(),
-        /**
-         * Whether the generation was retired so long ago that its files are deleted by now
-         * ([StaleCloudFiles.retiredForGracePeriod]): that this listing shows none of them then hides nothing.
-         */
-        val currentFilesMayBeGone: Boolean = false,
-        /** The body files the listing shows, whichever generation's rows name them. */
-        val bodyFiles: Map<BodyFileName, CloudFileEntry> = emptyMap(),
-        /** Every listing entry of each of them, for garbage collection's age check. */
-        val bodyCopies: Map<BodyFileName, List<CloudFileEntry>> = emptyMap(),
-        /** The body files a listed marker says are unusable ([markUnusable]), listed themselves or not, with the marker's entries. */
-        val unusableBodies: Map<BodyFileName, List<CloudFileEntry>> = emptyMap(),
-        /** Those this device found damaged itself, marked or not; a file found so in this sync is added at once. */
-        val damagedBodies: MutableSet<BodyFileName> = mutableSetOf(),
-        /** Whether the listing shows a transport file of any generation but this one. */
-        val otherGenerations: Boolean = false,
-        /** The generation's segments the listing shows, deduplicated as [bases]. */
-        val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
-        /** When it was asked for, by this device's clock ([mayNameBodyFiles]); long ago where nothing is named by it. */
-        val listedAt: Long = 0L,
-    ) {
-        val deltaNames: MutableSet<TransportFileName> = deltas.keys.toMutableSet()
-
-        /** The body files not to be relied on: marked, or found damaged here. */
-        fun isUnusable(file: BodyFileName): Boolean = file in unusableBodies || file in damagedBodies
-
-        /** Whether every segment [base] names is listed as it was uploaded, so that the base holds what it covers. */
-        fun isWhole(base: BaseCoverage): Boolean =
-            base.parts.all { (name, size) -> TransportFileName.parseSegment(name)?.let { segments[it]?.size } == size }
-
-        /**
-         * Whether every body file [base] has texts in is listed as it was uploaded: a base with one of unknown size is not. One
-         * that is unusable ([isUnusable]) counts as missing, since a delta may hold the only good copy of a text in it, until this device has
-         * put into others what could be had of it ([replaced]).
-         */
-        fun hasBodies(base: BaseCoverage, replaced: Set<BodyFileName>): Boolean = base.bodyFiles.all { (name, size) ->
-            val file = BodyFileName.parse(name)
-            size > 0 && file != null && bodyFiles[file]?.size == size && (!isUnusable(file) || file in replaced)
-        }
-
-        /**
-         * What this listing shows of the delta [name], for [BaseCoverage.covers]: its listed copies' server-side
-         * modification time. A delta added to [deltaNames] after the listing (this sync's own send) is taken as listed
-         * with an unknown time — it is in the cloud, and its server time is not known yet — so no base's vector implies
-         * it on the device-time rules alone (a resumed send's old creation time, say); only a name neither listed nor
-         * sent is [ServerSeen.Unlisted].
-         */
-        fun seen(name: TransportFileName): ServerSeen =
-            copies[name]?.let(ServerSeen::ofCopies) ?: if (name in deltaNames) ServerSeen.Listed(null) else ServerSeen.Unlisted
-    }
-
-    /**
-     * A generation this device left and still receives from ([receiveTrailing]): its files a listing shows,
-     * deduplicated as [Listing]'s, the revisions of every entry the listing shows per name ([revs], duplicates included —
-     * the copies of one name Google Drive can hold, which the deduplication keeps one of), and whether that listing lets
-     * its files be deleted ([StaleCloudFiles.generationMayGo]), which is what ends the trailing receive. [copies]: every
-     * listing entry of each listed delta, as [Listing.copies]. [markable]: the listing shows no retirement marker of this
-     * build's form for the generation, and one of its files is older than the pointer this sync read, by the server's
-     * clock ([generationsPredatingPointer]) — so once every listed file has been received, this device places its receipt
-     * marker ([markReceivedGenerations]); [covered]: the receipt markers that count already name every file the listing
-     * shows of it ([StaleCloudFiles.receiptCoverage]), so this device places none.
-     */
-    private class TrailingFiles(
-        val deltas: Map<TransportFileName, CloudFileEntry>,
-        val bases: Map<TransportFileName, CloudFileEntry>,
-        val mayGo: Boolean,
-        val copies: Map<TransportFileName, List<CloudFileEntry>>,
-        val revs: Map<TransportFileName, Set<String>> = emptyMap(),
-        val markable: Boolean = false,
-        val covered: Boolean = false,
-        val segments: Map<TransportFileName, CloudFileEntry> = emptyMap(),
-    ) {
-        /** The files to receive. Not the segments: they are received as part of the bases that name them. */
-        val names: Set<String> get() = (deltas.keys + bases.keys).mapTo(mutableSetOf()) { it.fileName }
-    }
-
-    /**
-     * What a receive before leaving ([receiveBeforeLeaving]) leaves for the join to record for the trailing receive
-     * ([join]): the names of the generation's listed files it settled ([seen]), and, for every listed file it did not
-     * settle, the revisions of every listing entry of its name and of every copy of it a download's fallback by name
-     * reached or a failed download's lookup by name found during the receives before leaving the generation — this
-     * attempt's or an earlier one's ([unsettled],
-     * [SYNC_STATE_KS_DEPARTURE_COPIES]) — what
-     * tells, while later listings omit the file, whether it is gone ([TrailingReceiveRecord.Record.known],
-     * [endTrailingIfDone]). A file the departure copies record as awaiting an update
-     * ([TrailingReceiveRecord.DepartureCopies.pending] — moved there by the join that rejoined the generation) that the
-     * receive did not settle and `sync_applied` does not hold is in [pending] instead, with its version and those
-     * revisions (possibly none), whether or not the listing shows it, so the join records it as awaiting an update again
-     * ([TrailingReceiveRecord.Record.pending]).
-     */
-    private class LeftFiles(
-        val seen: Set<String>,
-        val unsettled: Map<String, Set<String>>,
-        val pending: Map<String, TrailingReceiveRecord.PendingFile> = emptyMap(),
-    )
-
-    /**
-     * What this device has merged — `sync_applied`, the delta seqs among it and the cursor per device —
-     * as both a receive (which bases to fetch) and the cache prune (which bases to keep) read it, so the
-     * two can never disagree on whether a base is still needed.
-     */
-    private class MergedState(
-        val applied: Set<String>,
-        val appliedSeqs: Set<Pair<String, Long>>,
-        val cursor: Map<String, Long>,
-    ) {
-        /**
-         * Whether [base] covers something this device has not merged. A delta a base names explicitly
-         * is merged only if its own name is in `sync_applied`: the cursor proves only that *some* file of
-         * each (device, seq) was merged, and a clone's duplicate of a seq below it is a different file
-         * whose changes may be nowhere else. A base that vouches only by name ([BaseCoverage.nameOnly]) lacks
-         * something until its own name is in `sync_applied`: what its vector holds is merged only with the base itself.
-         */
-        fun lacks(base: BaseCoverage): Boolean =
-            (base.nameOnly && base.name !in applied) ||
-                base.vector.any { (device, seq) ->
-                val from = cursor[device] ?: 0L
-                seq > from && ((from + 1)..seq).any { (device to it) !in appliedSeqs }
-            } || base.covered.keys.mapNotNull(TransportFileName::parse).any { it.fileName !in applied }
-    }
-
-    /**
-     * Validated files downloaded during one sync, by name, so a fold does not download them twice.
-     * These are the unpacked copies, gone with the attempt; the downloads themselves stay in
-     * [syncCacheDir] until merged, for the next sync to reuse.
-     */
-    private class Downloads(private val tempDir: String, private val prefix: String = "ks-in") {
-        private val paths = mutableMapOf<String, String>()
-        private var counter = 0
-
-        fun pathFor(name: TransportFileName): String? = paths[name.fileName]
-
-        fun newPath(): String = FileIO.join(tempDir, "$prefix-${counter++}.db")
-
-        fun record(name: TransportFileName, path: String) {
-            paths[name.fileName] = path
-        }
-
-        /** Removes the file recorded for [name], once nothing needs it any more; best effort, as [deleteAllBestEffort]. */
-        fun discard(name: TransportFileName) {
-            paths.remove(name.fileName)?.let(::deleteDbBestEffort)
-        }
-
-        /**
-         * Removes every recorded file, best effort: each is tried on its own, and a failure is logged, never thrown, so
-         * the rest are still removed and the caller's own outcome stands ([deleteDbBestEffort]).
-         */
-        fun deleteAllBestEffort() {
-            for (path in paths.values) deleteDbBestEffort(path)
-            paths.clear()
-        }
-    }
 
     // ---- Entry points ----
 
@@ -736,7 +502,7 @@ internal class DeltaSync(
      * new generation. A reset's pointer names the generation it replaced in `"replaced"` ([SyncPointer]): only a device
      * whose own generation is that one leaves it without a receive, as a reset discards the cloud data. Any other — the write created a pointer removed meanwhile,
      * or overwrote another device's write unnoticed (Google Drive), or could not tell what it replaced (`null`, which a
-     * self-repair always writes) — leaves its own as for a created pointer ([Pointer.Present.leavesAfterReceiving]).
+     * self-repair always writes) — leaves its own as for a created pointer ([SyncCloudPointer.Present.leavesAfterReceiving]).
      * An earlier build's reset pointer carries no `"replaced"`, and is read as replacing this device's generation.
      */
     private suspend fun syncAttempt(
@@ -757,7 +523,7 @@ internal class DeltaSync(
         val pointer = readPointer(cloud).valueOrElse { return it } ?: return null
         // A reset's retirement whose win was not seen is confirmed only if its pointer is the one in place; every
         // confirmed retirement left unmarked is marked.
-        val pointerGeneration = (pointer as? Pointer.Present)?.generation
+        val pointerGeneration = (pointer as? SyncCloudPointer.Present)?.generation
         stale.recoverRetirePending(pointerGeneration)
         // The generation this device set out to replace has been, by this device or another.
         if (pointerGeneration != null && state(SYNC_STATE_KS_REPLACING).let { it != null && it != pointerGeneration }) deleteState(SYNC_STATE_KS_REPLACING)
@@ -766,7 +532,7 @@ internal class DeltaSync(
         // names it, so this attempt's listing repairs it even if the marker just placed is not listed yet.
         stale.recoverRetireLost(cloud, pointerGeneration)
         when (pointer) {
-            Pointer.Absent -> {
+            SyncCloudPointer.Absent -> {
                 // No pointer but a pre-delta database ("Migration"): merge it first, so the full
                 // send below — the first base, or an ordinary join's — carries its rows.
                 // The other files of the name too, so that a sync whose full send fails has received them.
@@ -816,7 +582,7 @@ internal class DeltaSync(
                 }
                 generation = fresh
             }
-            is Pointer.Present -> {
+            is SyncCloudPointer.Present -> {
                 // An earlier build's generation: received from and replaced, before anything is sent, folded or deleted.
                 if (pointer.earlierFormat) return moveFromEarlierFormat(cloud, pointer, handoff, bulkTransferAllowed)
                 generation = pointer.generation
@@ -863,7 +629,7 @@ internal class DeltaSync(
         // generation (but one this device still receives from), or a download that never completed.
         val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName } +
             listing.trailing.values.flatMap { files -> files.names + files.segments.keys.map { it.fileName } }
-        pruneCache { it in listed }
+        downloadCache.pruneCache { it in listed }
         if (!joining && cloneDetectedInListing(listing)) {
             if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
             Log.warn(TAG, "Sync: another copy of this database writes as this device; rejoining")
@@ -931,7 +697,7 @@ internal class DeltaSync(
                 }
             }
         }
-        val downloads = Downloads(tempDir)
+        val downloads = SyncDownloads(tempDir)
         // A left generation's file only a newer build can merge, which this sync completing still reports.
         var needsUpdate: SchemaVersionException? = null
         var receivedAll = false
@@ -1118,7 +884,7 @@ internal class DeltaSync(
         // What this and earlier attempts recorded — their listings' entries and the copies their fallbacks reached — is
         // asked after too before a file is taken as gone.
         val recorded = departureCopies(generation)
-        val listing = Listing(
+        val listing = SyncListing(
             deltas = ownListing.deltas,
             bases = ownListing.bases,
             doomed = ownListing.doomed,
@@ -1135,8 +901,8 @@ internal class DeltaSync(
         // Only a listed file may be reused, as in the main flow.
         val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName } +
             listing.trailing.values.flatMap { files -> files.names + files.segments.keys.map { it.fileName } }
-        pruneCache { it in listed }
-        val downloads = Downloads(tempDir)
+        downloadCache.pruneCache { it in listed }
+        val downloads = SyncDownloads(tempDir)
         // The copies this receive's downloads resolve by name are recorded as each is found, before its contents are
         // requested, so a failed or stopped attempt keeps them. Serialised: [fetchDeltas]' downloads run concurrently,
         // and their recordings queue here rather than on the database's write lock.
@@ -1206,7 +972,7 @@ internal class DeltaSync(
      * [recorded] holds as awaiting an update ([TrailingReceiveRecord.DepartureCopies.pending]) not settled that way goes
      * to [LeftFiles.pending] with its version and those revisions, possibly none, rather than to [LeftFiles.unsettled].
      */
-    private fun leftFiles(listing: Listing, settled: Set<String>, recorded: TrailingReceiveRecord.DepartureCopies): LeftFiles {
+    private fun leftFiles(listing: SyncListing, settled: Set<String>, recorded: TrailingReceiveRecord.DepartureCopies): LeftFiles {
         val unsettled = mutableMapOf<String, Set<String>>()
         for (name in listing.deltas.keys + listing.bases.keys) {
             if (name.fileName in settled) continue
@@ -1290,7 +1056,7 @@ internal class DeltaSync(
      * nothing it lacks, and every listed delta such a base covers. Nothing else counts as seen, so the trailing receive
      * fetches it.
      */
-    private fun settledWithoutReceive(listing: Listing): Set<String> {
+    private fun settledWithoutReceive(listing: SyncListing): Set<String> {
         val merged = readMergedState()
         val listedNames = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
         val complete = loadBases().values.filter { it.name in listedNames && !merged.lacks(it) }
@@ -1321,7 +1087,7 @@ internal class DeltaSync(
      */
     private suspend fun receiveTrailing(
         cloud: CloudStorage,
-        listing: Listing,
+        listing: SyncListing,
         bulkTransferAllowed: suspend () -> Boolean,
     ): SchemaVersionException? {
         var first: SchemaVersionException? = null
@@ -1392,7 +1158,7 @@ internal class DeltaSync(
      * [endTrailingIfDone] does, but whether or not the generation's files may go yet. A file found unusable counts as
      * received: it is recorded as seen, and nothing would ever change that.
      */
-    private suspend fun receivedAllTrailing(cloud: CloudStorage, listing: Listing): Boolean {
+    private suspend fun receivedAllTrailing(cloud: CloudStorage, listing: SyncListing): Boolean {
         val record = trailingRecordFull()
         // The listed files first: no lookup is made while one of them is still to be received.
         if (listing.trailing.any { (left, files) -> record.seen[left]?.containsAll(files.names) == false }) return false
@@ -1560,7 +1326,7 @@ internal class DeltaSync(
         val recorded = trailingRecordFull().let { record ->
             record.known[generation].orEmpty() + record.pending[generation].orEmpty().mapValues { it.value.revs }
         }
-        val source = Listing(
+        val source = SyncListing(
             deltas = files.deltas,
             bases = files.bases.toMutableMap(),
             doomed = emptyList(),
@@ -1572,7 +1338,7 @@ internal class DeltaSync(
                 files.segments.keys.associateWith { files.revs[it].orEmpty() },
             segments = files.segments,
         )
-        val downloads = Downloads(tempDir, prefix = "ks-trailing-in")
+        val downloads = SyncDownloads(tempDir, prefix = "ks-trailing-in")
         val accumulator = FileIO.join(tempDir, "ks-trailing.db")
         var accumulatorCreated = false
         val fetched = mutableListOf<String>()
@@ -1731,7 +1497,7 @@ internal class DeltaSync(
         accumulator: String,
         fetched: List<String>,
         folded: Map<String, List<TransportFileName>>,
-        downloads: Downloads,
+        downloads: SyncDownloads,
         unusable: String?,
     ): Boolean {
         val all = fetched + listOfNotNull(unusable)
@@ -1785,8 +1551,8 @@ internal class DeltaSync(
     private suspend fun fetchSegments(
         cloud: CloudStorage,
         base: TransportFileName,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         serverNow: Long?,
         gone: MutableSet<String>,
         bulkTransferAllowed: suspend () -> Boolean,
@@ -1833,7 +1599,7 @@ internal class DeltaSync(
     }
 
     /** Folds [files], all in [downloads], into the fold file of a trailing receive: rows only. */
-    private fun foldAll(accumulator: String, files: List<TransportFileName>, downloads: Downloads) {
+    private fun foldAll(accumulator: String, files: List<TransportFileName>, downloads: SyncDownloads) {
         for (file in files) TransportFiles.fold(accumulator, checkNotNull(downloads.pathFor(file)), file, extendVector = false, coverage = false)
     }
 
@@ -2014,8 +1780,8 @@ internal class DeltaSync(
      */
     private suspend fun fetchBodies(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         hiddenToo: Boolean,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<Unit> {
@@ -2128,8 +1894,8 @@ internal class DeltaSync(
      */
     private suspend fun rereadBodyLocations(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         search: PlaceSearch,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Boolean {
@@ -2149,7 +1915,7 @@ internal class DeltaSync(
     }
 
     /** The names in [SYNC_STATE_KS_BODY_PLACES_READ]. A listing can lag, so one not showing a file does not make it unread: a number of those are kept. */
-    private fun placesRead(listing: Listing): List<String> {
+    private fun placesRead(listing: SyncListing): List<String> {
         val listed = (listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         val (present, omitted) = state(SYNC_STATE_KS_BODY_PLACES_READ).orEmpty().split(',').filter { it.isNotEmpty() }.partition { it in listed }
         return omitted.takeLast(KS_BODY_PLACES_READ_UNLISTED_MAX) + present
@@ -2164,8 +1930,8 @@ internal class DeltaSync(
         cloud: CloudStorage,
         base: TransportFileName,
         read: List<String>,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         search: PlaceSearch,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Boolean {
@@ -2216,7 +1982,7 @@ internal class DeltaSync(
         val listings = (listOf(own) + elsewhere).map { generation -> list(cloud, generation).valueOrElse { return it } }
         val bodyFiles = listings.map { it.bodyFiles }.reduce { files, more -> files + more }
         val unusable = listings.flatMapTo(mutableSetOf()) { it.unusableBodies.keys + it.damagedBodies }
-        val downloads = Downloads(tempDir, "ks-places")
+        val downloads = SyncDownloads(tempDir, "ks-places")
         val serverNow = listings.first().serverNow
         val unobtainable = unobtainable(failedDownloads(), serverNow)
         val search = PlaceSearch(unobtainable)
@@ -2259,8 +2025,8 @@ internal class DeltaSync(
     private suspend fun readPlaces(
         cloud: CloudStorage,
         names: List<TransportFileName>,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         search: PlaceSearch,
     ): List<TransportFileName> {
         fun passOver(name: TransportFileName, failure: KeryxException?, downloading: Boolean = true) {
@@ -2428,7 +2194,7 @@ internal class DeltaSync(
         val expectedRev = checkNotNull(knownPointerRev()) { "No pointer revision for the current generation" }
         val left = receiveBeforeLeaving(cloud, bulkTransferAllowed).valueOrElse { return it }
             ?: return deferred("downloading a base")
-        // Asked again before the replacement's full send, as the `Pointer.Absent` path does: the network may have changed
+        // Asked again before the replacement's full send, as the `SyncCloudPointer.Absent` path does: the network may have changed
         // during the receive. What the receive merged stays (merging is idempotent), and the repair resumes on a network
         // that allows it.
         if (!bulkTransferAllowed()) return deferred("replacing a retired generation")
@@ -2474,7 +2240,7 @@ internal class DeltaSync(
      * still reads it. A pointer read at another revision has changed since (the write then fails, but on Google Drive it can still land
      * over the one read), so its `"replaced"` is kept all the same. Any failure to read the pointer is returned: a pointer
      * a sync cannot read fails that sync anyway. Returns every discard the pointer records
-     * ([Pointer.Present.discardsToCarry]), for the write to carry as its own `"discarded"`.
+     * ([SyncCloudPointer.Present.discardsToCarry]), for the write to carry as its own `"discarded"`.
      */
     private suspend fun keepDiscardBeforeRepair(cloud: CloudStorage, expectedRev: String): Result<ReplacedPointer> {
         val pointer = downloadPointer(cloud, pointerEntry(expectedRev)).valueOrElse {
@@ -2498,7 +2264,7 @@ internal class DeltaSync(
      * the winner's.
      *
      * A device not in [pointer]'s generation joins it first — leaving its own as for any pointer naming another
-     * generation ([Pointer.Present.leavesAfterReceiving]) — so the receive takes in every file of it.
+     * generation ([SyncCloudPointer.Present.leavesAfterReceiving]) — so the receive takes in every file of it.
      *
      * As in a self-repair, a transient failure of that receive fails the sync, and the next sync starts the move again
      * from the pointer; unusable data does not (it is left to the trailing receive, as for every receive before leaving).
@@ -2514,7 +2280,7 @@ internal class DeltaSync(
      */
     private suspend fun moveFromEarlierFormat(
         cloud: CloudStorage,
-        pointer: Pointer.Present,
+        pointer: SyncCloudPointer.Present,
         handoff: LegacyCloudFile.Handoff,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<SyncOutcome>? {
@@ -2684,7 +2450,7 @@ internal class DeltaSync(
                 // This device's own creation, settled: its fields are the ones it recorded with the reservation (a
                 // creation carries no `"discarded"`).
                 if (own != null) {
-                    val recreated = Pointer.Present(own, lookup.rev, lookup.created, lookup.replaced, lookup.format)
+                    val recreated = SyncCloudPointer.Present(own, lookup.rev, lookup.created, lookup.replaced, lookup.format)
                     keepDiscardBeforeReplacing(cloud, recreated).valueOrElse { return it }
                     carried = recreated.discardsToCarry
                 }
@@ -2785,7 +2551,7 @@ internal class DeltaSync(
      * checked against [expectedRev] — the revision the caller read before the join, which clears the known revision —
      * creating it when [expectedRev] is `null`. The pointer carries [named] as its `"replaced"` ([SyncPointer]), a
      * creation's included (a reset that found no pointer), and [discarded] — every discard the pointer it replaces records
-     * ([Pointer.Present.discardsToCarry]) — as its `"discarded"`; a creation carries none, having read no pointer.
+     * ([SyncCloudPointer.Present.discardsToCarry]) — as its `"discarded"`; a creation carries none, having read no pointer.
      *
      * [retire], the generation to be marked retired when there is one, is recorded first (`ks_retire_pending`) and —
      * with [confirmOnWin] — marked once the write wins ([StaleGenerationCollector]), or with [retireAfterReceive] (a self-repair or a move)
@@ -2888,7 +2654,7 @@ internal class DeltaSync(
         }
         sweepPendingFiles()
         // The downloads are the user's data: none of it stays once the connection is gone.
-        pruneCache { false }
+        downloadCache.pruneCache { false }
     }
 
     /** Whether there is anything to send: an outbox entry or a full send due, while recording. */
@@ -2918,14 +2684,14 @@ internal class DeltaSync(
      *
      * `null` when settling the creation lost it to another device's pointer: the attempt starts over and reads that one.
      */
-    private suspend fun readPointer(cloud: CloudStorage): Result<Pointer?> {
+    private suspend fun readPointer(cloud: CloudStorage): Result<SyncCloudPointer?> {
         val known = knownPointer()
         val location = when (val lookup = locatePointer(cloud, known?.rev).valueOrElse { return it }) {
-            PointerLookup.Absent -> return Result.Ok(Pointer.Absent)
+            PointerLookup.Absent -> return Result.Ok(SyncCloudPointer.Absent)
             PointerLookup.Superseded -> return Result.Ok(null)
             is PointerLookup.Recreated -> {
                 val own = checkNotNull(ownGeneration()) { "A pointer creation settled with no generation" }
-                return Result.Ok(Pointer.Present(own, lookup.rev, lookup.created, lookup.replaced, lookup.format))
+                return Result.Ok(SyncCloudPointer.Present(own, lookup.rev, lookup.created, lookup.replaced, lookup.format))
             }
             is PointerLookup.Found -> lookup
         }
@@ -2933,7 +2699,7 @@ internal class DeltaSync(
         // A revision recorded without its format (by an earlier build) is read again: its pointer may name an
         // earlier-format generation, which this build has to move from.
         if (own != null && known != null && location.rev == known.rev && known.format == SYNC_POINTER_FORMAT) {
-            return Result.Ok(Pointer.Present(own, location.rev, fieldsRead = false))
+            return Result.Ok(SyncCloudPointer.Present(own, location.rev, fieldsRead = false))
         }
         val downloaded = downloadPointer(cloud, location.listed).valueOrElse { return it }
         if (downloaded.generation == own) recordPointerRev(downloaded.rev, downloaded.format)
@@ -3052,7 +2818,7 @@ internal class DeltaSync(
      * Downloads and parses the pointer: the generation it names, with the revision downloaded — by name, or through
      * [listed] when given ([CloudStorage.downloadListed]).
      */
-    private suspend fun downloadPointer(cloud: CloudStorage, listed: CloudFileEntry? = null): Result<Pointer.Present> {
+    private suspend fun downloadPointer(cloud: CloudStorage, listed: CloudFileEntry? = null): Result<SyncCloudPointer.Present> {
         val path = FileIO.join(tempDir, "ks-pointer.json")
         try {
             val downloaded = (if (listed != null) cloud.downloadListed(listed, path) else cloud.download(SYNC_POINTER_PATH, path))
@@ -3063,7 +2829,7 @@ internal class DeltaSync(
             }
             val parsed = SyncPointer.parse(FileIO.readText(path).orEmpty()).valueOrElse { return it }
             return Result.Ok(
-                Pointer.Present(parsed.generation, downloaded.rev, parsed.created, parsed.replaced, parsed.format, discarded = parsed.discarded),
+                SyncCloudPointer.Present(parsed.generation, downloaded.rev, parsed.created, parsed.replaced, parsed.format, discarded = parsed.discarded),
             )
         } finally {
             // Best effort ([deleteBestEffort]): the download's own outcome stands. A leftover is never read: the next
@@ -3088,7 +2854,7 @@ internal class DeltaSync(
      * a pointer of a newer format — or to place the marker fails the reset, before anything is written: a reset that went
      * on would drop the only record of an earlier reset's discard.
      *
-     * With it comes every discard the pointer read records ([Pointer.Present.discardsToCarry]) — also for a pointer that
+     * With it comes every discard the pointer read records ([SyncCloudPointer.Present.discardsToCarry]) — also for a pointer that
      * changed since [rev], for the same reason —, which the reset's pointer carries as its `"discarded"`; none for an
      * unusable pointer, whose content cannot be read (see "Delta sync: a reset's discard can be undone when its pointer is
      * replaced unread" in `docs/known-issues.md`).
@@ -3117,7 +2883,7 @@ internal class DeltaSync(
     private class ReplacedPointer(val generation: String?, val carried: List<SyncPointer.Discard>, val read: String?)
 
     /**
-     * Creates the pointer for [generation] where none is in place (step 1's `Pointer.Absent`), carrying
+     * Creates the pointer for [generation] where none is in place (step 1's `SyncCloudPointer.Absent`), carrying
      * `"created":true` ([SyncPointer]); a conflict means another device created one first. It is taken so without
      * looking the pointer up, even though a storage can answer a conflict having written nothing: that is safe, since the
      * next sync reads the pointer again and, finding none, creates one then.
@@ -3260,59 +3026,6 @@ internal class DeltaSync(
     }
 
     /**
-     * A pointer creation whose outcome is unknown, as `ks_pointer_pending` holds it
-     * (`<reserved>|<1 or 0>|<replaced>|<format>`): the reservation it was made under, whether the pointer carried
-     * `"created":true`, what it carried as `"replaced"` — `-` for no such field, `null` for JSON `null`, else the
-     * generation id — and its `format`. A record without the last field was made by an earlier build, whose pointers
-     * are of [SYNC_POINTER_FORMAT_EARLIER]: settling it writes that format, so the generation it names is moved from
-     * as an earlier build's.
-     */
-    private class PendingCreation(val reserved: String, val created: Boolean, val replaced: SyncPointer.Replaced, val format: Long) {
-        fun encode(): String {
-            val replacedToken = when (replaced) {
-                SyncPointer.Replaced.Absent -> NO_REPLACED
-                SyncPointer.Replaced.Unknown -> UNKNOWN_REPLACED
-                is SyncPointer.Replaced.Generation -> replaced.generation
-            }
-            return "$reserved|${if (created) 1 else 0}|$replacedToken|$format"
-        }
-
-        companion object {
-            private const val NO_REPLACED = "-"
-            private const val UNKNOWN_REPLACED = "null"
-
-            private val FORMAT_TOKEN = Regex("^[0-9]{1,3}$")
-
-            fun decode(record: String): PendingCreation? {
-                // The format field, which an earlier build's record lacks (its last field, `replaced`, is never digits).
-                val formatAt = record.lastIndexOf('|')
-                val formatToken = if (formatAt > 0) record.substring(formatAt + 1) else ""
-                val (value, format) = if (FORMAT_TOKEN.matches(formatToken)) {
-                    record.substring(0, formatAt) to formatToken.toLong()
-                } else {
-                    record to SYNC_POINTER_FORMAT_EARLIER
-                }
-                if (format != SYNC_POINTER_FORMAT && format != SYNC_POINTER_FORMAT_EARLIER) return null
-                val replacedAt = value.lastIndexOf('|')
-                if (replacedAt <= 0) return null
-                val createdAt = value.lastIndexOf('|', replacedAt - 1)
-                if (createdAt <= 0) return null
-                val created = when (value.substring(createdAt + 1, replacedAt)) {
-                    "1" -> true
-                    "0" -> false
-                    else -> return null
-                }
-                val replaced = when (val token = value.substring(replacedAt + 1)) {
-                    NO_REPLACED -> SyncPointer.Replaced.Absent
-                    UNKNOWN_REPLACED -> SyncPointer.Replaced.Unknown
-                    else -> SyncPointer.Replaced.Generation(token.takeIf(TransportFileName::isSyncId) ?: return null)
-                }
-                return PendingCreation(value.substring(0, createdAt), created, replaced, format)
-            }
-        }
-    }
-
-    /**
      * The pending pointer creation (`ks_pointer_pending`), or `null` when none is recorded. A record that cannot be
      * read (never expected: only this build writes it) is dropped, leaving the pointer to its name lookup.
      */
@@ -3393,20 +3106,6 @@ internal class DeltaSync(
             saveTrailingRecord(trailing.copy(seen = seen))
             deleteState(SYNC_STATE_KS_POINTER)
             stale.forgetLost(record.generation)
-        }
-    }
-
-    /** This build's record of the pointer naming a generation ([SYNC_STATE_KS_POINTER]). */
-    private class PointerRecord(val format: Long, val generation: String, val rev: String?) {
-        fun encode(): String = "$format|$generation|${rev.orEmpty()}"
-
-        companion object {
-            fun decode(raw: String?): PointerRecord? {
-                val parts = raw?.split('|', limit = 3)?.takeIf { it.size == 3 } ?: return null
-                val format = parts[0].toLongOrNull() ?: return null
-                if (!TransportFileName.isSyncId(parts[1])) return null
-                return PointerRecord(format, parts[1], parts[2].takeIf { it.isNotEmpty() })
-            }
         }
     }
 
@@ -3682,13 +3381,13 @@ internal class DeltaSync(
      * Step 2's listing. It lists the whole folder — every provider fetches the whole folder for any
      * prefix anyway, so this costs no extra request — and from it also selects the retired
      * generations' files and archives old enough to delete in step 6 ([StaleCloudFiles.deletable]), and
-     * tells whether [generation] itself is retired ([Listing.currentRetired]).
+     * tells whether [generation] itself is retired ([SyncListing.currentRetired]).
      */
     private suspend fun list(
         cloud: CloudStorage,
         generation: String,
         read: ReadPointer? = null,
-    ): Result<Listing> {
+    ): Result<SyncListing> {
         val listedAt = clock.nowMillis()
         val entries = cloud.list("").valueOrElse {
             Log.error(TAG, "Sync: listing failed: ${it.exception.message}")
@@ -3749,7 +3448,7 @@ internal class DeltaSync(
         val predating = generationsPredatingPointer(entries, pointerRev)
         if (generation == ownGeneration()) recordBasesSeen(revs[generation].orEmpty().filterKeys { it.kind == TransportFileKind.BASE })
         return Result.Ok(
-            Listing(
+            SyncListing(
                 listedAt = listedAt,
                 deltas = deltas[generation].orEmpty(),
                 bases = bases[generation] ?: mutableMapOf(),
@@ -3831,7 +3530,7 @@ internal class DeltaSync(
      * non-atomic revision check can let two pointer writes both succeed (a move from format 3, a self-repair, a reset), so
      * the overwritten one's generation is pointed at by nothing, while it may hold changes no other device has — the
      * writer's full state, a delta another device sent there while the pointer named it. Only a device that was in it
-     * would otherwise receive from it ([Pointer.Present.leavesAfterReceiving]); every device now does, through the
+     * would otherwise receive from it ([SyncCloudPointer.Present.leavesAfterReceiving]); every device now does, through the
      * trailing receive, until one that has received every file of it places its marker ([markReceivedGenerations]). No
      * file of it is deleted before then: only a marker of this build's form lets a file of this format go
      * ([StaleCloudFiles.deletable]).
@@ -3860,7 +3559,7 @@ internal class DeltaSync(
      * one a reset replaced (`"replaced"`), which that reset discards, as a device in it leaving it without a receive does,
      * and every generation its `"discarded"` lists — an earlier reset's discard, whose `"replaced"` a later write dropped
      * ([SyncPointer]), and whose marker this device's listing may not show yet. A pointer read without its download (its
-     * revision unchanged, [Pointer.Present.fieldsRead]) is downloaded for those fields; a download that fails, or finds
+     * revision unchanged, [SyncCloudPointer.Present.fieldsRead]) is downloaded for those fields; a download that fails, or finds
      * another revision, takes up nothing this sync — the next one tries again, and the orphans' files stay meanwhile (no
      * marker of this build's form is on them).
      */
@@ -3886,7 +3585,7 @@ internal class DeltaSync(
      * every write replacing the pointer places the `"replaced"` one first or fails ([keepDiscardBeforeReplacing]).
      */
     private suspend fun markDiscardedGeneration(cloud: CloudStorage, read: ReadPointer, entries: List<CloudFileEntry>) {
-        val pointer = read.pointer as? Pointer.Present ?: return
+        val pointer = read.pointer as? SyncCloudPointer.Present ?: return
         if (StaleCloudFiles.hasDuplicatePointer(entries)) return
         val replaced = read.replaced(download = false).takeIf { it.known } ?: return
         val pairs = replaced.discarded + listOfNotNull(replaced.generation?.let { SyncPointer.Discard(it, pointer.generation) })
@@ -3910,7 +3609,7 @@ internal class DeltaSync(
      * failure to place it is returned, for the caller to fail before writing anything — the next attempt tries again.
      * Nothing is placed for a pointer naming no such generation.
      */
-    private suspend fun keepDiscardBeforeReplacing(cloud: CloudStorage, pointer: Pointer.Present): Result<Unit> {
+    private suspend fun keepDiscardBeforeReplacing(cloud: CloudStorage, pointer: SyncCloudPointer.Present): Result<Unit> {
         val discarded = pointer.replacedGeneration?.takeIf { it != pointer.generation } ?: return Result.Ok(Unit)
         return stale.markRetired(cloud, discarded, replacedBy = pointer.generation).onErr {
             Log.warn(TAG, "Sync: placing the marker of generation $discarded, which the pointer it replaces names as discarded, failed: ${it.messageText}")
@@ -3919,18 +3618,18 @@ internal class DeltaSync(
 
     /**
      * The pointer this sync read ([pointer]), with what its `"replaced"` names ([replaced]): read with the pointer, or —
-     * when its download was skipped for an unchanged revision ([Pointer.Present.fieldsRead]) — downloaded at most once in
+     * when its download was skipped for an unchanged revision ([SyncCloudPointer.Present.fieldsRead]) — downloaded at most once in
      * the sync, and only when asked to. A download that fails, or finds another revision or generation, leaves it not
      * known ([StaleCloudFiles.PointerReplaced.NOT_KNOWN]) for the rest of the sync: whatever depends on it waits for the
      * next one.
      */
-    private inner class ReadPointer(private val cloud: CloudStorage, val pointer: Pointer) {
+    private inner class ReadPointer(private val cloud: CloudStorage, val pointer: SyncCloudPointer) {
         private var downloaded: StaleCloudFiles.PointerReplaced? = null
 
         suspend fun replaced(download: Boolean): StaleCloudFiles.PointerReplaced {
             val present = when (pointer) {
-                Pointer.Absent -> return StaleCloudFiles.PointerReplaced.of(null)
-                is Pointer.Present -> pointer
+                SyncCloudPointer.Absent -> return StaleCloudFiles.PointerReplaced.of(null)
+                is SyncCloudPointer.Present -> pointer
             }
             if (present.fieldsRead) return StaleCloudFiles.PointerReplaced.of(present.replacedGeneration, present.discarded)
             downloaded?.let { return it }
@@ -3948,7 +3647,7 @@ internal class DeltaSync(
     }
 
     /**
-     * Records [orphans] ([Listing.orphans]) for the trailing receive with nothing seen, in one transaction, so this
+     * Records [orphans] ([SyncListing.orphans]) for the trailing receive with nothing seen, in one transaction, so this
      * sync's [receiveTrailing] merges their files — with capture on, so what they hold goes out with this sync's send —
      * and this device's own deletions leave them alone until that receive is over. One recorded meanwhile stays as it is.
      */
@@ -3970,7 +3669,7 @@ internal class DeltaSync(
      * After this sync's send into [generation], the generation the pointer names: places the receipt marker
      * `ks-<gen>-<generation>-<hash>-v4-received.json` ([StaleCloudFiles.receiptMarkerName]) — its body naming every file
      * of the generation this device has recorded as seen — of every generation this device receives from
-     * ([Listing.trailing]) that the listing shows unmarked by this build's retirement markers and with a file older than
+     * ([SyncListing.trailing]) that the listing shows unmarked by this build's retirement markers and with a file older than
      * the pointer ([TrailingFiles.markable]), and whose listed files the receipts that count do not all name yet
      * ([TrailingFiles.covered]), once every file the listing showed there has been received — recorded as seen, with no
      * file awaiting an update and no other unseen file recorded. A file received since an earlier receipt — one a lagging
@@ -4001,7 +3700,7 @@ internal class DeltaSync(
      * This device goes on receiving from the generation until its files may go ([endTrailingIfDone]), so a file the
      * listing did not show yet is still received. Best effort: a failure is logged and the next sync tries again.
      */
-    private suspend fun markReceivedGenerations(cloud: CloudStorage, generation: String, listing: Listing) {
+    private suspend fun markReceivedGenerations(cloud: CloudStorage, generation: String, listing: SyncListing) {
         // A generation this device left after receiving from it, or moved from, that it no longer receives from: its
         // receive ended, which happens only once its files may go — another marker already lets them —, so nothing waits.
         val receiving = trailingRecordFull().seen.keys
@@ -4047,7 +3746,7 @@ internal class DeltaSync(
      * ks_last_seq` it never committed, or a `seq > ks_last_seq` that is not its pending send — means a
      * copy of this database writes as the same device. A delta of its own that a known base covers is
      * not counted (it may have been garbage-collected and still be listed for a while). Coverage here is judged by the
-     * strict rule, the listed file's server time included ([Listing.seen]), so a duplicate that a copy whose clock runs
+     * strict rule, the listed file's server time included ([SyncListing.seen]), so a duplicate that a copy whose clock runs
      * behind wrote under an old `seq` — new by the server's clock, so no base covers it — is detected. A delta of this
      * device's own that a lagging listing hid is not mistaken for such a duplicate once it is listed again:
      * [dropUnlisted] keeps an own delta's name in `sync_applied` until it is old by this device's own clock, long after
@@ -4057,7 +3756,7 @@ internal class DeltaSync(
      * counted, whatever `sync_applied` holds: a name that has left it (old by this device's clock, and covered by a known
      * base when last listed) and is listed again — with no server time, or one no base covers — is the same file.
      */
-    private fun cloneDetectedInListing(listing: Listing): Boolean {
+    private fun cloneDetectedInListing(listing: SyncListing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
         val last = lastSeq()
         val attemptName = SendAttempt.decode(state(SYNC_STATE_KS_ATTEMPT))?.name
@@ -4080,7 +3779,7 @@ internal class DeltaSync(
      * copy is taken as implied — but rejoining stops the copy and this device writing more of them. A fork of a name this
      * device wrote itself ([SYNC_STATE_KS_OWN_WRITTEN]) is its own copy, not the clone's, whatever `sync_applied` holds.
      */
-    private fun cloneDetectedInBases(listing: Listing): Boolean {
+    private fun cloneDetectedInBases(listing: SyncListing): Boolean {
         val self = state(SYNC_STATE_KS_DEVICE_ID) ?: return false
         val last = lastSeq()
         val applied = appliedNames()
@@ -4114,45 +3813,6 @@ internal class DeltaSync(
 
         /** Stopped before a base download that the network does not allow; no base or delta was recorded as merged. */
         data object Deferred : Received
-    }
-
-    /**
-     * The files a receive could not download, which it goes on without ([receiveBeforeLeaving], [receiveTrailingFrom]).
-     * [earlier] is what former syncs recorded: a file that failed before is tried after the others, the one that failed in the
-     * most syncs last, so whichever files cannot be had, every other is reached in some sync. Once too many downloads have failed
-     * in a row ([stopped]) — the connection is gone, most likely — the rest are not tried; a failure of one of [unobtainable],
-     * which is to be expected, does not count towards that.
-     */
-    private class ReceiveFailures(earlier: Map<String, FailedDownloads.Failure>, private val unobtainable: Set<String> = emptySet()) {
-        val order: Comparator<TransportFileName> =
-            compareBy<TransportFileName> { earlier[it.fileName]?.syncs ?: 0 }.thenBy { it.fileName }
-
-        /** The files whose download failed, with the failure. */
-        val failed = mutableMapOf<TransportFileName, KeryxException>()
-
-        /** The files not tried, since the receive had [stopped]. */
-        val untried = mutableSetOf<TransportFileName>()
-
-        /** Counted on the downloads' own coroutines, several at a time. */
-        private val inRow = MutableStateFlow(0)
-
-        val stopped: Boolean get() = inRow.value >= KS_DOWNLOAD_FAILURES_IN_ROW
-        val any: Boolean get() = failed.isNotEmpty() || untried.isNotEmpty()
-
-        fun count(name: TransportFileName, fetched: Result<*>) {
-            when {
-                fetched is Result.Ok -> inRow.value = 0
-                name.fileName !in unobtainable -> inRow.update { it + 1 }
-            }
-        }
-
-        /** Notes [fetched] as [name]'s failed download, if it is one ([FailedDownloads.counts]). */
-        fun takes(name: TransportFileName, fetched: Result<*>): Boolean {
-            val failure = (fetched as? Result.Err)?.exception ?: return false
-            if (!FailedDownloads.counts(failure)) return false
-            failed[name] = failure
-            return true
-        }
     }
 
     private fun failedDownloads(): Map<String, FailedDownloads.Failure> = FailedDownloads.decode(state(SYNC_STATE_KS_FAILED_DOWNLOADS))
@@ -4202,8 +3862,8 @@ internal class DeltaSync(
      */
     private suspend fun changesAreLost(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         bulkTransferAllowed: suspend () -> Boolean,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Boolean {
@@ -4254,11 +3914,11 @@ internal class DeltaSync(
 
     /**
      * The changes that this device has merged or sent and that neither a listed delta nor a whole base it knows
-     * ([Listing.isWhole]) holds. A delta whose name is known is judged by it ([deltasHeldByNone]), wherever its number is: a
+     * ([SyncListing.isWhole]) holds. A delta whose name is known is judged by it ([deltasHeldByNone]), wherever its number is: a
      * listed copy with the same number is another file with other changes, and one above a gap is past the cursor. The rest is
      * judged by its number. A base of an earlier format counts by the names it covers.
      */
-    private fun missingChanges(listing: Listing): MissingChanges {
+    private fun missingChanges(listing: SyncListing): MissingChanges {
         val bases = loadBases()
         val whole = listing.bases.keys.mapNotNull { bases[it.fileName] }.filter(listing::isWhole)
         val listed = listing.deltas.keys.mapTo(mutableSetOf()) { it.device to it.number }
@@ -4271,7 +3931,7 @@ internal class DeltaSync(
     }
 
     /** Those of [names] that are deltas [listing] does not show and whose changes none of the bases [whole] holds ([BaseCoverage.holds]). */
-    private fun deltasHeldByNone(names: Set<String>, listing: Listing, whole: List<BaseCoverage>): Set<String> {
+    private fun deltasHeldByNone(names: Set<String>, listing: SyncListing, whole: List<BaseCoverage>): Set<String> {
         val known = names.mapNotNull(TransportFileName::parse).filter { it.kind == TransportFileKind.DELTA } + listing.deltas.keys
         return known.groupBy { it.device to it.number }.values.flatMapTo(mutableSetOf()) { copies ->
             val copyNames = copies.mapTo(mutableSetOf()) { it.fileName }
@@ -4345,10 +4005,10 @@ internal class DeltaSync(
     private fun saveRejoinPreparation(preparation: RejoinPreparation) = setState(SYNC_STATE_KS_REJOIN_PREPARING, Json.encodeToString(preparation))
 
     /** Nothing is to be rejoined for any more: the segments downloaded for it, which no receive is waiting for, go. */
-    private fun endRejoinPreparation(listing: Listing) {
+    private fun endRejoinPreparation(listing: SyncListing) {
         if (state(SYNC_STATE_KS_REJOIN_PREPARING) == null) return
         val applied = appliedNames()
-        listing.segments.keys.filter { it.fileName !in applied }.forEach(::evictCached)
+        listing.segments.keys.filter { it.fileName !in applied }.forEach(downloadCache::evictCached)
         deleteState(SYNC_STATE_KS_REJOIN_PREPARING)
     }
 
@@ -4365,7 +4025,7 @@ internal class DeltaSync(
         (appliedNames() + unlistedDeltas()).filterTo(mutableSetOf()) { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }
 
     /** Brings the evidence up to [listing], with the coverage of the bases [read] beside those known, and returns what is left without any. */
-    private fun followEvidence(listing: Listing, read: Collection<BaseCoverage>): Unproven {
+    private fun followEvidence(listing: SyncListing, read: Collection<BaseCoverage>): Unproven {
         val before = evidence()
         val listedBases = listing.bases.keys.mapTo(mutableSetOf()) { it.fileName }
         val whole = (loadBases().values + read + before.bases).distinctBy { it.name }.filter { it.name in listedBases && listing.isWhole(it) }
@@ -4395,8 +4055,8 @@ internal class DeltaSync(
      */
     private suspend fun changesAreUnproven(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         bulkTransferAllowed: suspend () -> Boolean,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): UnprovenChanges {
@@ -4497,8 +4157,8 @@ internal class DeltaSync(
      */
     private suspend fun prepareRejoin(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         bulkTransferAllowed: suspend () -> Boolean,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Boolean {
@@ -4543,8 +4203,8 @@ internal class DeltaSync(
      */
     private suspend fun canReceiveAnew(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         bulkTransferAllowed: suspend () -> Boolean,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Preparation {
@@ -4618,9 +4278,9 @@ internal class DeltaSync(
      */
     private suspend fun receive(
         cloud: CloudStorage,
-        listing: Listing,
+        listing: SyncListing,
         joining: Boolean,
-        downloads: Downloads,
+        downloads: SyncDownloads,
         bulkTransferAllowed: suspend () -> Boolean,
         failures: ReceiveFailures? = null,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
@@ -4831,8 +4491,8 @@ internal class DeltaSync(
         cloud: CloudStorage,
         base: TransportFileName,
         coverage: BaseCoverage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         bulkTransferAllowed: suspend () -> Boolean,
         failures: ReceiveFailures?,
     ): Result<SegmentsReceived> {
@@ -4873,7 +4533,7 @@ internal class DeltaSync(
                 mergeTransportFile(segment, MergeSql.transport + pruneStatements(segment, listing) + record).valueOrElse { return it }
                 // Recorded as merged: neither copy is needed again.
                 downloads.discard(name)
-                evictCached(name)
+                downloadCache.evictCached(name)
             }
         }
         if (failures != null && missing.any { it in failures.failed || it in failures.untried }) return Result.Ok(SegmentsReceived.MISSING)
@@ -4893,8 +4553,8 @@ internal class DeltaSync(
     private suspend fun fetch(
         cloud: CloudStorage,
         name: TransportFileName,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         onTooNew: (rev: String) -> Unit = {},
         onCopiesFound: suspend (revs: Set<String>) -> Unit = {},
     ): Result<BaseCoverage?> {
@@ -4949,8 +4609,8 @@ internal class DeltaSync(
     private suspend fun fetchDeltas(
         cloud: CloudStorage,
         names: Collection<TransportFileName>,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         mayStart: suspend () -> Boolean = { true },
         failures: ReceiveFailures? = null,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
@@ -4976,8 +4636,8 @@ internal class DeltaSync(
     private suspend fun fetchEach(
         cloud: CloudStorage,
         names: Collection<TransportFileName>,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         mayStart: suspend () -> Boolean = { true },
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
         stopAt: (KeryxException) -> Boolean = { false },
@@ -5050,7 +4710,7 @@ internal class DeltaSync(
      * also when it is cancelled or throws. The removal is best effort ([deleteDbBestEffort]): a file
      * that cannot be removed is logged and left, so a failure unwinding through here (a failure to record
      * a copy the download reached, say) reaches the caller as itself. A leftover is harmless: the next
-     * download of the name overwrites `<name>.part`, and the next attempt's [pruneCache] removes it (no
+     * download of the name overwrites `<name>.part`, and the next attempt's [SyncDownloadCache.pruneCache] removes it (no
      * listed name ends in `.part`); the next unpack to [plain] overwrites it, and a `-journal` left beside
      * it never reaches the new file, since validation opens it read-only, which SQLite refuses rather than
      * rolling a hot journal back.
@@ -5060,19 +4720,19 @@ internal class DeltaSync(
      * and validates that copy instead of downloading it again. Every check is run again on it: the
      * name carries the content's hash, so a damaged copy fails and is downloaded afresh. A file of a
      * newer transport schema fails no check of its own, so its copy stays until an updated build merges
-     * it ([validCached]), with the revision it was downloaded as beside it ([keepCachedRev]). A download
+     * it ([validCached]), with the revision it was downloaded as beside it ([SyncDownloadCache.keepCachedRev]). A download
      * lands in `<name>.part` and is moved under its name only once complete, so an interrupted one is
      * never mistaken for a whole file. [onCopiesFound]: see [downloadAndValidateUnchecked].
      */
     private suspend fun downloadAndValidate(
         cloud: CloudStorage,
         name: TransportFileName,
-        listing: Listing,
+        listing: SyncListing,
         plain: String,
         setPhase: (SyncPhase) -> Unit,
         onCopiesFound: suspend (revs: Set<String>) -> Unit = {},
     ): Fetched {
-        val part = partPath(name)
+        val part = downloadCache.partPath(name)
         var outcome: Fetched? = null
         try {
             outcome = validCached(name, plain, setPhase)
@@ -5085,7 +4745,7 @@ internal class DeltaSync(
     }
 
     /** Whether [downloads] has [name], taken from the cache if a sound copy is there ([validCached]): without any transfer. */
-    private suspend fun takeCached(name: TransportFileName, downloads: Downloads): Boolean {
+    private suspend fun takeCached(name: TransportFileName, downloads: SyncDownloads): Boolean {
         if (downloads.pathFor(name) != null) return true
         val plain = downloads.newPath()
         var valid = false
@@ -5103,13 +4763,13 @@ internal class DeltaSync(
      * when there is none or it fails any check. A copy of a newer transport schema
      * ([TransportValidation.TooNew]) passed every check this build can make of the file itself, so it
      * is kept and reported as such ([SchemaVersionException]) — with the revision it was downloaded as
-     * ([cachedRev]) — instead of being downloaded again: once the app is updated, the same copy is
+     * ([SyncDownloadCache.cachedRev]) — instead of being downloaded again: once the app is updated, the same copy is
      * checked again and merged. One without a readable revision beside it (a sync stopped between the
      * cache move and writing it, or a copy an earlier build cached) counts as never downloaded: it is
      * removed and downloaded again, so the revision of the copy it came from is never lost.
      */
     private suspend fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched? {
-        val cached = cachedPath(name)
+        val cached = downloadCache.cachedPath(name)
         if (!FileIO.exists(cached)) return null
         setPhase(SyncPhase.MERGING)
         val failure = try {
@@ -5118,7 +4778,7 @@ internal class DeltaSync(
                 when (val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))) {
                     TransportValidation.Valid -> return Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.TooNew -> {
-                        cachedRev(name)?.let { return tooNew(verdict, it) }
+                        downloadCache.cachedRev(name)?.let { return tooNew(verdict, it) }
                         "of a newer transport schema, with no record of the copy it was downloaded as"
                     }
                     else -> verdict.toString()
@@ -5137,7 +4797,7 @@ internal class DeltaSync(
         // Best effort ([deleteDbBestEffort]), as in [downloadAndValidate]: the fresh download goes ahead, and its unpack
         // overwrites [plain].
         deleteDbBestEffort(plain)
-        evictCached(name)
+        downloadCache.evictCached(name)
         return null
     }
 
@@ -5174,7 +4834,7 @@ internal class DeltaSync(
     private suspend fun downloadAndValidateUnchecked(
         cloud: CloudStorage,
         name: TransportFileName,
-        listing: Listing,
+        listing: SyncListing,
         plain: String,
         part: String,
         setPhase: (SyncPhase) -> Unit,
@@ -5183,7 +4843,7 @@ internal class DeltaSync(
         var problem = ""
         repeat(2) { attempt ->
             setPhase(SyncPhase.DOWNLOADING)
-            SystemFileSystem.createDirectories(Path(syncCacheDir))
+            downloadCache.createDirectory()
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
             val entry = listing.deltas[name] ?: listing.bases[name] ?: listing.segments[name]
@@ -5228,11 +4888,11 @@ internal class DeltaSync(
             if (downloaded is Result.Err) {
                 // Best effort ([deleteBestEffort]): the download's own failure is returned. A partial file left behind
                 // never passes for the whole file, which only a completed download is moved to; the next download of
-                // the name overwrites it, and the next attempt's [pruneCache] removes it (no listed name ends in `.part`).
+                // the name overwrites it, and the next attempt's [SyncDownloadCache.pruneCache] removes it (no listed name ends in `.part`).
                 deleteBestEffort(part)
                 // A listed file is gone only once every copy of it this device knows of is absent — every listing entry
                 // of the name, and for an unseen file of a left generation every revision recorded for it
-                // ([Listing.revs]) — and its name finds nothing either (lookUpCopies): one copy can be gone (Google
+                // ([SyncListing.revs]) — and its name finds nothing either (lookUpCopies): one copy can be gone (Google
                 // Drive's id) while another of the same name and content is still there, which a lagging listing or
                 // name lookup can miss. A file
                 // downloaded by name (not listed) is asked by its name alone. A failed lookup is never a file gone. A
@@ -5254,11 +4914,9 @@ internal class DeltaSync(
                 Log.error(TAG, "Sync: download of $name failed: ${downloaded.exception.message}")
                 return Fetched.Failed(downloaded)
             }
-            // Complete: keep it under its name, for a later sync should this one not merge it. A revision left beside an
-            // earlier copy goes first, so it can never pass for this copy's ([validCached]).
-            val cached = cachedPath(name)
-            FileIO.delete(revPath(name))
-            SystemFileSystem.atomicMove(Path(part), Path(cached))
+            // Complete: keep it under its name, for a later sync should this one not merge it.
+            val cached = downloadCache.cachedPath(name)
+            downloadCache.storeDownloaded(name)
             setPhase(SyncPhase.MERGING)
             problem = try {
                 unpackAndCheck(cached, plain, name)
@@ -5275,7 +4933,7 @@ internal class DeltaSync(
                 val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))
                 // A file of a newer transport schema is the cloud's own file, its header and hash checked: it stays
                 // cached until an updated build merges it, rather than being downloaded again by every sync until then.
-                if (verdict is TransportValidation.Corrupt || verdict is TransportValidation.Undetermined) evictCached(name)
+                if (verdict is TransportValidation.Corrupt || verdict is TransportValidation.Undetermined) downloadCache.evictCached(name)
                 return when (verdict) {
                     TransportValidation.Valid -> Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.Corrupt -> {
@@ -5290,7 +4948,7 @@ internal class DeltaSync(
                     // kept beside the cached copy, which a later sync reports with it.
                     is TransportValidation.TooNew -> {
                         val rev = checkNotNull(downloaded.valueOrNull).rev
-                        keepCachedRev(name, rev)
+                        downloadCache.keepCachedRev(name, rev)
                         tooNew(verdict, rev)
                     }
                 }
@@ -5298,7 +4956,7 @@ internal class DeltaSync(
             // Best effort ([deleteDbBestEffort]), as in [downloadAndValidate]: the second download, or the file found
             // corrupt, stands; the next unpack overwrites [plain].
             deleteDbBestEffort(plain)
-            evictCached(name)
+            downloadCache.evictCached(name)
             Log.warn(TAG, "Cloud file $name failed its integrity check (attempt ${attempt + 1}): $problem")
         }
         return Fetched.Failed(Result.Err(CloudDataIncompatibleException("Cloud file is corrupt: $problem")))
@@ -5315,7 +4973,7 @@ internal class DeltaSync(
         merged: List<String>,
         cursorUpdates: Map<String, Long>,
         bases: List<BaseCoverage>,
-        listing: Listing,
+        listing: SyncListing,
     ): Result<Unit> {
         val statements = buildList {
             addAll(MergeSql.transport)
@@ -5346,7 +5004,7 @@ internal class DeltaSync(
     }
 
     /** [OutboxPruneSql] for the transport file at [path], given the body files [listing] shows. */
-    private fun pruneStatements(path: String, listing: Listing): List<String> =
+    private fun pruneStatements(path: String, listing: SyncListing): List<String> =
         OutboxPruneSql.statements(gone = BaseExporter.namedBodyFiles(path).mapNotNull(BodyFileName::parse).filter { it !in listing.bodyFiles || listing.isUnusable(it) })
 
     /** Merges the transport file at [path] of this device's generation with [statements], as a merge ([mergeFolded]). */
@@ -5488,7 +5146,7 @@ internal class DeltaSync(
      * [changesAreLost] and [changesAreUnproven] ask the storage about by that name. A sync that changes none of this writes
      * nothing.
      */
-    private fun dropUnlisted(listing: Listing, self: String, known: Collection<BaseCoverage>) {
+    private fun dropUnlisted(listing: SyncListing, self: String, known: Collection<BaseCoverage>) {
         val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName }
         val namedByBases = known.flatMapTo(mutableSetOf()) { it.covered.keys }
         val now = clock.nowMillis()
@@ -5552,7 +5210,7 @@ internal class DeltaSync(
      */
     private fun settledDepartureNames(
         departure: TrailingReceiveRecord.DepartureCopies,
-        listing: Listing,
+        listing: SyncListing,
         applied: Set<String>,
         known: Collection<BaseCoverage>,
     ): Set<String> {
@@ -5598,7 +5256,7 @@ internal class DeltaSync(
     private suspend fun sendDeltas(
         cloud: CloudStorage,
         generation: String,
-        listing: Listing,
+        listing: SyncListing,
         bulkTransferAllowed: suspend () -> Boolean,
     ): Result<Sent> {
         val sent = mutableListOf<TransportFileName>()
@@ -5753,7 +5411,7 @@ internal class DeltaSync(
     private fun reusable(bodyFiles: Map<BodyFileName, CloudFileEntry>, unusable: Set<BodyFileName>): Set<BodyFileName> =
         bodyFiles.filterValues(::isReusable).keys - unusable
 
-    private fun reusable(listing: Listing): Set<BodyFileName> = reusable(listing.bodyFiles, listing.unusableBodies.keys + listing.damagedBodies)
+    private fun reusable(listing: SyncListing): Set<BodyFileName> = reusable(listing.bodyFiles, listing.unusableBodies.keys + listing.damagedBodies)
 
     private fun sizes(bodyFiles: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, Long> = bodyFiles.mapValues { it.value.size }
 
@@ -5783,9 +5441,13 @@ internal class DeltaSync(
         val snapshotPath = FileIO.join(tempDir, "ks-first-base.db")
         val device = deviceId()
         val n = lastSeq() + 1
-        val meta = TransportMeta(generation, TransportFileKind.BASE, device, n, clock.nowMillis())
-        // From here on, the time since the base's creation is asked about ([uploadAndCommit]).
+        val preparedAt = clock.nowMillis()
+        // From here on, the time since then is asked about ([uploadAndCommit]).
         if (!mayNameBodyFiles(placesAt)) return Result.Err(bodyFilesTooOld())
+        // Dated as a fold's base is: under this device's clock alone, one running ahead, no later base could take this one's
+        // place until that date. Unlike a fold, it cannot wait for an answer that carries the server's time.
+        val createdAt = baseDate(preparedAt, cloud.serverNow().valueOrElse { return it }) ?: preparedAt
+        val meta = TransportMeta(generation, TransportFileKind.BASE, device, n, createdAt)
         // It is its device's first file (a join has just reset ks_last_seq): its own chain entry carries its
         // name without the hash, which its content decides, and a random UUID (TransportChain.ownEntry).
         check(n == 1L) { "A new generation's base must be its device's first file" }
@@ -5812,7 +5474,7 @@ internal class DeltaSync(
             setPhase(SyncPhase.PREPARING)
             building(plain) { BaseExporter.directory(snapshotPath, plain, meta, parts, sizes(listed) + bodies.uploaded) }.valueOrElse { return it }
             deleteDbBestEffort(snapshotPath)
-            return recordAndUpload(cloud, plain, meta, snapshot.highWaterSeq, full = true, empty = false, leftOut = snapshot.leftOut).onOk {
+            return recordAndUpload(cloud, plain, meta, snapshot.highWaterSeq, full = true, empty = false, leftOut = snapshot.leftOut, preparedAt = preparedAt).onOk {
                 // A new generation's base: it carries all [queueCatchUpOnce] would queue.
                 setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
             }
@@ -5910,7 +5572,7 @@ internal class DeltaSync(
                 // One article alone. A base naming a segment no device takes would keep every device from joining.
                 if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.WHOLE.packed) {
                     Log.error(TAG, "Sync: a segment to send is ${fileSize(plain)} bytes, ${fileSize(gz)} packed, more than a device accepts")
-                    return Result.Err(SegmentTooLargeException())
+                    return Result.Err(SendTooLargeException("A segment to send is larger than a device accepts"))
                 }
                 val name = building(plain) {
                     meta.fileName(checkNotNull(ContentDigest.sha256File(plain)) { "The segment cannot be read" })
@@ -5949,6 +5611,9 @@ internal class DeltaSync(
      * committed at once.
      *
      * @param leftOut what the file leaves out ([recordLeftOut]), recorded no later than its outbox entries go.
+     * @param preparedAt when the file was begun, by this device's clock, if that is not the creation
+     *   time it carries: a first base's can be earlier ([sendFirstBase]). It is not recorded, since a first base is never resumed:
+     *   until it is committed no pointer names its generation, and the next sync begins another.
      * @param bodyFilesSeenAt when the listing was made that showed the body files the file names, if before the file was begun.
      */
     private suspend fun recordAndUpload(
@@ -5959,7 +5624,8 @@ internal class DeltaSync(
         full: Boolean,
         empty: Boolean,
         leftOut: List<DeltaExportSql.LeftOut>,
-        bodyFilesSeenAt: Long = meta.createdAt,
+        preparedAt: Long = meta.createdAt,
+        bodyFilesSeenAt: Long = preparedAt,
     ): Result<TransportFileName?> {
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
         if (empty) {
@@ -5976,7 +5642,7 @@ internal class DeltaSync(
         if (fileSize(plain) > maxSendBytes) {
             Log.error(TAG, "Sync: the file to send is ${fileSize(plain)} bytes, more than the $maxSendBytes a device accepts")
             deleteDbBestEffort(plain)
-            return Result.Err(CloudStorageException("The sync data to send is larger than $maxSendBytes bytes"))
+            return Result.Err(SendTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         var coverage: BaseCoverage? = null
         val name = try {
@@ -6001,7 +5667,7 @@ internal class DeltaSync(
         if (fileSize(pending) > maxSendBytes) {
             Log.error(TAG, "Sync: the packed file to send is ${fileSize(pending)} bytes, more than the $maxSendBytes a device accepts")
             deleteBestEffort(pending)
-            return Result.Err(CloudStorageException("The sync data to send is larger than $maxSendBytes bytes"))
+            return Result.Err(SendTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         // Only now: a base refused above is not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
@@ -6011,7 +5677,7 @@ internal class DeltaSync(
             recordLeftOut(leftOut)
         }
         setPhase(SyncPhase.UPLOADING)
-        uploadAndCommit(cloud, attempt, pending).valueOrElse { return it }
+        uploadAndCommit(cloud, attempt, pending, preparedAt).valueOrElse { return it }
         return Result.Ok(name)
     }
 
@@ -6020,19 +5686,20 @@ internal class DeltaSync(
      * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
      * sends the same file again (step 0) — or, once it is too old for that, a new one, as is the case when the body files it
      * names may be gone by now ([mayNameBodyFiles]): judged by when they were listed ([SendAttempt.bodyFilesSeenAt]) and by
-     * the file's creation, before the upload and again after it, which can stand still itself (waiting out a rate limit, a
+     * when the file was begun ([preparedAt]), before the upload and again after it, which can stand still itself (waiting out a rate limit, a
      * device asleep). What went up then is merged by the others, but not taken for sent here.
      */
     private suspend fun uploadAndCommit(
         cloud: CloudStorage,
         attempt: SendAttempt,
         pending: String,
+        preparedAt: Long = attempt.name.createdAt,
     ): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
-        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
+        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(preparedAt)) return Result.Err(bodyFilesTooOld())
         cloud.createOnce(name, pending).valueOrElse { return it }
-        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
+        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(preparedAt)) return Result.Err(bodyFilesTooOld())
         testHook?.invoke(SyncHookPoint.AFTER_SEND_UPLOAD, name)
         db.transaction {
             attempt.highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
@@ -6066,8 +5733,8 @@ internal class DeltaSync(
     private suspend fun compact(
         cloud: CloudStorage,
         generation: String,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit = { _, _ -> },
     ): Result<Unit> {
         if (!compactionAllowed()) return Result.Ok(Unit)
@@ -6094,8 +5761,8 @@ internal class DeltaSync(
     private suspend fun compactUnchecked(
         cloud: CloudStorage,
         generation: String,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<Unit> {
         val self = deviceId()
@@ -6165,21 +5832,17 @@ internal class DeltaSync(
         self: String,
         inputBases: List<BaseCoverage>,
         listedHeads: Set<VectorHead>,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<Pair<BaseCoverage, CloudFileEntry>?> {
         val inputDeltas = foldInput(listing.deltaNames.filter { d -> inputBases.none { it.covers(d, listing.seen(d)) } }, listing)
         if (inputDeltas.isEmpty()) return Result.Ok(null)
-        // The base is dated by the server's time of this listing, so whether its vector implies a delta compares two
-        // server times (the delta's listed modification time against this one), never the writing device's clock —
-        // but never later than this device's clock: an earlier build reads the cutoff against the deltas' creation
-        // times alone, and a date past this device's time would let it imply more than the base would by that time.
-        val serverNow = listing.serverNow?.takeIf { it >= 0 } ?: run {
+        val dated = baseDate(clock.nowMillis(), listing.serverNow) ?: run {
             Log.warn(TAG, "Folding skipped: the listing carries no server time")
             return Result.Ok(null)
         }
-        val createdAt = minOf(clock.nowMillis(), serverNow).takeIf { it >= 0 } ?: run {
+        val createdAt = dated.takeIf { it >= 0 } ?: run {
             Log.warn(TAG, "Folding skipped: the device's clock is before 1970")
             return Result.Ok(null)
         }
@@ -6251,7 +5914,7 @@ internal class DeltaSync(
             if (rewrite) building(accumulator) { BaseExporter.dropUnusedBodyFiles(accumulator) }.valueOrElse { return it }
             if (!compactionAllowed()) return Result.Ok(null)
             val parts = sendSegments(cloud, accumulator, meta, foldGate).valueOrElse {
-                if (it.exception is SegmentTooLargeException) tooLargeToFold = generation
+                if (it.exception is SendTooLargeException) tooLargeToFold = generation
                 return it
             }
             setPhase(SyncPhase.PREPARING)
@@ -6275,7 +5938,7 @@ internal class DeltaSync(
             // The bodies the deltas carried are in files nothing in the cloud names yet.
             if (!mayNameBodyFiles(listing.listedAt)) return Result.Err(bodyFilesTooOld())
             // Not asked again after the upload, unlike a send ([uploadAndCommit]): the texts are still in the deltas, and no
-            // device deletes one on the account of a base whose body files are not all listed ([Listing.hasBodies]).
+            // device deletes one on the account of a base whose body files are not all listed ([SyncListing.hasBodies]).
             when (val created = cloud.create(cloudPathOf(name.fileName), gz)) {
                 is Result.Ok -> Unit
                 // Taken as "already there" (the same name is the same content) without a lookup, unlike a send's
@@ -6316,7 +5979,7 @@ internal class DeltaSync(
     private fun bodySearch(): BodySearch? = BodySearch.decode(state(SYNC_STATE_KS_LOST_BODIES_SEARCHED))
 
     /** The body files [bases] name that are gone: not listed and not found by name, listed with another size, or marked unusable. */
-    private suspend fun lostBodyFiles(cloud: CloudStorage, bases: List<BaseCoverage>, listing: Listing): Set<BodyFileName> {
+    private suspend fun lostBodyFiles(cloud: CloudStorage, bases: List<BaseCoverage>, listing: SyncListing): Set<BodyFileName> {
         val replaced = bodyFilesReplaced()
         return bases.flatMap { it.bodyFiles.entries }.mapNotNullTo(mutableSetOf()) { (name, size) ->
             currentCoroutineContext().ensureActive()
@@ -6346,10 +6009,10 @@ internal class DeltaSync(
     private suspend fun moveBodies(
         cloud: CloudStorage,
         snapshotPath: String,
-        listing: Listing,
+        listing: SyncListing,
         inputBases: List<BaseCoverage>,
         lost: Set<BodyFileName>,
-        downloads: Downloads,
+        downloads: SyncDownloads,
         unread: MutableSet<TransportFileName>,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<BodyUploader.Run?> {
@@ -6424,7 +6087,7 @@ internal class DeltaSync(
      * When every device had to know that the unusable body files [base] names are lost, by the server's clock: a listing shows
      * their markers [KS_DELTA_GRACE_MS] after they were placed at the latest, as it does any file. `null` when one is not marked.
      */
-    private fun settledAt(base: BaseCoverage, listing: Listing): Long? {
+    private fun settledAt(base: BaseCoverage, listing: SyncListing): Long? {
         val files = base.bodyFiles.keys.mapNotNull(BodyFileName::parse).filter(listing::isUnusable)
         val marked = files.map { file -> listing.unusableBodies[file].orEmpty().mapNotNull { it.serverModifiedMillis }.minOrNull() ?: return null }
         return marked.maxOrNull()?.plus(KS_DELTA_GRACE_MS)
@@ -6449,7 +6112,7 @@ internal class DeltaSync(
      * Those of [uncovered] one fold takes in ([FoldLimits.input], at least one): each device's in the order it sent them, so
      * that its vector can go on. The others wait for the next fold.
      */
-    private fun foldInput(uncovered: List<TransportFileName>, listing: Listing): List<TransportFileName> {
+    private fun foldInput(uncovered: List<TransportFileName>, listing: SyncListing): List<TransportFileName> {
         var bytes = 0L
         return uncovered.sortedWith(compareBy({ it.device }, { it.number }, { it.fileName })).takeWhile { name ->
             val first = bytes == 0L
@@ -6462,7 +6125,7 @@ internal class DeltaSync(
         bases.flatMapTo(mutableSetOf()) { it.parts.keys }.mapNotNull(TransportFileName::parseSegment).sortedBy { it.fileName }
 
     /** The segments of [bases] a fold makes one of: none while there are fewer than [KS_SMALL_SEGMENTS] small ones. */
-    private fun smallSegments(bases: List<BaseCoverage>, listing: Listing): List<TransportFileName> {
+    private fun smallSegments(bases: List<BaseCoverage>, listing: SyncListing): List<TransportFileName> {
         val small = segmentsOf(bases).filter { name -> listing.segments[name]?.let { it.size < sendLimits.packed / KS_SMALL_SEGMENTS } == true }
         return if (small.size < KS_SMALL_SEGMENTS) emptyList() else small.take(KS_SMALL_SEGMENTS_AT_ONCE)
     }
@@ -6476,7 +6139,7 @@ internal class DeltaSync(
      * before.
      *
      * The dominating or covering base must itself be at least [KS_DELTA_GRACE_MS] old by the server's clock: every
-     * listed copy of its name ([Listing.baseCopies]) with a known age that long ([listedCopiesOldEnough]). A base this
+     * listed copy of its name ([SyncListing.baseCopies]) with a known age that long ([listedCopiesOldEnough]). A base this
      * listing does not show (one this sync just folded) is never the reason. Until then another device's listing can
      * show the deleted file gone but not the base. A base its fold never saw cannot be replaced on that account: a base
      * dominates another only if its chains show it folded every copy the other did ([BaseCoverage.dominates]), and its
@@ -6497,7 +6160,7 @@ internal class DeltaSync(
      * for them did not look through ([BodySearch]), as one a listing missed then: that stays, and the next fold searches anew.
      * What was written once every device had to know the file is lost holds nothing more ([settledAt]).
      */
-    private suspend fun collectGarbage(cloud: CloudStorage, listing: Listing, bases: List<BaseCoverage>) {
+    private suspend fun collectGarbage(cloud: CloudStorage, listing: SyncListing, bases: List<BaseCoverage>) {
         val confirmed = mutableMapOf<String, Boolean>()
         suspend fun exists(base: BaseCoverage): Boolean = confirmed.getOrPut(base.name) {
             cloud.metadata(cloudPathOf(base.name)).let { it is Result.Ok && it.value != null }
@@ -6505,7 +6168,7 @@ internal class DeltaSync(
         // A base is the reason for deleting a file — another base it dominates, or a delta it covers — only once every
         // listed copy of it is old enough by the server's clock, so every other device's listing has had the grace
         // period to show it. A base this listing does not show (one this sync just folded) never is.
-        // Nor is one a segment ([Listing.isWhole]) or a body file ([Listing.hasBodies]) is missing from: what it is to stand
+        // Nor is one a segment ([SyncListing.isWhole]) or a body file ([SyncListing.hasBodies]) is missing from: what it is to stand
         // in for may hold the only copy of those rows or texts.
         val replaced = bodyFilesReplaced()
         fun mayReplace(base: BaseCoverage): Boolean =
@@ -6578,8 +6241,8 @@ internal class DeltaSync(
      */
     private suspend fun collectUnnamed(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         onCopiesFound: suspend (name: TransportFileName, revs: Set<String>) -> Unit,
     ): Result<Unit> {
         val serverNow = listing.serverNow ?: return Result.Ok(Unit)
@@ -6636,7 +6299,7 @@ internal class DeltaSync(
      * marker is all that tells of its damage. Each once as old as a body file has to be; one deleted too early, by a listing
      * that misses the file, is made again by whoever downloads the file.
      */
-    private suspend fun collectUnusableMarkers(cloud: CloudStorage, listing: Listing) {
+    private suspend fun collectUnusableMarkers(cloud: CloudStorage, listing: SyncListing) {
         val left = listing.unusableBodies.filter { (file, markers) -> file !in listing.bodyFiles && listedCopiesOldEnough(markers, KS_BODY_FILE_GRACE_MS) }
         for (file in left.keys.sortedBy { it.fileName }.take(KS_STALE_DELETE_MAX_PER_SYNC)) deleteUnnamed(cloud, file.unusableMarker)
     }
@@ -6662,8 +6325,8 @@ internal class DeltaSync(
      */
     private suspend fun collectBodyFiles(
         cloud: CloudStorage,
-        listing: Listing,
-        downloads: Downloads,
+        listing: SyncListing,
+        downloads: SyncDownloads,
         unnamed: List<BodyFileName>,
         record: UnreferencedFiles,
         serverNow: Long,
@@ -6712,102 +6375,11 @@ internal class DeltaSync(
      * or a join is never stopped by it — a leftover file is never uploaded, since only a recorded send
      * is.
      */
-    private fun sweepPendingFiles() {
-        val entries = try {
-            val dir = Path(dataDir)
-            if (!SystemFileSystem.exists(dir)) return
-            SystemFileSystem.list(dir).filter { PENDING_FILE_NAME.matches(it.name) }
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: listing saved send files failed: ${e.message}")
-            return
-        }
-        for (path in entries) {
-            try {
-                SystemFileSystem.delete(path, mustExist = false)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: deleting the saved send file ${path.name} failed: ${e.message}")
-            }
-        }
-    }
-
-    // ---- The cache of downloaded files ([syncCacheDir]) ----
-
-    private fun cachedPath(name: TransportFileName): String = FileIO.join(syncCacheDir, name.fileName)
-
-    private fun partPath(name: TransportFileName): String = FileIO.join(syncCacheDir, "${name.fileName}.part")
-
-    /**
-     * Beside the cached copy of a file of a newer transport schema: the revision of the copy it was downloaded as. No
-     * transport file name ends in [CACHED_REV_SUFFIX], so it never takes another file's place.
-     */
-    private fun revPath(name: TransportFileName): String = FileIO.join(syncCacheDir, name.fileName + CACHED_REV_SUFFIX)
-
-    /**
-     * Writes [rev] beside the cached copy of [name] ([revPath]): to `<name>.rev.part`, moved into place only once
-     * complete, so a torn write never passes for a revision. Best effort: a failure is logged and carried on from — the
-     * revision still reaches the caller now, and the next sync, finding none, downloads the file again.
-     */
-    private fun keepCachedRev(name: TransportFileName, rev: String) {
-        val part = revPath(name) + ".part"
-        try {
-            FileIO.writeText(part, rev)
-            SystemFileSystem.atomicMove(Path(part), Path(revPath(name)))
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: recording which copy of $name was cached failed; the next sync downloads it again: ${e.message}")
-            try {
-                FileIO.delete(part)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: removing ${part.substringAfterLast('/')} failed: ${e.message}")
-            }
-        }
-    }
-
-    /** The revision the cached copy of [name] was downloaded as ([keepCachedRev]), or `null` when none can be read. */
-    private fun cachedRev(name: TransportFileName): String? =
-        try {
-            FileIO.readText(revPath(name))?.takeIf { it.isNotEmpty() }
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: reading which copy of $name was cached failed: ${e.message}")
-            null
-        }
-
-    /** Removes the cached copy of [name] and the revision beside it, each best effort. */
-    private fun evictCached(name: TransportFileName) {
-        try {
-            FileIO.delete(cachedPath(name))
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: removing the cached copy of $name failed: ${e.message}")
-        }
-        try {
-            FileIO.delete(revPath(name))
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: removing the cached revision of $name failed: ${e.message}")
-        }
-    }
-
-    /**
-     * Removes every file in [syncCacheDir] whose name [keep] rejects — a copy's revision ([revPath]) judged by the
-     * copy's name, so the two are kept or dropped together. Best effort, like
-     * [sweepPendingFiles]: a failure is logged and the file left for the next pass, never thrown —
-     * a sync's own outcome, a disconnect or a join must not be overturned by a cache file.
-     */
-    private fun pruneCache(keep: (String) -> Boolean) {
-        val entries = try {
-            val dir = Path(syncCacheDir)
-            if (!SystemFileSystem.exists(dir)) return
-            SystemFileSystem.list(dir).filterNot { keep(it.name.removeSuffix(CACHED_REV_SUFFIX)) }
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: listing the download cache failed: ${e.message}")
-            return
-        }
-        for (path in entries) {
-            try {
-                SystemFileSystem.delete(path, mustExist = false)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: removing the cached file ${path.name} failed: ${e.message}")
-            }
-        }
-    }
+    private fun sweepPendingFiles() = deleteFilesBestEffort(
+        dir = dataDir,
+        listingFailed = "Sync: listing saved send files failed",
+        deletingFailed = { "Sync: deleting the saved send file $it failed" },
+    ) { PENDING_FILE_NAME.matches(it) }
 
     /** [rejoinPreparation] for [pruneMergedFromCache], which must not throw. */
     private fun recordedPreparation(): RejoinPreparation? = try {
@@ -6830,7 +6402,7 @@ internal class DeltaSync(
      * is written, about to be.
      * Never throws: it runs in a `finally`, where an exception would hide the attempt's own outcome.
      */
-    private fun pruneMergedFromCache(listing: Listing, preparation: RejoinPreparation? = recordedPreparation()) {
+    private fun pruneMergedFromCache(listing: SyncListing, preparation: RejoinPreparation? = recordedPreparation()) {
         val (merged, knownBases) = try {
             readMergedState() to loadBases()
         } catch (e: Exception) {
@@ -6850,7 +6422,7 @@ internal class DeltaSync(
             Log.warn(TAG, "Sync: reading the trailing-receive record to prune the download cache failed: ${e.message}")
             emptySet()
         }
-        pruneCache { name ->
+        downloadCache.pruneCache { name ->
             name in trailingUnseen ||
                 preparation?.keep == true && name in listed ||
                 name in listed && !(preparation?.keep == false && TransportFileName.parseSegment(name) != null) && name !in merged.applied && knownBases[name].let { it == null || merged.lacks(it) }
@@ -6953,9 +6525,6 @@ internal class DeltaSync(
         /** How many bodies one query asks for by hash. */
         const val HASHES_AT_ONCE = 200
 
-        /** The suffix of a cached copy's revision ([revPath]). */
-        const val CACHED_REV_SUFFIX = ".rev"
-
         /** A saved send's file name ([pendingPath]). */
         val PENDING_FILE_NAME = Regex("pending-\\d+\\.db\\.gz")
 
@@ -6964,11 +6533,6 @@ internal class DeltaSync(
          * `feed_fetch_state`, which the feed identity step moves onto a feed's canonical id.
          */
         val MERGED_TABLES = arrayOf("folders", "feeds", "tags", "feed_tags", "articles", "global_settings", "feed_fetch_state")
-
-        fun deleteDb(path: String) {
-            FileIO.delete(path)
-            FileIO.delete("$path-journal")
-        }
     }
 }
 
@@ -6984,7 +6548,17 @@ internal const val MARK_INDEX_PENDING_SQL =
         "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
 
 /**
- * A segment came out larger than a device accepts, which takes a single row beyond any plausible size. To the user an ordinary
- * storage error; told apart so that a fold it ends is not tried again at every sync.
+ * The creation time of a base made at [deviceNow] by its device's clock, or `null` without a usable [serverNow]. It is the
+ * server's time, so whether the base's vector implies a delta compares two server times (the delta's listed modification
+ * time against this one), never the writing device's clock — but never later than the device's clock: an earlier build
+ * reads the cutoff against the deltas' creation times alone, and a date past the device's time would let it imply more than
+ * the base would by that time.
  */
-private class SegmentTooLargeException : CloudStorageException("A segment to send is larger than a device accepts")
+private fun baseDate(deviceNow: Long, serverNow: Long?): Long? = serverNow?.takeIf { it >= 0 }?.let { minOf(deviceNow, it) }
+
+/**
+ * A file to send came out larger than a device accepts: a segment, which takes a single row beyond any plausible size, a base's
+ * directory or a delta. To the user an ordinary storage error; told apart because it comes out the same every time, so that
+ * neither a fold it ends nor a sync it fails ([isRetryableSyncFailure]) is tried again and again by itself.
+ */
+internal class SendTooLargeException(message: String) : CloudStorageException(message)

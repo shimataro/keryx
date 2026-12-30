@@ -294,6 +294,18 @@ class OneDriveStorage(
         Result.Ok(entries)
     }
 
+    /** The `Date` of a one-entry `/children`; also of its 404 (the app folder has not been provisioned yet). */
+    override suspend fun serverNow(): Result<Long?> = withToken(retryTransient = true) { token ->
+        val response = client.get("$appRootUrl/children") {
+            bearerAuth(token)
+            url {
+                encodedParameters.append("\$select", "name")
+                encodedParameters.append("\$top", "1")
+            }
+        }
+        if (response.status.isSuccess() || response.status.value == 404) Result.Ok(response.serverNowMillis()) else mapError(response)
+    }
+
     /**
      * Executes an operation with an available OneDrive access token.
      *

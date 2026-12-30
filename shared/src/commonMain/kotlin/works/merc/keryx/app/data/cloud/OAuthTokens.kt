@@ -8,6 +8,7 @@ import io.ktor.http.Parameters
 import io.ktor.http.ParametersBuilder
 import io.ktor.http.URLBuilder
 import io.ktor.http.isSuccess
+import io.ktor.http.parameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.io.IOException
 import kotlinx.serialization.SerialName
@@ -79,6 +80,44 @@ internal fun buildPkceAuthorizeUrl(
     parameters.append("scope", scope)
     parameters.append("state", state)
 }.buildString()
+
+/**
+ * The token-request form that exchanges an authorization [code] for tokens. [clientSecret] and
+ * [scope] are sent only when given, for the providers that need them.
+ */
+internal fun authorizationCodeForm(
+    clientId: String,
+    code: String,
+    codeVerifier: String,
+    redirectUri: String,
+    clientSecret: String? = null,
+    scope: String? = null,
+): Parameters = parameters {
+    append("grant_type", "authorization_code")
+    append("code", code)
+    append("client_id", clientId)
+    clientSecret?.let { append("client_secret", it) }
+    append("redirect_uri", redirectUri)
+    append("code_verifier", codeVerifier)
+    scope?.let { append("scope", it) }
+}
+
+/**
+ * The token-request form that renews tokens with [refreshToken]. [clientSecret] and [scope] are
+ * sent only when given, for the providers that need them.
+ */
+internal fun refreshTokenForm(
+    clientId: String,
+    refreshToken: String,
+    clientSecret: String? = null,
+    scope: String? = null,
+): Parameters = parameters {
+    append("grant_type", "refresh_token")
+    append("refresh_token", refreshToken)
+    append("client_id", clientId)
+    clientSecret?.let { append("client_secret", it) }
+    scope?.let { append("scope", it) }
+}
 
 /**
  * A [requestOAuthTokens] `onFailure` callback that logs the failed token request under [tag],

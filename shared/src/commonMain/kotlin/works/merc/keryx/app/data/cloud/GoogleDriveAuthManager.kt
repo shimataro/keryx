@@ -47,14 +47,13 @@ class GoogleDriveAuthManager(
         codeVerifier: String,
         redirectUri: String,
     ): Result<OAuthTokens> = tokenRequest(
-        parameters {
-            append("grant_type", "authorization_code")
-            append("code", code)
-            append("client_id", clientId)
-            clientSecret?.let { append("client_secret", it) }
-            append("redirect_uri", redirectUri)
-            append("code_verifier", codeVerifier)
-        },
+        authorizationCodeForm(
+            clientId = clientId,
+            code = code,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+            clientSecret = clientSecret,
+        ),
     )
 
     /**
@@ -65,12 +64,11 @@ class GoogleDriveAuthManager(
      * @return The refreshed OAuth tokens, preserving the supplied refresh token when the response omits one.
      */
     override suspend fun refresh(clientId: String, refreshToken: String): Result<OAuthTokens> = tokenRequest(
-        parameters {
-            append("grant_type", "refresh_token")
-            append("refresh_token", refreshToken)
-            append("client_id", clientId)
-            clientSecret?.let { append("client_secret", it) }
-        },
+        refreshTokenForm(
+            clientId = clientId,
+            refreshToken = refreshToken,
+            clientSecret = clientSecret,
+        ),
         keepRefreshToken = refreshToken,
     )
 

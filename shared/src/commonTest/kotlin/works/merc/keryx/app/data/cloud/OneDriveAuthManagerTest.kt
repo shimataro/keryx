@@ -97,6 +97,46 @@ class OneDriveAuthManagerTest {
     }
 
     @Test
+    fun exchangeCodeSendsExactlyTheExpectedForm() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, jsonHeaders)
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.exchangeCode("CID", "code/+&=1", "verifier", "keryx://oauth2/callback"))
+        assertEquals(
+            listOf(
+                "grant_type" to "authorization_code",
+                "code" to "code/+&=1",
+                "client_id" to "CID",
+                "redirect_uri" to "keryx://oauth2/callback",
+                "code_verifier" to "verifier",
+                "scope" to "Files.ReadWrite.AppFolder offline_access",
+            ),
+            form,
+        )
+    }
+
+    @Test
+    fun refreshSendsExactlyTheExpectedForm() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, jsonHeaders)
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.refresh("CID", "RT/+&=old"))
+        assertEquals(
+            listOf(
+                "grant_type" to "refresh_token",
+                "refresh_token" to "RT/+&=old",
+                "client_id" to "CID",
+                "scope" to "Files.ReadWrite.AppFolder offline_access",
+            ),
+            form,
+        )
+    }
+
+    @Test
     fun revokeIsNoOpSuccessWithoutHttpCall() = runTest {
         var called = false
         val m = manager { called = true; respond("", HttpStatusCode.OK) }

@@ -6,11 +6,8 @@ import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.SQLITE_BUSY_TIMEOUT_MS
 import works.merc.keryx.app.domain.BodyFileName
 import works.merc.keryx.app.domain.DeltaExportSql
-import works.merc.keryx.app.domain.TransportChain
 import works.merc.keryx.app.domain.TransportFileKind
-import works.merc.keryx.app.domain.TransportFileName
 import works.merc.keryx.app.domain.TransportMeta
-import works.merc.keryx.app.domain.VectorHead
 
 /**
  * A delta written by [DeltaExporter.exportDelta].

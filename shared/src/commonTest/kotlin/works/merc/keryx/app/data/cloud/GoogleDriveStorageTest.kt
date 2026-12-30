@@ -1250,4 +1250,27 @@ class GoogleDriveStorageTest {
         job.join()
         assertNull(result)
     }
+
+    @Test
+    fun serverNowIsTheDateOfASmallListing() = runTest {
+        val date = headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT")
+        val (s, history, verify) = storage("tok", { respond("""{"files":[]}""", HttpStatusCode.OK, date) })
+        assertEquals(Result.Ok(1_796_637_600_000L), s.serverNow())
+        assertEquals("1", history.single().url.parameters["pageSize"])
+        assertEquals("appDataFolder", history.single().url.parameters["spaces"])
+        verify()
+    }
+
+    @Test
+    fun serverNowIsNullWithoutADateAndAFailureIsReported() = runTest {
+        val (undated, _, verifyUndated) = storage("tok", { respond("""{"files":[]}""", HttpStatusCode.OK) })
+        assertEquals(Result.Ok(null), undated.serverNow())
+        verifyUndated()
+
+        val (rejected, _, verifyRejected) = storage("tok", { respond("", HttpStatusCode.Unauthorized) })
+        val r = rejected.serverNow()
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        verifyRejected()
+    }
 }

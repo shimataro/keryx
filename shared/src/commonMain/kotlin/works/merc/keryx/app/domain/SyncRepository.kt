@@ -191,6 +191,13 @@ class SyncRepository(
             engine.sendLimits = value
         }
 
+    /** [SyncRetries.delayMs]; for tests only. */
+    internal var retryDelayMs: (earlier: Int) -> Long
+        get() = retries.delayMs
+        set(value) {
+            retries.delayMs = value
+        }
+
     /** [DeltaSync.foldLimits]; for tests only. */
     internal var foldLimits: FoldLimits
         get() = engine.foldLimits
@@ -320,6 +327,9 @@ class SyncRepository(
      * applies rather than [DEFERRED_SYNC_DEBOUNCE_MS]. Cleared when the window expires.
      */
     private val soonRequested = MutableStateFlow(false)
+
+    /** Tries a failed sync again by itself. */
+    private val retries = SyncRetries(scope, mutex) { runSync(SyncTrigger.AUTOMATIC, allTextsOver = null, isRetry = true) }
 
     init {
         scope.launch {
@@ -519,6 +529,7 @@ class SyncRepository(
                     _lastSyncError.value = null
                     _lastSyncAuthFailed.value = false
                     _autoSyncSuspended.value = false
+                    retries.cancel()
                     _completedReceives.update { CompletedReceives(it.connection + 1, count = 0) }
                     try {
                         try {
@@ -673,8 +684,21 @@ class SyncRepository(
      */
     suspend fun syncForAllTexts(connection: Int): Result<Unit> = runSync(SyncTrigger.MANUAL, allTextsOver = connection)
 
-    /** [sync], or [syncForAllTexts] over the connection [allTextsOver]. */
-    private suspend fun runSync(trigger: SyncTrigger, allTextsOver: Int?): Result<Unit> {
+    /** Schedules or drops the retry as the [outcome] of a finished sync asks for; called inside [mutex]. */
+    private fun settleRetry(outcome: Result<SyncOutcome>) {
+        val again = when (outcome) {
+            is Result.Ok -> outcome.value is SyncOutcome.LeftRowsToSend
+            is Result.Err -> outcome.exception.isRetryableSyncFailure
+        }
+        if (again) retries.schedule() else retries.cancel()
+    }
+
+    /**
+     * [sync], or [syncForAllTexts] over the connection [allTextsOver].
+     *
+     * @param isRetry whether this is a failed sync tried again by [retries], which reports no failure the user has been told already.
+     */
+    private suspend fun runSync(trigger: SyncTrigger, allTextsOver: Int?, isRetry: Boolean = false): Result<Unit> {
         // Read afresh before each bulk transfer: the network may change while the sync runs.
         val bulkTransferAllowed: suspend () -> Boolean = if (trigger == SyncTrigger.AUTOMATIC) {
             if (_autoSyncSuspended.value) {
@@ -723,6 +747,7 @@ class SyncRepository(
                 try {
                     // Stopped by a disconnect, which clears whatever this sync would have reported.
                     val outcome = untilTornDown { syncLocked(allTextsOver != null, bulkTransferAllowed) } ?: return@withLock Result.Ok(Unit)
+                    settleRetry(outcome)
                     val completedValue = (outcome as? Result.Ok)?.value
                     completed = completedValue == SyncOutcome.Completed || completedValue is SyncOutcome.CompletedNeedingUpdate
                     // A sync stopped before a bulk transfer, or with rows left to send, did reach the cloud: as far as errors go it
@@ -740,7 +765,7 @@ class SyncRepository(
                         else -> null
                     }
                     val reported = needsUpdate?.let { Result.Err(it) } ?: result
-                    emitErrorNotification(reported)
+                    emitErrorNotification(reported, isRetry)
                     // Not cancellable: once the sync has completed, a cancellation arriving here
                     // must not skip the withdrawal (the lock wait would throw) and leave a warning
                     // up that "no sync for a day" no longer justifies. Only short lock waits.
@@ -751,6 +776,11 @@ class SyncRepository(
                         if (completed) deferralMutex.withLock { withdrawDeferralWarning() }
                     }
                     reported
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    retries.schedule()
+                    throw e
                 } finally {
                     if (!completed && hadUnsyncedChanges) unsyncedChanges.value = true
                     _syncPhase.value = SyncPhase.IDLE
@@ -943,6 +973,8 @@ class SyncRepository(
                     val result = untilTornDown { engine.reset(cloud).also { carriedOut = it } }
                         ?: return@withLock carriedOut
                             ?: Result.Err(CloudStorageException("Reset stopped: the connection is being torn down"))
+                    // A failed reset is never done again by itself: only the user may ask for one.
+                    if (result is Result.Ok) retries.cancel()
                     updateAutoSyncGate(result)
                     emitErrorNotification(result)
                     // A successful reset recorded last_synced_at, so "no sync for a day" no longer
@@ -968,10 +1000,13 @@ class SyncRepository(
      * as it was — they are not a user-visible failure either way).
      *
      * @param result The outcome of the sync operation.
+     * @param isRetry whether it was a sync tried again by itself: failing for the reason already in [lastSyncError], it
+     * notifies of nothing new, so a notification the user has dismissed does not come back with every try.
      */
-    private suspend fun emitErrorNotification(result: Result<Unit>) {
+    private suspend fun emitErrorNotification(result: Result<Unit>, isRetry: Boolean = false) {
         if (result is Result.Err && result.exception !is SyncConflictException) {
             val reason = result.exception.syncErrorKind
+            if (isRetry && _lastSyncError.value == reason) return
             _lastSyncError.value = reason
             _lastSyncAuthFailed.value = reason == ErrorKind.CLOUD_AUTH
             notificationCenter.addCoalescing(

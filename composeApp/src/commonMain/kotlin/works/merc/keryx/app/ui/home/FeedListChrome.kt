@@ -1,17 +1,23 @@
 package works.merc.keryx.app.ui.home
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -24,8 +30,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import works.merc.keryx.app.presentation.home.HomeViewModel
@@ -37,12 +47,16 @@ import works.merc.keryx.app.resources.app_name
 import works.merc.keryx.app.resources.home_add_feed
 import works.merc.keryx.app.resources.home_refresh
 import works.merc.keryx.app.resources.home_refreshing
+import works.merc.keryx.app.resources.home_search_clear
+import works.merc.keryx.app.resources.home_search_placeholder
 import works.merc.keryx.app.resources.home_sync
 import works.merc.keryx.app.resources.home_sync_auth_failed
 import works.merc.keryx.app.resources.home_syncing
+import works.merc.keryx.app.resources.menu_settings
 import works.merc.keryx.app.ui.common.KeryxIcon
 import works.merc.keryx.app.ui.common.KeryxIcons
 import works.merc.keryx.app.ui.common.KeryxPaneTopBar
+import works.merc.keryx.app.ui.common.KeryxTextField
 import works.merc.keryx.app.ui.common.SmallSpinner
 import works.merc.keryx.app.ui.common.ToolbarIconGroup
 import works.merc.keryx.app.ui.common.TooltipIconButton
@@ -195,6 +209,123 @@ internal fun SidebarRow(
             trailing()
         } else if (count != null && count > 0) {
             CountBadge(count, selected, focused)
+        }
+    }
+}
+
+/**
+ * The feed list's own search field (shown only at `PaneLayout.Triple` — see [FeedListPane]'s call
+ * site). Stateless: [focusRequester] and the focus flag reported through [onFocusedChange] are owned
+ * by [FeedListPane], which consumes the search-focus latch and reports text-entry focus upward.
+ */
+@Composable
+internal fun FeedListSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    focusRequester: FocusRequester,
+    onFocusedChange: (Boolean) -> Unit,
+) {
+    KeryxTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        singleLine = true,
+        placeholder = stringResource(Res.string.home_search_placeholder),
+        leadingIcon = { KeryxIcon(KeryxIcons.Search, contentDescription = null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                val clearLabel = stringResource(Res.string.home_search_clear)
+                TooltipIconButton(tooltip = clearLabel, size = 32.dp, onClick = { onQueryChange("") }) {
+                    KeryxIcon(KeryxIcons.CloseFilled, contentDescription = clearLabel)
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .focusRequester(focusRequester)
+            .onFocusChanged { onFocusedChange(it.isFocused) },
+    )
+}
+
+/**
+ * The feed list's fixed footer, below its scrolling drag-host `Box`: the notification center's entry
+ * point ([NotificationCenterRow], left out when [notifVm] is `null` — tests only) and, when
+ * [hasNativeAppMenu] is `false`, the in-pane settings row that sends [onSettingsClick]. Renders
+ * nothing when neither row applies.
+ */
+@Composable
+internal fun FeedListFooter(
+    notifVm: NotificationCenterViewModel?,
+    notificationCount: Int,
+    onNotificationNavigated: () -> Unit,
+    hasNativeAppMenu: Boolean,
+    onSettingsClick: () -> Unit,
+    isTouchPrimary: Boolean,
+) {
+    // The fixed footer: the notification center's entry point and, on a platform with no
+    // native application menu bar (Android — see hasNativeAppMenu's own KDoc), the in-pane entry
+    // point to Settings; this pane's header carries the app's title instead
+    // (FeedListToolbarRow). No HorizontalDivider above it: the ui-guidelines skill's divider
+    // policy reserves that for semantic section breaks within the scrolling list, not for a
+    // fixed-row/scroll-area boundary, which the shared surfaceContainerLow tone already reads
+    // clearly enough on its own (see FeedListToolbarRow, which gets the same treatment at the
+    // opposite edge). The notification row is always there, empty or not, so the footer never
+    // changes height under the list; its count (SidebarRow draws it only when > 0) is what says
+    // something has arrived.
+    val showNotificationRow = notifVm != null
+    if (showNotificationRow || !hasNativeAppMenu) {
+        // The bottom inset clears the navigation bar on Android's edge-to-edge layout (see
+        // HomeScreen's Scaffold) — this footer, not the scrolling list above it, is the pane's
+        // last element, so the inset lives here instead of the list's contentPadding. Zero on
+        // desktop (WindowInsets.safeDrawing).
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+            if (notifVm != null) {
+                NotificationCenterRow(
+                    notifVm = notifVm,
+                    count = notificationCount,
+                    onNavigated = onNotificationNavigated,
+                    isTouchPrimary = isTouchPrimary,
+                )
+            }
+            if (!hasNativeAppMenu) {
+                SidebarRow(
+                    icon = { KeryxIcon(KeryxIcons.Tune, null) },
+                    label = stringResource(Res.string.menu_settings),
+                    count = null,
+                    selected = false,
+                    focused = false,
+                    onClick = onSettingsClick,
+                    isTouchPrimary = isTouchPrimary,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A sticky section header in the feed list ("Folders", "Tags"): the section [title] and its trailing
+ * "add" button. Painted with the pane's own tone so rows scrolling beneath a pinned header never show
+ * through it (see the ui-guidelines skill's "Sticky section headers").
+ */
+@Composable
+internal fun FeedListSectionHeader(
+    title: String,
+    addTooltip: String,
+    addIcon: DrawableResource,
+    onAdd: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(start = listRowHorizontalMargin() + FEED_LIST_ROW_START_PADDING, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.weight(1f),
+        )
+        TooltipIconButton(tooltip = addTooltip, onClick = onAdd, size = 32.dp) {
+            KeryxIcon(addIcon, addTooltip, modifier = Modifier.size(20.dp))
         }
     }
 }

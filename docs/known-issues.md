@@ -278,8 +278,7 @@ a few times:
 
 The harness bumps `revealRequest` with each selection, since that is what re-keys the scroll-into-view
 effect (see "What triggers it" above). A harness that only changes the selected id never runs the
-effect and passes whether or not the bug is there — which it did for a while, after the effect's key
-changed.
+effect and passes whether or not the bug is there.
 
 Last re-checked on 2026-11-20, with Compose Multiplatform 1.11.1 and `compose-material3` 1.9.0: the
 pre-mitigation structure reproduced the crash 5 / 5, and the current structure 0 / 5.
@@ -1087,8 +1086,8 @@ can judge each by the server time it was listed with.
 **Triage**: `Accepted as spec`
 
 **Status**: not fixed — no data is lost, and it lasts only as long as the clock difference. Applies to bases an
-earlier build folded on a device whose clock runs behind, and to bases this build folds on a device whose clock runs
-behind the server.
+earlier build folded on a device whose clock runs behind, and to bases this build makes on a device whose clock runs
+behind the server; also to a first base dated ahead of the server (below), which a reset normally ends.
 
 ### Symptom
 
@@ -1100,10 +1099,13 @@ that clock too; either, folded under a clock running behind, cannot dominate an 
 clock. Both stay, so garbage collection does not delete the
 input base, and every fold downloads it again as an input — until a later fold builds a base that dominates both.
 
-The first base of a generation is dated by its device's clock alone. Where that ran **ahead** when the device connected first or reset the
-sync data, no later base dominates the first until that date has come: it stays, with every file it names, and every fold downloads it
-again. A base dated by a clock running behind also has an earlier cutoff, so its vector implies fewer of the recent deltas, which
+A base dated by a clock running behind also has an earlier cutoff, so its vector implies fewer of the recent deltas, which
 stay named a little longer.
+
+A generation's first base can be dated **ahead** of the server only where an earlier build made it, or the cloud storage's answer
+carried no readable time: no later base dominates it until that date has come, so it stays, with every file it names, and every
+fold downloads it again. A reset ends that, unless the answer carries no readable time then either and the clock of the device
+that resets runs ahead too: the reset's own base is then dated ahead the same way. No further fix is planned for it.
 
 ### Diagnosis
 
@@ -1120,8 +1122,7 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 
 ### What a real fix would need
 
-For a first base dated ahead: dating it, like a fold's, by the earlier of the device's clock and the server's; one already in the cloud
-goes with a reset. For the rest: every device on a build that judges implication by the server's time too; bases could then be dated by the
+Every device on a build that judges implication by the server's time too; bases could then be dated by the
 listing's server time alone, and the remaining bases dated by a clock running behind are replaced by the next folds.
 
 ## Sync: v0.30.0 and earlier can put a feed's old URL or title back
@@ -1146,8 +1147,13 @@ content change.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: not fixed for a body that changes; what remains is staleness until the next daily rebuild. An article whose body arrives
-late is indexed with it at once ("What is fixed"). No synced data is affected.
+**Status**: not fixed for a title or body that changes; the staleness lasts until the next daily rebuild. An article whose body
+arrives late is indexed with it at once ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)). No synced data is affected.
+
+### Symptom
+
+An article already indexed whose title or body then changes — by a refresh, a merge or a newer body fetched — is found by its
+earlier title and text, not its new ones, until the next daily rebuild.
 
 ### Cause
 
@@ -1157,18 +1163,6 @@ was indexed (a refresh or a merge changing its body) no longer holds them. `inde
 rows that are not indexed yet and never revisits one that is. Normally that only leaves a row with its earlier
 tokens until the daily rebuild ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)) — stale, but
 still found by its earlier text.
-
-### What is fixed
-
-An article merged without the text of its body is kept out of the index (`ks_search_awaiting_body`) until the text arrives or the
-next daily rebuild, which indexes it by its title and records that title (`ks_search_title_only`). A text arriving after that takes the row out
-with exactly that title and indexes it anew, so no article stays unsearchable by a body this device holds. See "FTS5 Handling" in
-[sync-architecture.md](sync-architecture.md). Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
-
-### What remains
-
-An article already indexed whose title or body then changes — by a refresh, a merge or a newer body fetched — is found by its
-earlier title and text, not its new ones, until the next daily rebuild.
 
 ### What a real fix would need
 
@@ -1251,8 +1245,8 @@ With the window hidden to the tray on GNOME (AppIndicator extension), opening th
 the first painted frame carries the previous one. The in-app update entry behaves the same way while
 a download is running — its label and greyed-out state are a beat behind on that first frame.
 
-This is the residue of a *different*, already-fixed bug, where the label stayed stale **forever** on
-GNOME (see the `ItemsPropertiesUpdated` paragraph in `app-architecture.md`). Do not confuse the two.
+A label that **stays** stale is a different defect, which emitting `ItemsPropertiesUpdated` prevents (see that
+paragraph in `app-architecture.md`).
 
 ### Diagnosis
 
@@ -2120,6 +2114,8 @@ take more than 150 MB compressed — less on a Nextcloud server set up to take o
 
 The sync fails with the ordinary storage error on every attempt, or a fold is given up every time and the deltas pile up.
 Nothing is lost: the unsent changes stay in the outbox and receiving goes on, but this device's changes do not reach the others.
+A provider's refusal reads as any storage error, so while the app runs the sync is retried by itself, up to once an hour, and uploads again
+what it sends before the refused file.
 
 ### Diagnosis
 
@@ -2253,26 +2249,6 @@ device that joins such a generation for the first time is in the same position.
 
 A receive that counts as complete but for the bases known to be broken, with a record of these, so that a device that syncs regularly takes
 the deltas and leaves new bases alone. Whatever only a broken base holds must go on counting as not received.
-
-## Sync: a failed automatic sync is not tried again by itself
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: not fixed — nothing is lost: the changes stay on the device and go with the next sync, whatever starts it.
-
-### Symptom
-
-An automatic sync that fails for a passing reason, a dropped connection say, is not repeated on a timer. The next one comes with the next
-change, the next periodic refresh, leaving the app, or the next start. With the refresh interval set to "Manual" there is no periodic
-one, so on a desktop left running, the last changes can stay unsent, and those of other devices unreceived, until the user does something.
-
-### Workaround
-
-"Sync now", or a refresh interval other than "Manual".
-
-### What a real fix would need
-
-A retry scheduled after a transient failure, at growing intervals, that heeds the network gate and the suspension of automatic syncs.
 
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 

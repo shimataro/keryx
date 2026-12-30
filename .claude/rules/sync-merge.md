@@ -6,6 +6,8 @@ paths:
   - "**/SyncLww.kt"             # the value-based tie rank every merge/fold statement uses
   - "**/SyncRepository.kt"      # mutex, gates, debounce, user-facing sync state
   - "**/DeltaSync.kt"           # pointer → list → receive (fold + merge) → send → compact
+  - "**/DeltaSyncModels.kt"     # its value types: pointer, listing, merged state, stored records
+  - "**/SyncDownloadCache.kt"   # downloads kept until they are merged, and their revisions
   - "**/LegacyCloudFile.kt"     # pre-delta keryx.db.gz: migration, legacy watch, reset's stub
   - "**/TransportFiles*.kt"     # transport validation, prepareForMerge, the stub
   - "**/TransportSchema.kt"     # the delta/base file schema and its migrations
