@@ -2084,7 +2084,7 @@ SQLDelight コードの `getLong` がそれを読むときに例外を投げ、�
 と照合する。`merge` は移行のために差分同期以前の動作を残している。
 
 > [!IMPORTANT]
-> SQLDelight の JVM `JdbcSqliteDriver` はファイル DB に対してステートメントごとに新しいコネクションを開く。そのため `ATTACH` を driver 越しに実行すると、後続のマージ文から見えない（`no such table: cloud.*`）。マージは `platform/DatabaseMerger` の**専用の単一コネクション**で行う: attach → バージョン確認 → マージ（トランザクション）→ detach。
+> デスクトップの driver は、保持している複数のコネクションのどれかでステートメントを実行する。そのため `ATTACH` を driver 越しに実行すると、後続のマージ文から見えないことがある（`no such table: cloud.*`）。マージは `platform/DatabaseMerger` の**専用の単一コネクション**で行う: attach → バージョン確認 → マージ（トランザクション）→ detach。
 
 **マージの規則が満たすべき条件**。「設計方針」の保証（データが失われない、結果整合性の収束）が、
 追加・変更されるどの文でも成り立つようにするためのもの:

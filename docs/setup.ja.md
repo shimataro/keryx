@@ -279,7 +279,7 @@ keytool -genkeypair -v -keystore "$PWD/keryx-dev.keystore" \
 | Windows | `%APPDATA%\Keryx` |
 | Linux | `$XDG_DATA_HOME/Keryx`（既定 `~/.local/share/Keryx`） |
 
-開発中にデータを初期化したい場合はこのディレクトリの `keryx.db` と `local_settings.json` を削除する。
+開発中にデータを初期化したい場合は、アプリを終了してから、このディレクトリの `keryx.db` と `local_settings.json` を削除する。
 
 ## よくある問題
 

@@ -380,7 +380,7 @@ class FtsManagerTest {
 
             // The articles were inserted with no FTS index yet. ensureIndexed() must create the
             // table and index the existing rows — and it must PERSIST on a real file-backed DB
-            // (JdbcSqliteDriver opens a fresh connection per statement for file DBs), not only for
+            // (where the desktop driver runs statements on any of several connections), not only for
             // the in-memory driver every other FTS test uses. This is the gap that hid the bug.
             ftsManagerIndexed(driver)
 

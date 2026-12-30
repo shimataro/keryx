@@ -254,8 +254,8 @@ headroom:
 
 13. **Sequential IO.** `FeedRepository.refreshAll` fetches feed data concurrently
     (bounded semaphore) but applies DB writes serially — **DB writes must stay
-    serialized** — the JVM driver opens a fresh connection per statement, so
-    concurrent writes hit `SQLITE_BUSY`.
+    serialized** — the JVM driver gives each thread a connection of its own, so
+    concurrent writes contend for the write lock and can hit `SQLITE_BUSY`.
 14. **Dispatchers.** Blocking JDBC and file IO mostly run on `Dispatchers.Default`
     (bounded by CPU count). The one exception is `DesktopUpdateInstaller.install`,
     which uses `runInterruptible(Dispatchers.IO)` because it blocks for minutes. But

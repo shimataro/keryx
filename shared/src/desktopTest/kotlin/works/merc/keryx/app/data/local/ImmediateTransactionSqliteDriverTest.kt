@@ -6,14 +6,18 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import java.io.File
+import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.util.Properties
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ImmediateTransactionSqliteDriverTest {
@@ -224,6 +228,185 @@ class ImmediateTransactionSqliteDriverTest {
         } finally {
             driver.close()
         }
+    }
+
+    /** The connection the next statement of this thread would run on. */
+    private fun ImmediateTransactionSqliteDriver.nextConnection(): Connection = getConnection().also(::closeConnection)
+
+    private fun impatientDriver(file: File) = ImmediateTransactionSqliteDriver(
+        url(file),
+        sqliteConnectionProperties().apply { setProperty("busy_timeout", "0") },
+    ).also { it.exec("CREATE TABLE t (x INTEGER)") }
+
+    @Test
+    fun statementsAndTransactionsUseTheSameConnectionAgain() {
+        val driver = impatientDriver(tempDb())
+        try {
+            val first = driver.nextConnection()
+            driver.exec("INSERT INTO t VALUES (1)")
+            assertEquals(1L, driver.count())
+            transacter(driver).transaction { driver.exec("INSERT INTO t VALUES (2)") }
+            assertFailsWith<IllegalStateException> { transacter(driver).transaction { error("boom") } }
+            assertSame(first, driver.nextConnection(), "a rollback the caller asked for is no failure of the connection")
+        } finally {
+            driver.close()
+        }
+    }
+
+    /**
+     * SQLite keeps a transaction open whose `COMMIT` it refuses with `SQLITE_BUSY`. Its connection used again would hold the
+     * write lock for as long as the app runs.
+     */
+    @Test
+    fun aCommitThatFailsLeavesNoLockAndNoTransactionBehind() {
+        val file = tempDb()
+        val driver = impatientDriver(file)
+        try {
+            val used = driver.nextConnection()
+            DriverManager.getConnection(url(file)).use { reader ->
+                reader.createStatement().use { statement ->
+                    // An open read holds a SHARED lock: a writer may begin, but not commit.
+                    statement.executeQuery("SELECT name FROM sqlite_master").use { rows ->
+                        assertTrue(rows.next())
+                        val e = assertFailsWith<SQLException> { transacter(driver).transaction { driver.exec("INSERT INTO t VALUES (1)") } }
+                        assertEquals(SQLITE_BUSY, e.errorCode and 0xFF)
+                    }
+                }
+            }
+            assertNull(driver.transaction)
+            assertTrue(used.isClosed)
+            assertTrue(otherCanTakeWriteLock(file), "the refused commit still holds the write lock")
+            assertEquals(0L, driver.count())
+            transacter(driver).transaction { driver.exec("INSERT INTO t VALUES (2)") }
+            assertEquals(1L, driver.count())
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** The query around it keeps the connection in use, so closing that comes too late for what the thread writes next. */
+    @Test
+    fun aCommitThatFailsInsideAQueryIsRolledBackAtOnce() {
+        val file = tempDb()
+        val driver = impatientDriver(file)
+        try {
+            driver.exec("CREATE TABLE u (x INTEGER)")
+            // The outer query has read its last row, so only the other connection keeps the transaction from committing.
+            driver.executeQuery(null, "SELECT COUNT(*) FROM u", { cursor ->
+                while (cursor.next().value) Unit
+                DriverManager.getConnection(url(file)).use { reader ->
+                    reader.createStatement().use { statement ->
+                        statement.executeQuery("SELECT name FROM sqlite_master").use { rows ->
+                            assertTrue(rows.next())
+                            assertFailsWith<SQLException> { transacter(driver).transaction { driver.exec("INSERT INTO t VALUES (1)") } }
+                        }
+                    }
+                }
+                assertTrue(otherCanTakeWriteLock(file), "the refused commit still holds the write lock")
+                driver.exec("INSERT INTO t VALUES (2)")
+                transacter(driver).transaction { driver.exec("INSERT INTO t VALUES (3)") }
+                QueryResult.Unit
+            }, 0)
+            assertEquals(2L, driver.count(), "what was written after the refused commit")
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun aConnectionAnythingFailedOnIsNotUsedAgain() {
+        val file = tempDb()
+        val driver = impatientDriver(file)
+        try {
+            fun givenUpBy(what: String, failing: () -> Unit) {
+                val used = driver.nextConnection()
+                failing()
+                assertTrue(used.isClosed, what)
+                assertNotSame(used, driver.nextConnection(), what)
+            }
+            givenUpBy("a statement") { assertFailsWith<SQLException> { driver.exec("INSERT INTO missing VALUES (1)") } }
+            givenUpBy("a query") {
+                assertFailsWith<IllegalStateException> { driver.executeQuery<Unit>(null, "SELECT 1", { error("mapper") }, 0) }
+            }
+            givenUpBy("a begin") {
+                DriverManager.getConnection(url(file)).use { holder ->
+                    holder.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+                    assertFailsWith<SQLException> { transacter(driver).transaction { driver.count() } }
+                }
+            }
+            givenUpBy("a rollback") {
+                assertFailsWith<Throwable> {
+                    transacter(driver).transaction {
+                        // Ends the transaction behind the driver's back, so its own ROLLBACK finds none.
+                        driver.exec("ROLLBACK")
+                        error("boom")
+                    }
+                }
+            }
+            assertNull(driver.transaction)
+            assertTrue(otherCanTakeWriteLock(file))
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** A statement run while a cursor is read shares its connection, and its end must not hand that connection to another thread. */
+    @Test
+    fun aStatementInsideAQueryKeepsTheConnectionOfItsThread() {
+        val driver = impatientDriver(tempDb())
+        try {
+            repeat(3) { driver.exec("INSERT INTO t VALUES ($it)") }
+            var elsewhere: Connection? = null
+            var outer: Connection? = null
+            val read = driver.executeQuery(null, "SELECT x FROM t ORDER BY x", { cursor ->
+                QueryResult.Value(
+                    buildList {
+                        while (cursor.next().value) {
+                            assertEquals(3L, driver.count())
+                            outer = driver.nextConnection()
+                            thread { elsewhere = driver.nextConnection() }.join()
+                            assertNotSame(outer, elsewhere)
+                            add(cursor.getLong(0))
+                        }
+                    },
+                )
+            }, 0).value
+            assertEquals(listOf<Long?>(0L, 1L, 2L), read)
+        } finally {
+            driver.close()
+        }
+    }
+
+    /** The merge, the exports and another process write through connections of their own. */
+    @Test
+    fun aKeptConnectionSeesWhatAnotherOneChanged() {
+        val file = tempDb()
+        val driver = impatientDriver(file)
+        try {
+            driver.exec("INSERT INTO t VALUES (1)")
+            assertEquals(1L, driver.count())
+            val kept = driver.nextConnection()
+            DriverManager.getConnection(url(file)).use { other ->
+                other.createStatement().use {
+                    it.execute("INSERT INTO t VALUES (2)")
+                    it.execute("ALTER TABLE t ADD COLUMN y INTEGER DEFAULT 7")
+                    it.execute("CREATE TABLE u (z INTEGER)")
+                }
+            }
+            assertEquals(2L, driver.count())
+            driver.exec("INSERT INTO u SELECT y FROM t")
+            assertSame(kept, driver.nextConnection())
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun closingTheDriverClosesItsConnections() {
+        val driver = impatientDriver(tempDb())
+        val kept = driver.nextConnection()
+        driver.close()
+        assertTrue(kept.isClosed)
     }
 
     private companion object {

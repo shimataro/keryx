@@ -1,6 +1,6 @@
 ---
 name: review-concurrency
-description: Reviews Keryx changes for concurrency and resource lifecycle — mutex coverage, the AWT/Swing EDT boundary against Compose dispatchers, the JVM SQLite driver's connection-per-statement behavior, blocking calls on the UI thread, StateFlow sharing strategy, and leaked scopes/connections/native handles. Read-only.
+description: Reviews Keryx changes for concurrency and resource lifecycle — mutex coverage, the AWT/Swing EDT boundary against Compose dispatchers, the desktop SQLite driver's kept connections, blocking calls on the UI thread, StateFlow sharing strategy, and leaked scopes/connections/native handles. Read-only.
 tools: Read, Grep, Glob, Bash
 model: opus
 effort: medium
@@ -42,9 +42,12 @@ timing) is itself a finding.
   `maintenanceGate` (`AndroidStartupTasks.kt`, a `MaintenanceGate`). Does a new
   path that mutates the same state take the same lock? `indexMissing()` and `rebuildIndex()` must
   stay mutually exclusive.
-- **The SQLite driver opens a fresh connection per statement.** Anything relying on connection-scoped
+- **The desktop SQLite driver runs each statement on any of several kept connections**
+  (`SqliteConnectionPool`; one per thread at a time). Anything relying on connection-scoped
   state (`ATTACH`, a transaction spanning calls, a temp table, a `PRAGMA`) is broken unless it runs
-  on the single dedicated connection in `DatabaseMerger`. Connection properties set in
+  on a dedicated connection as in `DatabaseMerger` — and it would stay on its connection for later statements.
+  A temp table may go through the driver only inside one transaction that also drops it.
+  A connection anything failed on must be closed, never kept: a refused `COMMIT` leaves its transaction open. Connection properties set in
   `DatabaseDriverFactory` must reach *every* connection.
 - **Writes are single-threaded on purpose.** `refreshAll` fetches concurrently but applies DB writes
   serially in feed order. Concurrent writers contend; flag a change that parallelizes writes.

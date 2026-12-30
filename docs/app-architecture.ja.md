@@ -326,8 +326,16 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 ### DatabaseDriverFactory（expect / actual）
 
 `commonMain` に `expect class DatabaseDriverFactory { fun create(): SqlDriver }`。desktop の `actual` は
-`JdbcSqliteDriver` を生成し、`PRAGMA user_version` を見て `KeryxDatabase.Schema` の create / migrate を
-自前で駆動する（SQLDelight の JVM ドライバはスキーマバージョンを自動追跡しないため）。
+`ImmediateTransactionSqliteDriver`（SQLDelight の `JdbcSqliteDriver` を包んだもの）を生成し、`PRAGMA user_version` を見て
+`KeryxDatabase.Schema` の create / migrate を自前で駆動する（SQLDelight の JVM ドライバはスキーマバージョンを自動追跡しないため）。
+
+このドライバは、ステートメントの間もコネクションを開いたまま保持する（`SqliteConnectionPool`）。`JdbcSqliteDriver` だけでは
+ステートメントごとに開き、そのたびに SQLite がスキーマ全体を読む。使っている間、コネクションはそのスレッドだけのものになる。同時に使える
+本数に制限はなく、使われていないものは最大 `MAX_IDLE_CONNECTIONS`（4）本を開いたままにする。これらはロックを持たない。何かが失敗した
+コネクションは保持せずに閉じる：`SQLITE_BUSY` で拒否された `COMMIT` は、トランザクションを、したがって書き込みロックを、コネクションに残すため。
+ステートメントがどのコネクションで動くかは決まっておらず、ステートメントが設定したことはそのコネクションに残る。そのため `ATTACH`、コネクションを
+設定する `PRAGMA`（`user_version` はファイルのもの）、生の `BEGIN` はドライバ越しに実行しない。一時テーブルは、
+作って消すまでを 1 つのトランザクションで行う場合だけ使える。データベースのファイルは、アプリの実行中ずっと開いている。
 
 `user_version` が `KeryxDatabase.Schema.version` より**新しい**場合は、より新しいビルドがファイルをマイグレーション
 したことを意味する（新しいリリースの上に古いリリースを入れ直した場合や、より新しい開発ビルドを同じデータディレクトリで
@@ -405,9 +413,9 @@ Android と iOS では、設定画面のクラウド同期タブの「モバイ�
 
 ### DatabaseMerger（expect / actual）— 同期マージの要
 
-ATTACH DATABASE マージは**専用の JDBC コネクション 1 本**で行う。SQLDelight の JVM ドライバは
-ファイル DB に対してステートメントごとに新しいコネクションを開くため、`ATTACH` が後続のマージ文に
-見えない。`DatabaseMerger` が attach → バージョン確認 → マージ（トランザクション）→ detach を
+ATTACH DATABASE マージは**専用の JDBC コネクション 1 本**で行う。デスクトップの
+ドライバは、保持している複数のコネクションのどれかでステートメントを実行するため、`ATTACH` が後続のマージ文に
+見えないことがある。`DatabaseMerger` が attach → バージョン確認 → マージ（トランザクション）→ detach を
 1 コネクションで完結させる。
 
 入口は 2 つで、各 `actual` の実装は 1 つ: 差分同期の転送ファイル用の `mergeTransport`（`TransportSchema` と照らす
@@ -1209,7 +1217,7 @@ SQLDelight の生成クラス（`Feeds` / `Articles` / …）をそのまま各�
 `articles.sq` の一覧クエリはこの8列だけを射影し `::ArticleListRow` でマップする。本文は選択された
 記事について `getArticleById` で読むので、`_selectedArticle` は `Articles` のままである。
 この読み込みは UI スレッド外で行い、最後の選択だけを反映する（latest-wins）— `content` を含む行を
-JVM ドライバがステートメントごとに開く接続で読むため、マージやリフレッシュの書き込みロック下では
+JVM ドライバがそのスレッドに割り当てた接続で読むため、マージやリフレッシュの書き込みロック下では
 `busy_timeout` を UI スレッドで使い切りうるし、矢印キー長押しなら毎秒30回それが起きる。
 `HomeViewModel` は同期的な `selectionCursorId` を併せて保持しており、キーボード操作は
 最後に完了した読み込みではなくユーザーの実際の現在位置から進む。

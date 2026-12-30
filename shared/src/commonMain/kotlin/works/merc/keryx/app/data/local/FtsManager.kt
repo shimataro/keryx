@@ -53,8 +53,8 @@ class FtsManager internal constructor(
     private val bodies = ArticleBodyReader(driver, inlineBodyMaxBytes)
 
     /**
-     * Opens SQLDelight transactions on [driver]. A raw `BEGIN` would not do: the JVM
-     * `JdbcSqliteDriver` uses a fresh connection per statement outside a transaction.
+     * Opens SQLDelight transactions on [driver]. A raw `BEGIN` would not do: the
+     * desktop driver may run the next statement on another connection outside a transaction.
      */
     private val transacter = object : TransacterImpl(driver) {}
 

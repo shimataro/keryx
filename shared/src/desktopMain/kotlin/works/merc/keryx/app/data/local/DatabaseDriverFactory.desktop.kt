@@ -13,10 +13,9 @@ import java.util.Properties
 /**
  * Connection properties applied to *every* connection the driver opens.
  *
- * This JVM driver opens a fresh connection per statement for file DBs (SQLDelight's
- * `ThreadedConnectionManager` closes it again outside a transaction), so a PRAGMA issued once via
- * `driver.execute` is gone by the next statement. Anything that must hold for all statements has to
- * go here, where sqlite-jdbc replays it on each new connection.
+ * This JVM driver opens connections as threads need them and keeps some for later ([SqliteConnectionPool]), so a
+ * PRAGMA issued once via `driver.execute` reaches only one of them. Anything that must hold for all
+ * statements has to go here, where sqlite-jdbc replays it on each new connection.
  *
  * - `busy_timeout` lets a search wait out (rather than error on SQLITE_BUSY -> zero hits) the brief
  *   write lock held by an incremental FTS insert or the rare full index rebuild on another connection.
@@ -38,15 +37,19 @@ actual class DatabaseDriverFactory {
     /**
      * Opens [dbFile] and brings it to the current schema.
      *
+     * @param open Makes the driver for a JDBC URL; a test passes its own to see the driver closed.
      * @throws DatabaseTooNewException if the file was migrated by a newer build; the driver is
-     *   closed before throwing and nothing is written to the file.
+     *   closed before throwing, as it is on any other failure, and nothing is written to the file.
      */
-    internal fun createDriver(dbFile: File): SqlDriver {
-        val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}", sqliteConnectionProperties())
+    internal fun createDriver(
+        dbFile: File,
+        open: (url: String, properties: Properties) -> SqlDriver = ::ImmediateTransactionSqliteDriver,
+    ): SqlDriver {
+        val driver = open("jdbc:sqlite:${dbFile.absolutePath}", sqliteConnectionProperties())
         try {
             migrateIfNeeded(driver)
-        } catch (e: DatabaseTooNewException) {
-            driver.close()
+        } catch (e: Throwable) {
+            runCatching { driver.close() }.exceptionOrNull()?.let(e::addSuppressed)
             throw e
         }
         return driver
@@ -57,7 +60,7 @@ actual class DatabaseDriverFactory {
      * so we drive create/migrate manually off `PRAGMA user_version`.
      *
      * The create or migration and the `user_version` stamp run in one transaction (one connection,
-     * since this driver otherwise opens one per statement), as Android's open helper and SQLiter do
+     * which this driver otherwise does not promise), as Android's open helper and SQLiter do
      * on the other platforms: a migration interrupted halfway (a crash, a full disk) rolls back to the
      * old version instead of leaving a half-migrated file whose `user_version` would make the next
      * launch re-run statements that already took effect (`ALTER TABLE ... DROP COLUMN` of a column

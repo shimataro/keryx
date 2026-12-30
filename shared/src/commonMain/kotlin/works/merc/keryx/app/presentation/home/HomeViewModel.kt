@@ -108,8 +108,8 @@ class HomeViewModel(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     // Imperative DB writes — read/star, and the feed list's unsubscribe/rename and tag/folder
     // structure actions — run here instead of the UI thread. Single-threaded so writes
-    // stay serialized (one writer, as they were on the UI thread) — the JVM SQLite driver opens a
-    // fresh connection per statement, so concurrent writes would contend for the write lock and
+    // stay serialized (one writer, as they were on the UI thread) — the JVM SQLite driver gives each
+    // thread a connection of its own, so concurrent writes would contend for the write lock and
     // only avoid SQLITE_BUSY by burning the busy_timeout DatabaseDriverFactory sets. UI state is
     // updated optimistically before the write is dispatched. Feed-list writes additionally go
     // through [feedListWrites], which keeps them in order across their suspensions too. Every write
@@ -1252,8 +1252,8 @@ class HomeViewModel(
     ) {
         // The list row carries no body, so the detail pane's copy is loaded here — one PK lookup on
         // selection, in place of loading every article's body on every list emission. Off the UI
-        // thread: this pulls the whole row including `content`, and the JVM driver opens a fresh
-        // connection per statement, so under a sync merge's or refresh's write lock it can wait out
+        // thread: this pulls the whole row including `content`, and the JVM driver gives each
+        // thread a connection of its own, so under a sync merge's or refresh's write lock it can wait out
         // the whole busy_timeout. Held arrow keys would do that ~30 times a second.
         //
         // Best effort (docs/error-design.md): a lookup that fails — its connection waited out the whole

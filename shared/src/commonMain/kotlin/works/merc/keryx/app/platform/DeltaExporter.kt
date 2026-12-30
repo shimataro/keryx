@@ -52,8 +52,8 @@ data class DeltaScope(
  * The SQL is [DeltaExportSql]'s; only the connection is per platform, through
  * [TransportConnections] (JDBC on desktop, requery on Android, [RawSqliteConnection] on Apple) — one
  * dedicated connection per export, outside the SQLDelight driver, like [DatabaseMerger]: the desktop
- * driver opens a connection per statement, so neither the `ATTACH` nor the single read transaction
- * that ties `S` to the rows would survive on it.
+ * driver runs each statement on any of several connections, so neither the `ATTACH` nor the single read
+ * transaction that ties `S` to the rows could be relied on there.
  *
  * Blocking; call off the main thread.
  */
