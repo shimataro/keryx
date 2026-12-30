@@ -148,27 +148,11 @@ class FtsSearch(private val driver: SqlDriver) {
             append("\n  AND ").append(scope.clause)
             append("\nORDER BY articles_fts.rank;")
         }
-        val allTerms = longTerms + shortTerms
-        val hits = mutableListOf<FtsHit>()
-        driver.executeQuery(
-            identifier = null,
-            sql = sql,
-            mapper = { cursor ->
-                while (cursor.next().value) {
-                    val id = cursor.getString(0) ?: continue
-                    val title = cursor.getString(1).orEmpty()
-                    hits.add(FtsHit(id = id, titleMarked = markTerms(title, allTerms)))
-                }
-                QueryResult.Unit
-            },
-            parameters = 1 + shortTerms.size * 2 + scope.args.size,
-            binders = {
-                bindString(0, matchArg)
-                bindLikeTerms(shortTerms, startIndex = 1)
-                bindScopeArgs(scope, startIndex = 1 + shortTerms.size * 2)
-            },
-        )
-        return hits
+        return readHits(sql, parameters = 1 + shortTerms.size * 2 + scope.args.size, markedTerms = longTerms + shortTerms) {
+            bindString(0, matchArg)
+            bindLikeTerms(shortTerms, startIndex = 1)
+            bindScopeArgs(scope, startIndex = 1 + shortTerms.size * 2)
+        }
     }
 
     /**
@@ -189,6 +173,22 @@ class FtsSearch(private val driver: SqlDriver) {
             ORDER BY a.published_at DESC, a.created_at DESC, a.id DESC
             LIMIT $SEARCH_FALLBACK_RESULT_LIMIT;
         """.trimIndent()
+        return readHits(sql, parameters = shortTerms.size * 2 + scope.args.size, markedTerms = shortTerms) {
+            bindLikeTerms(shortTerms, startIndex = 0)
+            bindScopeArgs(scope, startIndex = shortTerms.size * 2)
+        }
+    }
+
+    /**
+     * Runs [sql], which selects an article's id and title in that order, and reads its rows as hits in the
+     * query's own order, with [markedTerms] marked in each title. [parameters] is how many values [binders] binds.
+     */
+    private fun readHits(
+        sql: String,
+        parameters: Int,
+        markedTerms: List<String>,
+        binders: SqlPreparedStatement.() -> Unit,
+    ): List<FtsHit> {
         val hits = mutableListOf<FtsHit>()
         driver.executeQuery(
             identifier = null,
@@ -197,15 +197,12 @@ class FtsSearch(private val driver: SqlDriver) {
                 while (cursor.next().value) {
                     val id = cursor.getString(0) ?: continue
                     val title = cursor.getString(1).orEmpty()
-                    hits.add(FtsHit(id = id, titleMarked = markTerms(title, shortTerms)))
+                    hits.add(FtsHit(id = id, titleMarked = markTerms(title, markedTerms)))
                 }
                 QueryResult.Unit
             },
-            parameters = shortTerms.size * 2 + scope.args.size,
-            binders = {
-                bindLikeTerms(shortTerms, startIndex = 0)
-                bindScopeArgs(scope, startIndex = shortTerms.size * 2)
-            },
+            parameters = parameters,
+            binders = binders,
         )
         return hits
     }
