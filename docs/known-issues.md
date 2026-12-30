@@ -1243,8 +1243,8 @@ With the window hidden to the tray on GNOME (AppIndicator extension), opening th
 the first painted frame carries the previous one. The in-app update entry behaves the same way while
 a download is running — its label and greyed-out state are a beat behind on that first frame.
 
-This is the residue of a *different*, already-fixed bug, where the label stayed stale **forever** on
-GNOME (see the `ItemsPropertiesUpdated` paragraph in `app-architecture.md`). Do not confuse the two.
+A label that **stays** stale is a different defect, which emitting `ItemsPropertiesUpdated` prevents (see that
+paragraph in `app-architecture.md`).
 
 ### Diagnosis
 
