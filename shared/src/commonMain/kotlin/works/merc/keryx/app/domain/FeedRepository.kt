@@ -958,7 +958,7 @@ class FeedRepository(
             )
         }
         // No sync is scheduled here: a refresh of many feeds would otherwise arm the debounce once
-        // per feed and could fire a whole-DB upload mid-refresh. RefreshCycleRunner covers the batch
+        // per feed and could fire a sync mid-refresh. RefreshCycleRunner covers the batch
         // (it syncs right after, or schedules one when the cycle synced first); the single-feed
         // refreshFeed() schedules its own.
         return RefreshOutcome(Result.Ok(applied.newCount), indexingDue = fetched.articles.isNotEmpty() || applied.mergedInto != null)
@@ -969,6 +969,13 @@ class FeedRepository(
 
     /** A redirect merge's outcome: the identity's canonical id, and the fetched articles recounted against it. */
     private data class RedirectMerge(val canonicalId: String, val recounted: ArticleRepository.PreparedArticles)
+
+    /** Whether [from] and [to] name the same host — case-insensitive, scheme and port ignored. */
+    private fun isSameHost(from: String, to: String): Boolean {
+        val fromHost = runCatching { Url(from).host }.getOrNull() ?: return false
+        val toHost = runCatching { Url(to).host }.getOrNull() ?: return false
+        return fromHost.isNotEmpty() && fromHost.equals(toHost, ignoreCase = true)
+    }
 
     /**
      * The first statement of a redirected refresh's transaction — always a write, so every read after
@@ -981,13 +988,6 @@ class FeedRepository(
      *   The URL write is guarded on no other feed holding [target], so it leaves the URL alone then,
      *   rather than failing UNIQUE(url) on this and every later refresh.
      */
-    /** Whether [from] and [to] name the same host — case-insensitive, scheme and port ignored. */
-    private fun isSameHost(from: String, to: String): Boolean {
-        val fromHost = runCatching { Url(from).host }.getOrNull() ?: return false
-        val toHost = runCatching { Url(to).host }.getOrNull() ?: return false
-        return fromHost.isNotEmpty() && fromHost.equals(toHost, ignoreCase = true)
-    }
-
     private fun redirectFirstWrite(feedId: String, target: String, sameHost: Boolean, now: Long) {
         if (sameHost) feeds.recordRedirectEdge(own = feedId, target = target)
         // With a holder this writes nothing: on the same host the merge moves the URL; on another host

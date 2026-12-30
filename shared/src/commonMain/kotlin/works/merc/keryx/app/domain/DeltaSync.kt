@@ -93,7 +93,6 @@ import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.TRANSPORT_HASH_HEX_DIGITS
-import works.merc.keryx.app.core.hasSqliteHeader
 import works.merc.keryx.app.core.onErr
 import works.merc.keryx.app.core.onOk
 import works.merc.keryx.app.core.errorKind
@@ -118,7 +117,6 @@ import works.merc.keryx.app.platform.NeededBody
 import works.merc.keryx.app.platform.DeltaScope
 import works.merc.keryx.app.platform.FileIO
 import works.merc.keryx.app.platform.Gzip
-import works.merc.keryx.app.platform.GzipFormatException
 import works.merc.keryx.app.platform.TransportFiles
 import works.merc.keryx.app.platform.TransportValidation
 import works.merc.keryx.app.platform.ValidationTarget
@@ -6964,11 +6962,6 @@ internal class DeltaSync(
          * `feed_fetch_state`, which the feed identity step moves onto a feed's canonical id.
          */
         val MERGED_TABLES = arrayOf("folders", "feeds", "tags", "feed_tags", "articles", "global_settings", "feed_fetch_state")
-
-        fun deleteDb(path: String) {
-            FileIO.delete(path)
-            FileIO.delete("$path-journal")
-        }
     }
 }
 
