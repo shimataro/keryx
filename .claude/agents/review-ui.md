@@ -89,11 +89,14 @@ conforming to precedent.
 `docs/known-issues.md` records defects deliberately left unfixed. The UI-relevant ones: a macOS
 notification click not restoring a tray-hidden window, the article list crashing the UI thread
 under heavy scroll + selection churn, a click at a row's exact edge selecting the neighbour (macOS),
-the GNOME tray menu briefly showing a stale label, a feed body's own JavaScript running in the
-reader, and Linux arm64 having no native web view. (The rest are database, sync, CI-only,
+the GNOME tray menu briefly showing a stale label, an Android carousel neighbour's script request
+delaying the article on screen, a feed body's own JavaScript running in the reader, Linux arm64
+having no native web view, a folder dropped between folders crashing inside SwiftUI (macOS, worked
+around), a row jumping when a swipe starts (iOS, worked around), and the pull-to-refresh spinner
+disappearing after navigating (iOS, worked around). (The rest are database, sync, CI-only,
 and packaging issues.) Its `##` headings are the index.
 
-**Do not read the whole file** — it is ~50KB. Identify which area the diff touches, `grep` for that
+**Do not read the whole file** — it is large. Identify which area the diff touches, `grep` for that
 section heading, and read only that section. Then ask whether the change re-enters the cause the
 section describes. In particular:
 
