@@ -1145,8 +1145,13 @@ content change.
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: not fixed for a body that changes; what remains is staleness until the next daily rebuild. An article whose body arrives
-late is indexed with it at once ("What is fixed"). No synced data is affected.
+**Status**: not fixed for a title or body that changes; the staleness lasts until the next daily rebuild. An article whose body
+arrives late is indexed with it at once ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)). No synced data is affected.
+
+### Symptom
+
+An article already indexed whose title or body then changes — by a refresh, a merge or a newer body fetched — is found by its
+earlier title and text, not its new ones, until the next daily rebuild.
 
 ### Cause
 
@@ -1156,18 +1161,6 @@ was indexed (a refresh or a merge changing its body) no longer holds them. `inde
 rows that are not indexed yet and never revisits one that is. Normally that only leaves a row with its earlier
 tokens until the daily rebuild ("FTS5 Handling" in [sync-architecture.md](sync-architecture.md)) — stale, but
 still found by its earlier text.
-
-### What is fixed
-
-An article merged without the text of its body is kept out of the index (`ks_search_awaiting_body`) until the text arrives or the
-next daily rebuild, which indexes it by its title and records that title (`ks_search_title_only`). A text arriving after that takes the row out
-with exactly that title and indexes it anew, so no article stays unsearchable by a body this device holds. See "FTS5 Handling" in
-[sync-architecture.md](sync-architecture.md). Tested by `SearchIndexAfterMergeTest` and `SyncSimulationTest`.
-
-### What remains
-
-An article already indexed whose title or body then changes — by a refresh, a merge or a newer body fetched — is found by its
-earlier title and text, not its new ones, until the next daily rebuild.
 
 ### What a real fix would need
 
