@@ -7,7 +7,6 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import works.merc.keryx.app.core.READER_HEADER_PAINT_TIMEOUT_MS
 import works.merc.keryx.app.presentation.article.ReaderDocumentLoad
@@ -176,11 +175,7 @@ internal suspend fun awaitReaderHeaderPaint(
     onVisibilityChanged: (Boolean) -> Unit,
 ) = coroutineScope {
     onVisibilityChanged(indicator.isVisible(nowMillis()))
-    val reveal = launch {
-        val wait = indicator.millisUntilVisible(nowMillis()) ?: return@launch
-        delay(wait)
-        onVisibilityChanged(indicator.isVisible(nowMillis()))
-    }
+    val reveal = launchLoadingReveal(indicator, nowMillis, onVisibilityChanged)
     withTimeoutOrNull(READER_HEADER_PAINT_TIMEOUT_MS) {
         while (true) {
             val probed = CompletableDeferred<String>()

@@ -12,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +71,21 @@ internal fun ReaderLoadingBar(visible: Boolean, modifier: Modifier = Modifier) {
     LinearProgressIndicator(modifier.fillMaxWidth().semantics { contentDescription = label })
 }
 
+/**
+ * Shows the bar once [indicator]'s delay has passed, whether or not a probe is still waiting for its
+ * answer: launched beside the polling of [trackReaderDocumentParse] and [awaitReaderHeaderPaint], each
+ * of which ends the returned job in its own way. Does nothing when the indicator is not due to show.
+ */
+internal fun CoroutineScope.launchLoadingReveal(
+    indicator: ReaderLoadingIndicator,
+    nowMillis: () -> Long,
+    onVisibilityChanged: (Boolean) -> Unit,
+): Job = launch {
+    val wait = indicator.millisUntilVisible(nowMillis()) ?: return@launch
+    delay(wait)
+    onVisibilityChanged(indicator.isVisible(nowMillis()))
+}
+
 /** How often [trackReaderDocumentParse] asks the page whether its document has parsed. */
 internal const val READER_DOCUMENT_PARSE_POLL_MS = 100L
 
@@ -100,12 +117,7 @@ internal suspend fun trackReaderDocumentParse(
     onVisibilityChanged: (Boolean) -> Unit,
 ) = coroutineScope {
     onVisibilityChanged(indicator.isVisible(nowMillis()))
-    // Shows the bar once the delay has passed, whether or not a probe is still waiting for its answer.
-    val reveal = launch {
-        val wait = indicator.millisUntilVisible(nowMillis()) ?: return@launch
-        delay(wait)
-        onVisibilityChanged(indicator.isVisible(nowMillis()))
-    }
+    val reveal = launchLoadingReveal(indicator, nowMillis, onVisibilityChanged)
     while (indicator.isAwaitingParse) {
         val probed = CompletableDeferred<String>()
         probe { probed.complete(it) }
