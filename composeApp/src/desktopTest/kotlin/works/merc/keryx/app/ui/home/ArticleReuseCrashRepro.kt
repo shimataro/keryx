@@ -19,7 +19,8 @@ import kotlin.test.Test
 import kotlin.test.fail
 
 /**
- * Deterministic reproduction of a **known, unfixed** crash — see `docs/known-issues.md`.
+ * Deterministic reproduction of a **known, unfixed** crash — see "Article list crashes the UI thread
+ * during heavy scroll + selection churn" in `docs/known-issues.md`.
  *
  * Scrolling the article list while the selected article changes repeatedly kills the AWT event
  * thread with `IllegalArgumentException: onReuse is only expected on attached node`, thrown from
@@ -31,8 +32,8 @@ import kotlin.test.fail
  * `performMouseInput { scroll(...) }` drives the same desktop path as a real wheel scroll
  * (`onMouseWheelEvent` -> `MouseWheelScrollingLogic` -> `LazyListState.onScroll` ->
  * `forceRemeasure`), so no manual interaction is needed. The selection change and the wheel event
- * must alternate at least 15 times; below that it does not reproduce at all, at 15 it reproduces
- * every run.
+ * must alternate at least 15 times: with the row's pre-mitigation structure, below that it does not
+ * reproduce at all, and at 15 it reproduces every run.
  *
  * **Disabled on purpose** while the bug is outstanding. Dropping the [Ignore] alone proves nothing:
  * the mitigated `ArticleRow` passes whether or not the upstream fix has landed. After a Compose
