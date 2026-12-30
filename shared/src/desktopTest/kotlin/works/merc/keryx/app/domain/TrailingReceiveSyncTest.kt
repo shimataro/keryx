@@ -3980,7 +3980,7 @@ internal class TrailingReceiveSyncTest : StaleCloudFilesSyncTestBase() {
         TransportFileName(generation, TransportFileKind.DELTA, "66666666-6666-4666-8666-666666666666", seq, now, "0123456789ab").fileName
 
     /**
-     * The known issue's case (4), on Google Drive: a's own g1 holds a delta X of another device that a has never left, so
+     * On Google Drive: a's own g1 holds a delta X of another device that a has never left, so
      * its departure copies hold nothing of X. a's ordinary receive lists X as copy B, and B's download fails, so that
      * sync fails with X unmerged — B is recorded all the same. Then g1's pointer is removed, and a leaves g1 after
      * receiving from it: that receive's listing shows only copy A, deleted right after it, while listings and name lookups
