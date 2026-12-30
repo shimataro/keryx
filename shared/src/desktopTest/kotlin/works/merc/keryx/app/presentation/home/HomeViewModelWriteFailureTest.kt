@@ -170,11 +170,25 @@ class HomeViewModelWriteFailureTest {
         val vm = newViewModel("a1", "a2", hydration = hydration)
         failReadWrites()
 
-        hydration.hold()
-        vm.selectArticle(vm.row("a1"))
-        testScheduler.advanceUntilIdle()
-        hydration.release()
-        testScheduler.advanceUntilIdle()
+        // Released on every way out, so a failed assertion cannot leave the ViewModel's coroutines
+        // queued on it (closing the fixture would then wait for them forever).
+        try {
+            hydration.hold()
+            vm.selectArticle(vm.row("a1"))
+            assertEquals(1L, vm.selectedArticleRow.value?.is_read, "precondition: the read shows ahead of its write")
+            testScheduler.advanceUntilIdle()
+
+            assertTrue(hydration.queuedCount > 0, "precondition: the body lookup is still held")
+            assertNull(vm.selectedArticle.value, "precondition: the body has not loaded")
+            // Checked before the body arrives: the loaded article then replaces this row.
+            assertEquals("a1", vm.selectedArticleRow.value?.id)
+            assertEquals(0L, vm.selectedArticleRow.value?.is_read, "the loading selection shows the DB's unread, not the failed read")
+
+            hydration.release()
+            testScheduler.advanceUntilIdle()
+        } finally {
+            hydration.release()
+        }
 
         assertEquals(0L, dbIsRead("a1"))
         assertEquals("a1", vm.selectedArticle.value?.id)
