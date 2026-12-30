@@ -279,7 +279,7 @@ const val KS_DELTA_GRACE_MS = 7 * MILLIS_PER_DAY
 
 /**
  * How long a device that has to rejoin its generation, but could not download all a rejoin receives, waits before it tries again
- * (`DeltaSync.canReceiveAnew`).
+ * (`DeltaSync.prepareRejoin`).
  */
 const val KS_REJOIN_RETRY_MS = MILLIS_PER_DAY
 
@@ -649,9 +649,15 @@ const val SYNC_STATE_KS_MERGED_EVIDENCE = "ks_merged_evidence"
 
 /**
  * The files with changes this device has merged that were found gone, nothing telling it that the changes are in another still, each
- * with the server's time of that (JSON, name to millis; `DeltaSync.changesAreUnproven`). Apart from [SYNC_STATE_KS_CHANGES_LOST_SINCE]: a loss found later must wait its own time.
+ * with the server's time of that, and whether it is a base that is there without a segment (JSON; `DeltaSync.changesAreUnproven`). Apart from [SYNC_STATE_KS_CHANGES_LOST_SINCE]: a loss found later must wait its own time.
  */
 const val SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE = "ks_changes_unproven_since"
+
+/**
+ * That this device downloads what it will receive once it rejoins its generation, and from when on it tries again after a failure
+ * (JSON; `DeltaSync.prepareRejoin`). The downloads stay in the cache meanwhile.
+ */
+const val SYNC_STATE_KS_REJOIN_PREPARING = "ks_rejoin_preparing"
 
 /**
  * The generation this device set out to replace since it no longer holds everything (`DeltaSync.repairRetiredGeneration`), until the
