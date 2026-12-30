@@ -3,7 +3,8 @@
 [English](sync-architecture.md)
 
 対象: クラウドストレージ同期（Dropbox / OneDrive / Google Drive / Nextcloud）。実装は `domain/SyncRepository.kt`
-（スケジュール、ゲート、ユーザーに見せる状態）、`domain/DeltaSync.kt`（以下のフロー）、`domain/SyncPointer.kt`、
+（スケジュール、ゲート、ユーザーに見せる状態）、`domain/DeltaSync.kt`（以下のフロー）、`domain/DeltaSyncModels.kt`（その値の型）、
+`domain/SyncDownloadCache.kt`（マージするまで残すダウンロード）、`domain/SyncPointer.kt`、
 `domain/TransportCoverage.kt`（ベースが何を覆うか、ベースのキャッシュ、記録した送信）、`domain/LegacyCloudFile.kt`
 （差分同期以前の形式からの移行と旧ビルドの監視）、`domain/MergeSql.kt`、
 `domain/ReduceSql.kt`、`domain/TransportSchema.kt`、`domain/MergeFailureClassifier.kt`、`domain/MergeSchema.kt`、

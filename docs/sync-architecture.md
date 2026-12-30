@@ -3,7 +3,8 @@
 [日本語](sync-architecture.ja.md)
 
 Target: cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud). Implementation is in `domain/SyncRepository.kt`
-(scheduling, gates, user-facing state), `domain/DeltaSync.kt` (the flow below), `domain/SyncPointer.kt`,
+(scheduling, gates, user-facing state), `domain/DeltaSync.kt` (the flow below), `domain/DeltaSyncModels.kt` (its value types),
+`domain/SyncDownloadCache.kt` (downloads kept until they are merged), `domain/SyncPointer.kt`,
 `domain/TransportCoverage.kt` (what a base covers, the base cache, the recorded send), `domain/LegacyCloudFile.kt` (the
 pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
 `domain/ReduceSql.kt`, `domain/TransportSchema.kt`, `domain/MergeFailureClassifier.kt`, `domain/MergeSchema.kt`,
