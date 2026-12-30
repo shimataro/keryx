@@ -331,6 +331,9 @@ internal class DeltaSync(
      */
     private val onReceived: () -> Unit = {},
 ) {
+    /** The downloads kept in [syncCacheDir]. */
+    private val downloadCache = SyncDownloadCache(syncCacheDir)
+
     /** Called at each [SyncHookPoint] with the file name concerned; for tests only. */
     var testHook: (suspend (SyncHookPoint, String) -> Unit)? = null
 
@@ -861,7 +864,7 @@ internal class DeltaSync(
         // generation (but one this device still receives from), or a download that never completed.
         val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName } +
             listing.trailing.values.flatMap { files -> files.names + files.segments.keys.map { it.fileName } }
-        pruneCache { it in listed }
+        downloadCache.pruneCache { it in listed }
         if (!joining && cloneDetectedInListing(listing)) {
             if (!bulkTransferAllowed()) return deferred("rejoining after a clone was detected")
             Log.warn(TAG, "Sync: another copy of this database writes as this device; rejoining")
@@ -1133,7 +1136,7 @@ internal class DeltaSync(
         // Only a listed file may be reused, as in the main flow.
         val listed = (listing.deltas.keys + listing.bases.keys + listing.segments.keys).mapTo(mutableSetOf()) { it.fileName } +
             listing.trailing.values.flatMap { files -> files.names + files.segments.keys.map { it.fileName } }
-        pruneCache { it in listed }
+        downloadCache.pruneCache { it in listed }
         val downloads = Downloads(tempDir)
         // The copies this receive's downloads resolve by name are recorded as each is found, before its contents are
         // requested, so a failed or stopped attempt keeps them. Serialised: [fetchDeltas]' downloads run concurrently,
@@ -2886,7 +2889,7 @@ internal class DeltaSync(
         }
         sweepPendingFiles()
         // The downloads are the user's data: none of it stays once the connection is gone.
-        pruneCache { false }
+        downloadCache.pruneCache { false }
     }
 
     /** Whether there is anything to send: an outbox entry or a full send due, while recording. */
@@ -4346,7 +4349,7 @@ internal class DeltaSync(
     private fun endRejoinPreparation(listing: Listing) {
         if (state(SYNC_STATE_KS_REJOIN_PREPARING) == null) return
         val applied = appliedNames()
-        listing.segments.keys.filter { it.fileName !in applied }.forEach(::evictCached)
+        listing.segments.keys.filter { it.fileName !in applied }.forEach(downloadCache::evictCached)
         deleteState(SYNC_STATE_KS_REJOIN_PREPARING)
     }
 
@@ -4871,7 +4874,7 @@ internal class DeltaSync(
                 mergeTransportFile(segment, MergeSql.transport + pruneStatements(segment, listing) + record).valueOrElse { return it }
                 // Recorded as merged: neither copy is needed again.
                 downloads.discard(name)
-                evictCached(name)
+                downloadCache.evictCached(name)
             }
         }
         if (failures != null && missing.any { it in failures.failed || it in failures.untried }) return Result.Ok(SegmentsReceived.MISSING)
@@ -5048,7 +5051,7 @@ internal class DeltaSync(
      * also when it is cancelled or throws. The removal is best effort ([deleteDbBestEffort]): a file
      * that cannot be removed is logged and left, so a failure unwinding through here (a failure to record
      * a copy the download reached, say) reaches the caller as itself. A leftover is harmless: the next
-     * download of the name overwrites `<name>.part`, and the next attempt's [pruneCache] removes it (no
+     * download of the name overwrites `<name>.part`, and the next attempt's [SyncDownloadCache.pruneCache] removes it (no
      * listed name ends in `.part`); the next unpack to [plain] overwrites it, and a `-journal` left beside
      * it never reaches the new file, since validation opens it read-only, which SQLite refuses rather than
      * rolling a hot journal back.
@@ -5058,7 +5061,7 @@ internal class DeltaSync(
      * and validates that copy instead of downloading it again. Every check is run again on it: the
      * name carries the content's hash, so a damaged copy fails and is downloaded afresh. A file of a
      * newer transport schema fails no check of its own, so its copy stays until an updated build merges
-     * it ([validCached]), with the revision it was downloaded as beside it ([keepCachedRev]). A download
+     * it ([validCached]), with the revision it was downloaded as beside it ([SyncDownloadCache.keepCachedRev]). A download
      * lands in `<name>.part` and is moved under its name only once complete, so an interrupted one is
      * never mistaken for a whole file. [onCopiesFound]: see [downloadAndValidateUnchecked].
      */
@@ -5070,7 +5073,7 @@ internal class DeltaSync(
         setPhase: (SyncPhase) -> Unit,
         onCopiesFound: suspend (revs: Set<String>) -> Unit = {},
     ): Fetched {
-        val part = partPath(name)
+        val part = downloadCache.partPath(name)
         var outcome: Fetched? = null
         try {
             outcome = validCached(name, plain, setPhase)
@@ -5101,13 +5104,13 @@ internal class DeltaSync(
      * when there is none or it fails any check. A copy of a newer transport schema
      * ([TransportValidation.TooNew]) passed every check this build can make of the file itself, so it
      * is kept and reported as such ([SchemaVersionException]) — with the revision it was downloaded as
-     * ([cachedRev]) — instead of being downloaded again: once the app is updated, the same copy is
+     * ([SyncDownloadCache.cachedRev]) — instead of being downloaded again: once the app is updated, the same copy is
      * checked again and merged. One without a readable revision beside it (a sync stopped between the
      * cache move and writing it, or a copy an earlier build cached) counts as never downloaded: it is
      * removed and downloaded again, so the revision of the copy it came from is never lost.
      */
     private suspend fun validCached(name: TransportFileName, plain: String, setPhase: (SyncPhase) -> Unit): Fetched? {
-        val cached = cachedPath(name)
+        val cached = downloadCache.cachedPath(name)
         if (!FileIO.exists(cached)) return null
         setPhase(SyncPhase.MERGING)
         val failure = try {
@@ -5116,7 +5119,7 @@ internal class DeltaSync(
                 when (val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))) {
                     TransportValidation.Valid -> return Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.TooNew -> {
-                        cachedRev(name)?.let { return tooNew(verdict, it) }
+                        downloadCache.cachedRev(name)?.let { return tooNew(verdict, it) }
                         "of a newer transport schema, with no record of the copy it was downloaded as"
                     }
                     else -> verdict.toString()
@@ -5135,7 +5138,7 @@ internal class DeltaSync(
         // Best effort ([deleteDbBestEffort]), as in [downloadAndValidate]: the fresh download goes ahead, and its unpack
         // overwrites [plain].
         deleteDbBestEffort(plain)
-        evictCached(name)
+        downloadCache.evictCached(name)
         return null
     }
 
@@ -5181,7 +5184,7 @@ internal class DeltaSync(
         var problem = ""
         repeat(2) { attempt ->
             setPhase(SyncPhase.DOWNLOADING)
-            SystemFileSystem.createDirectories(Path(syncCacheDir))
+            downloadCache.createDirectory()
             // A listed file is downloaded through its listing entry, which lets a provider skip a
             // lookup (Google Drive); a file the listing does not show (yet) is downloaded by name.
             val entry = listing.deltas[name] ?: listing.bases[name] ?: listing.segments[name]
@@ -5226,7 +5229,7 @@ internal class DeltaSync(
             if (downloaded is Result.Err) {
                 // Best effort ([deleteBestEffort]): the download's own failure is returned. A partial file left behind
                 // never passes for the whole file, which only a completed download is moved to; the next download of
-                // the name overwrites it, and the next attempt's [pruneCache] removes it (no listed name ends in `.part`).
+                // the name overwrites it, and the next attempt's [SyncDownloadCache.pruneCache] removes it (no listed name ends in `.part`).
                 deleteBestEffort(part)
                 // A listed file is gone only once every copy of it this device knows of is absent — every listing entry
                 // of the name, and for an unseen file of a left generation every revision recorded for it
@@ -5252,11 +5255,9 @@ internal class DeltaSync(
                 Log.error(TAG, "Sync: download of $name failed: ${downloaded.exception.message}")
                 return Fetched.Failed(downloaded)
             }
-            // Complete: keep it under its name, for a later sync should this one not merge it. A revision left beside an
-            // earlier copy goes first, so it can never pass for this copy's ([validCached]).
-            val cached = cachedPath(name)
-            FileIO.delete(revPath(name))
-            SystemFileSystem.atomicMove(Path(part), Path(cached))
+            // Complete: keep it under its name, for a later sync should this one not merge it.
+            val cached = downloadCache.cachedPath(name)
+            downloadCache.storeDownloaded(name)
             setPhase(SyncPhase.MERGING)
             problem = try {
                 unpackAndCheck(cached, plain, name)
@@ -5273,7 +5274,7 @@ internal class DeltaSync(
                 val verdict = TransportFiles.validate(plain, ValidationTarget.Transport(name))
                 // A file of a newer transport schema is the cloud's own file, its header and hash checked: it stays
                 // cached until an updated build merges it, rather than being downloaded again by every sync until then.
-                if (verdict is TransportValidation.Corrupt || verdict is TransportValidation.Undetermined) evictCached(name)
+                if (verdict is TransportValidation.Corrupt || verdict is TransportValidation.Undetermined) downloadCache.evictCached(name)
                 return when (verdict) {
                     TransportValidation.Valid -> Fetched.Valid(plain, TransportFiles.readCoverage(plain, name))
                     is TransportValidation.Corrupt -> {
@@ -5288,7 +5289,7 @@ internal class DeltaSync(
                     // kept beside the cached copy, which a later sync reports with it.
                     is TransportValidation.TooNew -> {
                         val rev = checkNotNull(downloaded.valueOrNull).rev
-                        keepCachedRev(name, rev)
+                        downloadCache.keepCachedRev(name, rev)
                         tooNew(verdict, rev)
                     }
                 }
@@ -5296,7 +5297,7 @@ internal class DeltaSync(
             // Best effort ([deleteDbBestEffort]), as in [downloadAndValidate]: the second download, or the file found
             // corrupt, stands; the next unpack overwrites [plain].
             deleteDbBestEffort(plain)
-            evictCached(name)
+            downloadCache.evictCached(name)
             Log.warn(TAG, "Cloud file $name failed its integrity check (attempt ${attempt + 1}): $problem")
         }
         return Fetched.Failed(Result.Err(CloudDataIncompatibleException("Cloud file is corrupt: $problem")))
@@ -6710,102 +6711,11 @@ internal class DeltaSync(
      * or a join is never stopped by it — a leftover file is never uploaded, since only a recorded send
      * is.
      */
-    private fun sweepPendingFiles() {
-        val entries = try {
-            val dir = Path(dataDir)
-            if (!SystemFileSystem.exists(dir)) return
-            SystemFileSystem.list(dir).filter { PENDING_FILE_NAME.matches(it.name) }
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: listing saved send files failed: ${e.message}")
-            return
-        }
-        for (path in entries) {
-            try {
-                SystemFileSystem.delete(path, mustExist = false)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: deleting the saved send file ${path.name} failed: ${e.message}")
-            }
-        }
-    }
-
-    // ---- The cache of downloaded files ([syncCacheDir]) ----
-
-    private fun cachedPath(name: TransportFileName): String = FileIO.join(syncCacheDir, name.fileName)
-
-    private fun partPath(name: TransportFileName): String = FileIO.join(syncCacheDir, "${name.fileName}.part")
-
-    /**
-     * Beside the cached copy of a file of a newer transport schema: the revision of the copy it was downloaded as. No
-     * transport file name ends in [CACHED_REV_SUFFIX], so it never takes another file's place.
-     */
-    private fun revPath(name: TransportFileName): String = FileIO.join(syncCacheDir, name.fileName + CACHED_REV_SUFFIX)
-
-    /**
-     * Writes [rev] beside the cached copy of [name] ([revPath]): to `<name>.rev.part`, moved into place only once
-     * complete, so a torn write never passes for a revision. Best effort: a failure is logged and carried on from — the
-     * revision still reaches the caller now, and the next sync, finding none, downloads the file again.
-     */
-    private fun keepCachedRev(name: TransportFileName, rev: String) {
-        val part = revPath(name) + ".part"
-        try {
-            FileIO.writeText(part, rev)
-            SystemFileSystem.atomicMove(Path(part), Path(revPath(name)))
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: recording which copy of $name was cached failed; the next sync downloads it again: ${e.message}")
-            try {
-                FileIO.delete(part)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: removing ${part.substringAfterLast('/')} failed: ${e.message}")
-            }
-        }
-    }
-
-    /** The revision the cached copy of [name] was downloaded as ([keepCachedRev]), or `null` when none can be read. */
-    private fun cachedRev(name: TransportFileName): String? =
-        try {
-            FileIO.readText(revPath(name))?.takeIf { it.isNotEmpty() }
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: reading which copy of $name was cached failed: ${e.message}")
-            null
-        }
-
-    /** Removes the cached copy of [name] and the revision beside it, each best effort. */
-    private fun evictCached(name: TransportFileName) {
-        try {
-            FileIO.delete(cachedPath(name))
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: removing the cached copy of $name failed: ${e.message}")
-        }
-        try {
-            FileIO.delete(revPath(name))
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: removing the cached revision of $name failed: ${e.message}")
-        }
-    }
-
-    /**
-     * Removes every file in [syncCacheDir] whose name [keep] rejects — a copy's revision ([revPath]) judged by the
-     * copy's name, so the two are kept or dropped together. Best effort, like
-     * [sweepPendingFiles]: a failure is logged and the file left for the next pass, never thrown —
-     * a sync's own outcome, a disconnect or a join must not be overturned by a cache file.
-     */
-    private fun pruneCache(keep: (String) -> Boolean) {
-        val entries = try {
-            val dir = Path(syncCacheDir)
-            if (!SystemFileSystem.exists(dir)) return
-            SystemFileSystem.list(dir).filterNot { keep(it.name.removeSuffix(CACHED_REV_SUFFIX)) }
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: listing the download cache failed: ${e.message}")
-            return
-        }
-        for (path in entries) {
-            try {
-                SystemFileSystem.delete(path, mustExist = false)
-            } catch (e: Exception) {
-                Log.warn(TAG, "Sync: removing the cached file ${path.name} failed: ${e.message}")
-            }
-        }
-    }
+    private fun sweepPendingFiles() = deleteFilesBestEffort(
+        dir = dataDir,
+        listingFailed = "Sync: listing saved send files failed",
+        deletingFailed = { "Sync: deleting the saved send file $it failed" },
+    ) { PENDING_FILE_NAME.matches(it) }
 
     /** [rejoinPreparation] for [pruneMergedFromCache], which must not throw. */
     private fun recordedPreparation(): RejoinPreparation? = try {
@@ -6848,7 +6758,7 @@ internal class DeltaSync(
             Log.warn(TAG, "Sync: reading the trailing-receive record to prune the download cache failed: ${e.message}")
             emptySet()
         }
-        pruneCache { name ->
+        downloadCache.pruneCache { name ->
             name in trailingUnseen ||
                 preparation?.keep == true && name in listed ||
                 name in listed && !(preparation?.keep == false && TransportFileName.parseSegment(name) != null) && name !in merged.applied && knownBases[name].let { it == null || merged.lacks(it) }
@@ -6950,9 +6860,6 @@ internal class DeltaSync(
 
         /** How many bodies one query asks for by hash. */
         const val HASHES_AT_ONCE = 200
-
-        /** The suffix of a cached copy's revision ([revPath]). */
-        const val CACHED_REV_SUFFIX = ".rev"
 
         /** A saved send's file name ([pendingPath]). */
         val PENDING_FILE_NAME = Regex("pending-\\d+\\.db\\.gz")

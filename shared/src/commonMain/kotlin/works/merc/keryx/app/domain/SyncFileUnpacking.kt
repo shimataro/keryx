@@ -64,3 +64,31 @@ internal fun deleteBestEffort(path: String) {
         Log.warn("Sync", "Sync: removing the temporary file $path failed: ${e.message}")
     }
 }
+
+/**
+ * Removes every file in the directory [dir] whose name [shouldDelete] accepts, each tried on its own. Nothing is thrown: a
+ * failure to list the directory or in [shouldDelete] is logged as [listingFailed] and removes nothing, and a failure to
+ * remove a file is logged as [deletingFailed] of its name and leaves that file.
+ */
+internal fun deleteFilesBestEffort(
+    dir: String,
+    listingFailed: String,
+    deletingFailed: (name: String) -> String,
+    shouldDelete: (name: String) -> Boolean,
+) {
+    val entries = try {
+        val path = Path(dir)
+        if (!SystemFileSystem.exists(path)) return
+        SystemFileSystem.list(path).filter { shouldDelete(it.name) }
+    } catch (e: Exception) {
+        Log.warn("Sync", "$listingFailed: ${e.message}")
+        return
+    }
+    for (path in entries) {
+        try {
+            SystemFileSystem.delete(path, mustExist = false)
+        } catch (e: Exception) {
+            Log.warn("Sync", "${deletingFailed(path.name)}: ${e.message}")
+        }
+    }
+}
