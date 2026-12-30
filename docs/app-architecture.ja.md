@@ -45,7 +45,7 @@
     di/           SharedModule（sharedModule + updateModule + presentationModule）・HttpClientFactory・CloudPlatformModule（各プラットフォームのモジュールが使うクラウドプロバイダーの DI 配線——cloudSessionSingles と各プロバイダーの組み立て）［:shared］、AppModule（+ expect platformModule）と ImageLoaderSetup［:composeApp］
     presentation/ ［:shared］すべての UI が共有する、UI フレームワーク非依存の画面状態：home/（HomeViewModel——ホーム画面の
                   フィルタ・選択・記事リスト・検索・未読のみ・新着の状態と操作。ArticleContentCache、HomeRefreshController、
-                  NewArticleTracking。FeedListExpansion——フォルダ・タグの開閉状態（端末ローカルに永続化）。NameOrdinals——同名のタグ/フォルダーを見分ける「(2)」の序数（`tagFolderLabels`）。両 UI のために 1 か所で決める。IdRemapping——マージが振り直したタグ・フォルダー・フィードの id へ、`HomeViewModel` が保持するすべての id を移す。
+                  NewArticleTracking、NewArticleTracker。FeedListExpansion——フォルダ・タグの開閉状態（端末ローカルに永続化）。NameOrdinals——同名のタグ/フォルダーを見分ける「(2)」の序数（`tagFolderLabels`）。両 UI のために 1 か所で決める。IdRemapping——マージが振り直したタグ・フォルダー・フィードの id へ、`HomeViewModel` が保持するすべての id を移す。
                   SelectionReadIntents——選択した記事の本文の読み込み中に行った、既読・未読の明示的な操作の記録（その選択の
                   暗黙の既読より優先させるため）。FeedListModel——FeedListRowSelection とフィードリストの並び・グループ化の規則。
                   ArticleListModel。ReaderPaging——リーダーのページャのページ／選択の規則。ReaderContent——単一（非ページャ）のリーダーが表示するもの

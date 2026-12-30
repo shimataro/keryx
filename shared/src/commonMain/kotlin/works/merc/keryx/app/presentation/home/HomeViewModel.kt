@@ -390,17 +390,7 @@ class HomeViewModel(
     // stateIn is Eagerly, so under an immediate test dispatcher the collector can start during this
     // class's own construction, and a property declared later than its first writer would still be
     // null at that point (Kotlin initializes properties in declaration order).
-    private val _newArticleTracking = MutableStateFlow(NewArticleTracking())
-
-    // The filter-selection generation [_newArticleTracking] was last reset for; -1 so the first list
-    // resets it. Read and written only in [filteredArticles]' onStart, which its one collector runs
-    // sequentially.
-    private var trackedGeneration = -1L
-
-    // The article list's viewport as of its last markArticlesSeen report — what newArticleCount
-    // measures "the fresh side" against. null until the list first reports. Declared before
-    // filteredArticles, which carries it over a feed merge's article re-keys (see _newArticleTracking).
-    private val _visibleRange = MutableStateFlow<VisibleRange?>(null)
+    private val newArticleTracker = NewArticleTracker(articleRepository)
 
     // Only the filter keys the DB query: switching filters must switch queries, but the unread-only,
     // sort and pinned inputs are pure display transforms over whatever that query returned. Keeping
@@ -409,45 +399,11 @@ class HomeViewModel(
     private val filteredArticles: Flow<Pair<ArticleFilter, List<ArticleListRow>>> =
         _filterSelection.flatMapLatest { (filter, generation) ->
             articleRepository.watchArticles(filter)
-                // A filter change re-keys flatMapLatest, so this runs before the new filter's first
-                // emission. A user's switch to another list (a new generation) resets tracking to a
-                // fresh, unseeded instance — otherwise the new filter's own existing articles would
-                // look "new" against the old filter's id set. A merge re-keying the selected tag or
-                // folder keeps the generation: the list is the same one under its new id, so its
-                // tracking (and the pill) carries on; an article the re-key brings in is not new by
-                // insertion, so it is not counted.
-                .onStart {
-                    if (generation != trackedGeneration) {
-                        trackedGeneration = generation
-                        resetNewArticleTracking()
-                    }
-                }
-                .onEach { list ->
-                    val ids = list.mapTo(HashSet(list.size)) { it.id }
-                    // Only an id not seen before under this filter *and* inserted after the
-                    // watermark is new — the rowid lookup is what rules out an existing article
-                    // re-entering the query (re-starred, its feed moved into this folder/tag). It
-                    // runs only when there is a candidate at all, so the common re-emission (a read
-                    // or star toggle) issues no extra query. Runs on `dispatcher` (articles'
-                    // flowOn), like the list query itself.
-                    //
-                    // A candidate can also be an article the list already showed under another id: a
-                    // feed merge moved it onto its canonical id (whose row may be newly inserted). Read
-                    // from the database here, with the list — the merge's commit re-runs this query
-                    // before the re-keys are published — and carried over (withRemapped), so it is
-                    // neither counted as new nor loses its unseen state; the viewport follows it too.
-                    val tracking = _newArticleTracking.value
-                    val unremapped = tracking.candidatesIn(ids)
-                    val rekeys = if (unremapped.isEmpty()) emptyMap() else articleRepository.articleRekeysOnto(unremapped)
-                    val candidates = if (rekeys.isEmpty()) unremapped else tracking.withRemapped(rekeys).candidatesIn(ids)
-                    val inserted = if (candidates.isEmpty()) {
-                        emptySet()
-                    } else {
-                        articleRepository.articleIdsInsertedAfter(tracking.insertedAfterRowId, candidates)
-                    }
-                    if (rekeys.isNotEmpty()) _visibleRange.update { it?.remappedBy(rekeys) }
-                    _newArticleTracking.update { it.withRemapped(rekeys).withList(ids, inserted) }
-                }
+                // A filter change re-keys flatMapLatest, so this runs before the new filter's query
+                // does, and so before its first emission.
+                .onStart { newArticleTracker.onListStart(generation) }
+                // Runs on `dispatcher` (articles' flowOn), like the list query itself.
+                .onEach { newArticleTracker.onList(it) }
                 .map { filter to it }
         }
 
@@ -502,16 +458,16 @@ class HomeViewModel(
     )
 
     /**
-     * Count for the article list's "new articles" pill — ids tracked by [_newArticleTracking] that
+     * Count for the article list's "new articles" pill — ids tracked by [newArticleTracker] that
      * are also in the currently displayed [articles] (so an unseen id hidden by unread-only doesn't
      * inflate the count; it reappears if the toggle is turned back off) *and* sit beyond the
      * viewport on the list's fresh side (see [freshSideUnseenCount]), so scrolling to the fresh end
      * always clears the pill. Always `0` while search is active, since search results aren't what
-     * [_newArticleTracking] was seeded from.
+     * [newArticleTracker] was seeded from.
      */
     val newArticleCount: StateFlow<Int> =
         combine(
-            _newArticleTracking, articles, searchActive, _visibleRange, _newestFirst,
+            newArticleTracker.tracking, articles, searchActive, newArticleTracker.visibleRange, _newestFirst,
         ) { tracking, list, searching, viewport, newest ->
             // Short-circuits before touching the list: this re-runs on every visible-row change
             // while scrolling, and nothing is unseen almost all of the time.
@@ -523,30 +479,12 @@ class HomeViewModel(
      * [newArticleCount], and recording the viewport that count's fresh side is measured against.
      */
     fun markArticlesSeen(ids: List<String>) {
-        _visibleRange.value = if (ids.isEmpty()) null else VisibleRange(ids.first(), ids.last())
-        if (ids.isEmpty()) return
-        _newArticleTracking.update { it.withVisible(ids.toSet()) }
+        newArticleTracker.markVisible(ids)
     }
 
     /** The "new articles" pill's own tap action — jumps to the fresh end of the list. */
     fun markAllArticlesSeen() {
-        _newArticleTracking.update { it.allSeen() }
-    }
-
-    /**
-     * Re-seeds [_newArticleTracking]'s baseline from scratch — used by [filteredArticles]'s
-     * `onStart` (a filter change): whatever the new filter's first raw query emission contains was
-     * not "missed" by the user, so it must become the new baseline rather than being diffed against
-     * the previous filter's id set. ([subscribeFeeds] deliberately does not reset — it acknowledges
-     * just the subscribed feeds' articles via [withAcknowledged].)
-     *
-     * Also takes the insertion watermark. `onStart` runs before the new filter's query first
-     * executes, so the watermark can never be later than the baseline snapshot: a row inserted
-     * in between is above the watermark and, if it's missing from that snapshot, still counts once
-     * a later emission picks it up.
-     */
-    private fun resetNewArticleTracking() {
-        _newArticleTracking.value = NewArticleTracking(insertedAfterRowId = articleRepository.maxArticleRowId())
+        newArticleTracker.markAllSeen()
     }
 
     private val _selectedArticle = MutableStateFlow<Articles?>(null)
@@ -2249,8 +2187,7 @@ class HomeViewModel(
         starIntents.remap(applicable)
         readWriteGenerations.remap(applicable)
         starWriteGenerations.remap(applicable)
-        _visibleRange.update { it?.remappedBy(applicable) }
-        _newArticleTracking.update { it.withRemapped(applicable) }
+        newArticleTracker.remap(applicable)
         if (settingsRepository.getLocalSettings().lastArticleId in applicable) {
             settingsRepository.mutateLocalSettings { settings ->
                 settings.lastArticleId?.let { applicable[it] }?.let { settings.copy(lastArticleId = it) } ?: settings
@@ -2320,7 +2257,7 @@ class HomeViewModel(
         // own emission for the fetched articles lands before or after this point.
         if (outcome.feedIds.isNotEmpty()) {
             val ids = withContext(dbWriteDispatcher) { articleRepository.articleIdsByFeeds(outcome.feedIds) }
-            _newArticleTracking.update { it.withAcknowledged(ids) }
+            newArticleTracker.acknowledge(ids)
         }
         return outcome
     }

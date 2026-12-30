@@ -5,12 +5,12 @@ import works.merc.keryx.app.domain.ArticleListRow
 /**
  * Tracks which newly inserted article ids have appeared in the current filter's raw query result
  * but have not yet scrolled into the article list's viewport — the "new articles" pill's own state
- * machine (see `ArticleListPane`/`NewArticlesPill`).
+ * machine (see `ArticleListPane`/`NewArticlesPill`). Held and updated by [NewArticleTracker].
  *
  * Driven from the *raw* per-filter query result (`HomeViewModel.filteredArticles`), not the display
  * list (`HomeViewModel.articles`): the raw query is unaffected by the unread-only toggle or sort
  * direction, so toggling either never manufactures a false "new article". A filter change instead
- * replaces this whole instance (`HomeViewModel`'s `onStart { ... }` on the newly-selected filter's
+ * replaces this whole instance ([NewArticleTracker.onListStart], from the newly-selected filter's
  * flow), so an existing article under the new filter is never mistaken for new.
  *
  * An id counts as new only if it is both absent from [knownIds] *and* its row was inserted after
