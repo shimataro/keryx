@@ -688,32 +688,37 @@ internal class UnprovenChangesSyncTest : StaleCloudFilesSyncTestBase() {
     /** The room is given back first: without any, a device cannot even write down that it had none. */
     @Test
     fun aPreparationWithoutRoomForItsRecordGivesTheRoomBack() = slowTest {
-        val cloud = FakeCloudStorage()
-        val h = folder("h", cloud)
-        val scene = awayWithTheLostCopy(cloud, h)
-        h.syncOk()
-        h.syncDaily(6)
-        val (_, segments) = plantSegmented(cloud, scene.generation, "s", 2 * KS_DOWNLOAD_CONCURRENCY)
-        val names = segments.map { it.fileName }.toSet()
-        var asked = 0
-        cloud.downloadHook = {
-            // The ordinary receive does not fetch the base: this device was not away.
-            if (it in names && ++asked > KS_DOWNLOAD_CONCURRENCY) {
-                cloud.queueDownload(works.merc.keryx.app.core.Result.Err(CloudDownloadNotSavedException("no room")))
+        for (merged in listOf(false, true)) {
+            val cloud = FakeCloudStorage()
+            val h = folder("h-$merged", cloud)
+            val scene = awayWithTheLostCopy(cloud, h)
+            fun plant() = plantSegmented(cloud, scene.generation, "s", 2 * KS_DOWNLOAD_CONCURRENCY).second.map { it.fileName }.toSet()
+            // This device was away and receives what is there; once it is back, its ordinary receive fetches no base.
+            val early = if (merged) plant() else null
+            h.syncOk()
+            h.syncDaily(6)
+            val names = early ?: plant()
+            fun applied() = h.db.sync_bookkeepingQueries.appliedAll().executeAsList().toSet()
+            assertEquals(if (merged) names else emptySet(), applied() intersect names)
+            var asked = 0
+            cloud.downloadHook = {
+                if (it in names && ++asked > KS_DOWNLOAD_CONCURRENCY) {
+                    cloud.queueDownload(works.merc.keryx.app.core.Result.Err(CloudDownloadNotSavedException("no room")))
+                }
             }
+            for (event in listOf("INSERT", "UPDATE")) {
+                h.driver.execute(
+                    null,
+                    "CREATE TRIGGER full_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_REJOIN_PREPARING' AND NEW.value LIKE '%false%' " +
+                        "BEGIN SELECT RAISE(ABORT, 'full'); END",
+                    0,
+                )
+            }
+            now += MILLIS_PER_DAY
+            assertFailsWith<Exception> { h.syncOk() }
+            assertTrue(asked > KS_DOWNLOAD_CONCURRENCY)
+            assertEquals(emptySet(), h.cachedNames().toSet() intersect (names + applied()), "$merged")
         }
-        for (event in listOf("INSERT", "UPDATE")) {
-            h.driver.execute(
-                null,
-                "CREATE TRIGGER full_$event BEFORE $event ON sync_state WHEN NEW.key = '$SYNC_STATE_KS_REJOIN_PREPARING' AND NEW.value LIKE '%false%' " +
-                    "BEGIN SELECT RAISE(ABORT, 'full'); END",
-                0,
-            )
-        }
-        now += MILLIS_PER_DAY
-        assertFailsWith<Exception> { h.syncOk() }
-        assertTrue(asked > KS_DOWNLOAD_CONCURRENCY)
-        assertEquals(emptyList(), h.cachedNames().filter { it in names })
     }
 
     /** The rejoin comes after the same sync's fold, whose base is not in the listing, and whose deletions are. */

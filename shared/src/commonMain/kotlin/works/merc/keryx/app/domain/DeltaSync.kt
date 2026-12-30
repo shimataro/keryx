@@ -4347,13 +4347,9 @@ internal class DeltaSync(
     /** Nothing is to be rejoined for any more: the segments downloaded for it, which no receive is waiting for, go. */
     private fun endRejoinPreparation(listing: Listing) {
         if (state(SYNC_STATE_KS_REJOIN_PREPARING) == null) return
-        evictUnmergedSegments(listing)
-        deleteState(SYNC_STATE_KS_REJOIN_PREPARING)
-    }
-
-    private fun evictUnmergedSegments(listing: Listing) {
         val applied = appliedNames()
         listing.segments.keys.filter { it.fileName !in applied }.forEach(::evictCached)
+        deleteState(SYNC_STATE_KS_REJOIN_PREPARING)
     }
 
     /** What this device has merged of which nothing tells it that it is in the cloud still ([MergedEvidence]). */
@@ -4516,8 +4512,9 @@ internal class DeltaSync(
             Preparation.UNAVAILABLE -> saveRejoinPreparation(RejoinPreparation(notBefore))
             Preparation.NOT_SAVED -> {
                 // The room first: without any, the record could not be written either.
-                evictUnmergedSegments(listing)
-                saveRejoinPreparation(RejoinPreparation(notBefore, keep = false))
+                val without = RejoinPreparation(notBefore, keep = false)
+                pruneMergedFromCache(listing, without)
+                saveRejoinPreparation(without)
             }
         }
         return false
@@ -6812,6 +6809,14 @@ internal class DeltaSync(
         }
     }
 
+    /** [rejoinPreparation] for [pruneMergedFromCache], which must not throw. */
+    private fun recordedPreparation(): RejoinPreparation? = try {
+        rejoinPreparation()
+    } catch (e: Exception) {
+        Log.warn(TAG, "Sync: reading whether a rejoin is being prepared failed: ${e.message}")
+        null
+    }
+
     /**
      * At the end of every attempt, successful or not, keeps only the cached downloads a later receive
      * still needs: drops what this device has merged (`sync_applied`) — the deltas a fold downloaded
@@ -6821,10 +6826,11 @@ internal class DeltaSync(
      * is listed —, and whatever [listing] no longer holds (a base this attempt's garbage collection
      * deleted). A recorded base a later receive still needs stays until it is merged, and so does one a
      * failed receive downloaded before recording it. While a rejoin is being prepared ([prepareRejoin]), every listed file stays;
-     * once this device had no room for it, no segment does until it is tried again.
+     * once this device had no room for it, no segment does until it is tried again. [preparation] is what is recorded of it, or, before that
+     * is written, about to be.
      * Never throws: it runs in a `finally`, where an exception would hide the attempt's own outcome.
      */
-    private fun pruneMergedFromCache(listing: Listing) {
+    private fun pruneMergedFromCache(listing: Listing, preparation: RejoinPreparation? = recordedPreparation()) {
         val (merged, knownBases) = try {
             readMergedState() to loadBases()
         } catch (e: Exception) {
@@ -6843,12 +6849,6 @@ internal class DeltaSync(
         } catch (e: Exception) {
             Log.warn(TAG, "Sync: reading the trailing-receive record to prune the download cache failed: ${e.message}")
             emptySet()
-        }
-        val preparation = try {
-            rejoinPreparation()
-        } catch (e: Exception) {
-            Log.warn(TAG, "Sync: reading whether a rejoin is being prepared failed: ${e.message}")
-            null
         }
         pruneCache { name ->
             name in trailingUnseen ||
