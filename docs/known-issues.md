@@ -1087,7 +1087,7 @@ can judge each by the server time it was listed with.
 
 **Status**: not fixed — no data is lost, and it lasts only as long as the clock difference. Applies to bases an
 earlier build folded on a device whose clock runs behind, and to bases this build makes on a device whose clock runs
-behind the server; also to a first base dated ahead of the server (below), which a reset ends.
+behind the server; also to a first base dated ahead of the server (below), which a reset normally ends.
 
 ### Symptom
 
@@ -1104,7 +1104,8 @@ stay named a little longer.
 
 A generation's first base can be dated **ahead** of the server only where an earlier build made it, or the cloud storage's answer
 carried no readable time: no later base dominates it until that date has come, so it stays, with every file it names, and every
-fold downloads it again. A reset ends that; no further fix is planned for it.
+fold downloads it again. A reset ends that, unless the answer carries no readable time then either and the clock of the device
+that resets runs ahead too: the reset's own base is then dated ahead the same way. No further fix is planned for it.
 
 ### Diagnosis
 
