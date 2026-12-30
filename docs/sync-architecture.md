@@ -3,7 +3,8 @@
 [日本語](sync-architecture.ja.md)
 
 Target: cloud sync (Dropbox / OneDrive / Google Drive / Nextcloud). Implementation is in `domain/SyncRepository.kt`
-(scheduling, gates, user-facing state), `domain/DeltaSync.kt` (the flow below), `domain/SyncPointer.kt`,
+(scheduling, gates, user-facing state), `domain/DeltaSync.kt` (the flow below), `domain/DeltaSyncModels.kt` (its value types),
+`domain/SyncDownloadCache.kt` (downloads kept until they are merged), `domain/SyncPointer.kt`,
 `domain/TransportCoverage.kt` (what a base covers, the base cache, the recorded send), `domain/LegacyCloudFile.kt` (the
 pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
 `domain/ReduceSql.kt`, `domain/TransportSchema.kt`, `domain/MergeFailureClassifier.kt`, `domain/MergeSchema.kt`,
@@ -1204,7 +1205,7 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     no retirement marker: it retires the generation with a receipt marker once a send has carried what it received from
     it ("Never pointed at again" below). A disconnect drops the record, which only leaves the generation unmarked.
 - **Never pointed at again.** When no pointer is in place, this build never points at a generation that already has files.
-  In step 1's `Pointer.Absent` case a device that has a generation of its own — a first device interrupted before
+  In step 1's `SyncCloudPointer.Absent` case a device that has a generation of its own — a first device interrupted before
   creating the pointer, or one whose generation's pointer (and perhaps the marker a reset retired it with) was removed
   from outside the app; nothing in the cloud tells the two apart — does not resume into it or re-create its pointer, but
   leaves it, whether or not it has sent into it itself (its full send may have been deferred while the other devices
@@ -1406,7 +1407,7 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     recording nothing (unusable cloud data excepted, "The receive" above); one stopped after the record and before the join receives again on its next sync (merging the
     same files again changes nothing) and then joins. A receive this way is made even from a generation a reset had
     retired before the replacement (a device that missed that reset receives from it too), and a generation whose
-    files are unusable stops the receive and is left all the same, as in the `Pointer.Absent` case.
+    files are unusable stops the receive and is left all the same, as in the `SyncCloudPointer.Absent` case.
   - **What it costs.** When only the pointer was removed, a sound generation is replaced all the same: every other
     device sees the new generation and rejoins it with a full send, so data only another device held comes back; what a
     device that no longer syncs sent into the replaced generation comes back through the receive above — by the

@@ -48,7 +48,7 @@ actuals — see "Apple targets in `:shared`" below.
     di/           SharedModule (sharedModule + updateModule + presentationModule), HttpClientFactory and CloudPlatformModule (the cloud-provider DI wiring every platform's module uses — cloudSessionSingles and the provider builders) [:shared]; AppModule (+ expect platformModule) and ImageLoaderSetup [:composeApp]
     presentation/ [:shared] UI-framework-free screen state shared by every UI: home/ (HomeViewModel — the
                   home screen's filter/selection/article list/search/unread-only/new-article state and
-                  actions; ArticleContentCache, HomeRefreshController, NewArticleTracking; FeedListExpansion —
+                  actions; ArticleContentCache, HomeRefreshController, NewArticleTracking, NewArticleTracker; FeedListExpansion —
                   which folders/tags are collapsed/expanded, persisted device-locally; NameOrdinals — the "(2)" ordinal that tells same-named tags/folders apart, decided once for both UIs (`tagFolderLabels`); IdRemapping — moves every tag, folder and feed id `HomeViewModel` holds onto the id a merge re-keyed it to; SelectionReadIntents —
                   the explicit read/unread actions taken while a selection's body is still loading, so they win
                   over that selection's implicit read; FeedListModel —
