@@ -37,11 +37,15 @@ actual class DatabaseDriverFactory {
     /**
      * Opens [dbFile] and brings it to the current schema.
      *
+     * @param open Makes the driver for a JDBC URL; a test passes its own to see the driver closed.
      * @throws DatabaseTooNewException if the file was migrated by a newer build; the driver is
      *   closed before throwing, as it is on any other failure, and nothing is written to the file.
      */
-    internal fun createDriver(dbFile: File): SqlDriver {
-        val driver = ImmediateTransactionSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}", sqliteConnectionProperties())
+    internal fun createDriver(
+        dbFile: File,
+        open: (url: String, properties: Properties) -> SqlDriver = ::ImmediateTransactionSqliteDriver,
+    ): SqlDriver {
+        val driver = open("jdbc:sqlite:${dbFile.absolutePath}", sqliteConnectionProperties())
         try {
             migrateIfNeeded(driver)
         } catch (e: Throwable) {
