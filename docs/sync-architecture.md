@@ -519,7 +519,7 @@ without a time — see step 6 of "Receiving"), `ks_failed_downloads` (JSON: the 
 server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation — "Changes in no file any more"),
 `ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, or none is known to have folded them, comma-separated; same section),
 `ks_merged_evidence` (JSON: the latest of the bases this device has merged, also in part, and of those naming a delta it has merged, with their coverage, and the merged deltas so named — "Changes that may be in no file any more"),
-`ks_changes_unproven_since` (JSON: the files found gone for which that evidence is wanting, each with the server's time since when; same section), `ks_own_written` (the exact name of every file this device uploaded in
+`ks_changes_unproven_since` (JSON: the files found gone for which that evidence is wanting, each with the server's time since when; same section), `ks_replacing` (the generation this device set out to replace for what it lacks, until the pointer names another or it is received again — "Self-repair"), `ks_own_written` (the exact name of every file this device uploaded in
 its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
 `ks_retire_pending` (`<old>|<new>`: the generation a reset, a
 self-repair or a move replaced, to be retired once its pointer write is known to have won — the last two by a receipt marker; see "Stale Generations and
@@ -1530,7 +1530,11 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     longer names — is kept for 30 days from that write, whatever marker it had before ("The cloud storage's
     clock" below).
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
-    does not name the new generation) and the repair runs again.
+    does not name the new generation) and the repair runs again. So it is with a marker, which that sync meets again. Where a device
+    replaces a sound generation for what it lacks (the two items above), it joins that generation again and exchanges changes as usual, so that a
+    replacement that keeps failing, for want of room say, holds nothing up; should it still be needed, it is found so after another week. But having joined
+    anew, it needs every file there, also those it had merged and could do without: if that receive fails, it goes on with the
+    replacement in the same sync, since its receive before leaving does not insist on files that cannot be had (`ks_replacing`).
 - **Orphaned generations.** Google Drive's revision check is not atomic, so two devices replacing the pointer at once
   — a move from transport format 3, a self-repair, a reset — can both succeed ("Google Drive: an upload can overwrite
   another device's upload unnoticed" in [known-issues.md](known-issues.md)). The overwritten write's generation is then

@@ -10,12 +10,15 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.CloudStorageFullException
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.SYNC_STATE_KS_BASES
 import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_LOST_SINCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
+import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_MERGED_EVIDENCE
+import works.merc.keryx.app.core.SYNC_STATE_KS_REPLACING
 import works.merc.keryx.app.data.cloud.CloudFileEntry
 import works.merc.keryx.app.data.cloud.CloudStorage
 
@@ -387,6 +390,128 @@ internal class UnprovenChangesSyncTest : StaleCloudFilesSyncTestBase() {
         late.syncOk()
         assertEquals(setOf("fx1", "fx2"), feedIds(late))
         assertNotNull(late.db.articlesQueries.getById("s1").executeAsOneOrNull())
+    }
+
+    /** A generation whose base has lost a segment, a having merged all of it. With [damaged], another segment has gone bad since. */
+    private suspend fun TestScope.withABrokenBase(cloud: FakeCloudStorage, twin: Boolean, damaged: Boolean): SyncDevice {
+        val a = folder("a", cloud)
+        a.syncOk()
+        val g = generationOf(cloud)
+        val x = ids()
+        val gone = segmentFile(g, ids(), 1, TransportFixtures.article("s1", "fx1"))
+        val other = segmentFile(g, ids(), 2, TransportFixtures.article("s2", "fx1"))
+        fun baseOf(feed: String, vararg more: String) {
+            val delta = cloud.plantDelta(g, x, 1, feedRow(feed))
+            cloud.files.remove(delta.fileName)
+            cloud.plantBase(g, ids(), emptyMap(), feedRow(feed), *more, *TransportFixtures.chainedRows(delta))
+        }
+        for ((name, bytes) in listOf(gone, other)) cloud.put(name.fileName, bytes)
+        baseOf("fx1", partRow(gone), partRow(other))
+        // Without it, the numbers alone tell that changes are missing.
+        if (twin) baseOf("fx2")
+        now += 8 * MILLIS_PER_DAY
+        a.syncOk()
+        cloud.files.remove(gone.first.fileName)
+        if (damaged) {
+            cloud.files.remove(other.first.fileName)
+            cloud.put(other.first.fileName, ByteArray(other.second.size))
+        }
+        return a
+    }
+
+    /** Syncs daily until [point] stops this device in the middle of replacing its generation. */
+    private suspend fun SyncDevice.stopReplacingAt(point: SyncHookPoint) {
+        val generation = state(SYNC_STATE_KS_GENERATION)
+        var stopped = false
+        repo.testHook = { at, _ -> if (at == point && state(SYNC_STATE_KS_GENERATION) != generation) throw SimulatedCrash().also { stopped = true } }
+        repeat(9) {
+            if (stopped) return@repeat
+            now += MILLIS_PER_DAY
+            try {
+                syncOk()
+            } catch (_: SimulatedCrash) {
+            }
+        }
+        assertTrue(stopped, "$point")
+        restart()
+    }
+
+    /**
+     * Stopped after it left the generation, a device joins it again, and has to receive all of it anew: a damaged segment it had
+     * merged would keep it from exchanging anything. It goes on replacing the generation instead.
+     */
+    @Test
+    fun aReplacementStoppedHalfwayGoesOnWhereTheOldGenerationCannotBeReceived() = slowTest {
+        for (twin in listOf(true, false)) {
+            for (at in listOf(SyncHookPoint.BEFORE_SEGMENT_UPLOAD, SyncHookPoint.BEFORE_SEND_UPLOAD, SyncHookPoint.BEFORE_POINTER_REPLACE)) {
+                val cloud = FakeCloudStorage()
+                val a = withABrokenBase(cloud, twin, damaged = true)
+                val g = generationOf(cloud)
+                a.stopReplacingAt(at)
+                assertEquals(g, generationOf(cloud))
+                now += 60_000
+                a.syncOk()
+                assertNotEquals(g, generationOf(cloud), "$twin $at")
+                a.syncOk()
+                val late = folder("late", cloud)
+                late.syncOk()
+                assertTrue("fx1" in feedIds(late))
+                for (id in listOf("s1", "s2")) assertNotNull(late.db.articlesQueries.getById(id).executeAsOneOrNull(), "$twin $at $id")
+                assertNull(a.state(SYNC_STATE_KS_REPLACING))
+            }
+        }
+    }
+
+    /** Where the old generation can be received, a replacement that keeps failing, for want of room say, does not hold up the changes. */
+    @Test
+    fun aReplacementThatCannotBeFinishedDoesNotStopTheExchange() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = withABrokenBase(cloud, twin = true, damaged = false)
+        val g = generationOf(cloud)
+        val b = folder("b", cloud)
+        var refused = 0
+        cloud.createHook = { path, _ ->
+            val file = TransportFileName.parseAny(path.removePrefix("/"))
+            if (file != null && file.generation != g) {
+                refused++
+                cloud.queueCreate(works.merc.keryx.app.core.Result.Err(CloudStorageFullException("no space")))
+            }
+        }
+        repeat(12) {
+            now += MILLIS_PER_DAY
+            a.repo.sync()
+        }
+        assertTrue(refused > 0)
+        repeat(3) { day ->
+            now += 60_000
+            a.db.global_settingsQueries.upsert("k-a", "$day", now)
+            a.syncOk()
+            b.syncOk()
+            assertEquals("$day", b.db.global_settingsQueries.get("k-a").executeAsOne())
+        }
+        assertEquals(g, generationOf(cloud))
+    }
+
+    /** Another device was faster: the one that was stopped joins the generation that one made. */
+    @Test
+    fun aReplacementAnotherDeviceFinishedIsNotTakenUpAgain() = slowTest {
+        val cloud = FakeCloudStorage()
+        val a = withABrokenBase(cloud, twin = true, damaged = false)
+        val g = generationOf(cloud)
+        a.stopReplacingAt(SyncHookPoint.BEFORE_POINTER_REPLACE)
+        val b = folder("b", cloud)
+        b.syncOk()
+        assertTrue(b.repo.resetCloudData().isOkay())
+        val replaced = generationOf(cloud)
+        assertNotEquals(g, replaced)
+        repeat(3) {
+            now += MILLIS_PER_DAY
+            a.syncOk()
+        }
+        assertEquals(replaced, generationOf(cloud))
+        assertNull(a.state(SYNC_STATE_KS_REPLACING))
+        b.syncOk()
+        for (id in listOf("s1", "s2")) assertNotNull(b.db.articlesQueries.getById(id).executeAsOneOrNull(), id)
     }
 
     /**

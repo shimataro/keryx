@@ -66,6 +66,7 @@ import works.merc.keryx.app.core.SYNC_STATE_KS_DEVICE_ID
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SYNC_STATE_KS_LAST_SEQ
 import works.merc.keryx.app.core.SYNC_STATE_KS_LEFT_OUT
+import works.merc.keryx.app.core.SYNC_STATE_KS_REPLACING
 import works.merc.keryx.app.core.SYNC_STATE_KS_RESET_SINCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_MERGED_EVIDENCE
 import works.merc.keryx.app.core.SYNC_STATE_KS_OWN_LISTED
@@ -755,6 +756,8 @@ internal class DeltaSync(
         // confirmed retirement left unmarked is marked.
         val pointerGeneration = (pointer as? Pointer.Present)?.generation
         stale.recoverRetirePending(pointerGeneration)
+        // The generation this device set out to replace has been, by this device or another.
+        if (pointerGeneration != null && state(SYNC_STATE_KS_REPLACING).let { it != null && it != pointerGeneration }) deleteState(SYNC_STATE_KS_REPLACING)
         stale.recoverRetireConfirmed(cloud)
         // So is the marker of a generation this device lost the pointer write for — kept recorded while the pointer
         // names it, so this attempt's listing repairs it even if the marker just placed is not listed yet.
@@ -931,9 +934,18 @@ internal class DeltaSync(
         var receivedAll = false
         var sentAll = false
         try {
-            val received = receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy)
-                .valueOrElse { return it }
+            val received = receive(cloud, listing, joining, downloads, bulkTransferAllowed, onCopiesFound = recordDepartureCopy).valueOrElse {
+                if (state(SYNC_STATE_KS_REPLACING) != generation) return it
+                // Joined again after a replacement that was stopped, this device needs files it had done without. The replacement
+                // goes on without those that cannot be had ([receiveBeforeLeaving]); the ordinary receive never would.
+                return repairRetiredGeneration(
+                    cloud, generation, bulkTransferAllowed, resumable = true,
+                    why = "a generation whose replacement was stopped cannot be received (${it.exception.message})",
+                )
+            }
             if (received !is Received.Done) return deferred("downloading a base")
+            // Merged once more, nothing in it is needed again. What is wrong with it is found as before, in a week.
+            if (state(SYNC_STATE_KS_REPLACING) != null) deleteState(SYNC_STATE_KS_REPLACING)
             receivedAll = received.complete
             suspend fun rejoinAndReceive(): Result<Received> {
                 rejoin(generation)
@@ -950,7 +962,7 @@ internal class DeltaSync(
             }
             // Not with pre-delta files still to be settled, which the rest of this sync does: the next one looks again.
             if (!joining && handoff.absorbed == null && changesAreLost(cloud, listing, downloads, bulkTransferAllowed, recordDepartureCopy)) {
-                return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, why = "changes are in no file of the current generation any more")
+                return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, resumable = true, why = "changes are in no file of the current generation any more")
             }
             // Of a base only read for this, a copy is recorded only if the record holds that file already, as with compaction's.
             val recordKnownCopy: suspend (TransportFileName, Set<String>) -> Unit = { name, revs ->
@@ -963,7 +975,7 @@ internal class DeltaSync(
                 changesAreUnproven(cloud, listing, downloads, bulkTransferAllowed, recordKnownCopy)
             }
             if (unproven == UnprovenChanges.LOST) {
-                return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, why = "a base of the current generation has lost a segment for good")
+                return repairRetiredGeneration(cloud, generation, bulkTransferAllowed, resumable = true, why = "a base of the current generation has lost a segment for good")
             }
             if (unproven == UnprovenChanges.UNKNOWN && bulkTransferAllowed()) {
                 Log.warn(TAG, "Sync: nothing tells whether some changes merged before are in a file still; rejoining to send what the cloud lacks")
@@ -2384,6 +2396,10 @@ internal class DeltaSync(
      * its database until a send carries it, and a file that cannot be downloaded is still to come. A marker placed there
      * earlier stays and still counts.
      *
+     * With [resumable], for a reason no marker tells the next sync, [generation] is recorded with the join
+     * ([SYNC_STATE_KS_REPLACING]): stopped before the pointer is written, this device joins it again, and replaces it at once if it
+     * cannot receive it any more ([syncAttempt]).
+     *
      * Returns the attempt's result, or `null` when another device replaced the pointer first (the next attempt
      * reads its generation and joins it as usual).
      */
@@ -2392,6 +2408,7 @@ internal class DeltaSync(
         generation: String,
         bulkTransferAllowed: suspend () -> Boolean,
         why: String = "the pointer names a retired generation",
+        resumable: Boolean = false,
     ): Result<SyncOutcome>? {
         Log.warn(TAG, "Sync: $why; replacing it")
         if (!bulkTransferAllowed()) return deferred("replacing a retired generation")
@@ -2419,6 +2436,7 @@ internal class DeltaSync(
             retireAfterReceive = true,
             liveGenerations = setOfNotNull(read.generation),
             bulkTransferAllowed = bulkTransferAllowed,
+            replacing = generation.takeIf { resumable },
         ).valueOrElse {
             return receiveAfterFailedReplacement(cloud, it, expectedRev, bulkTransferAllowed)
         }
@@ -2786,6 +2804,7 @@ internal class DeltaSync(
         finishOnWin: (suspend () -> Result<Unit>)? = null,
         bodiesSince: Long? = null,
         bulkTransferAllowed: suspend () -> Boolean = { true },
+        replacing: String? = null,
     ): Result<Replaced> {
         require(expectedRev != null || discarded.isEmpty()) { "A creation carries no discards" }
         val generation = newId()
@@ -2793,7 +2812,7 @@ internal class DeltaSync(
         // A reset stops here as well, with nothing changed yet: it is the way out of data that is unusable, which this passes
         // over, not of a storage that cannot be read for now.
         refreshBodyLocations(cloud, bulkTransferAllowed).valueOrElse { return it }
-        join(generation, pointerRev = null, leaving = leaving)
+        join(generation, pointerRev = null, leaving = leaving, replacing = replacing)
         sendFirstBase(cloud, generation, bulkTransferAllowed, placesAt, bodiesSince).valueOrElse { return it }
         setPhase(SyncPhase.UPLOADING)
         if (retire != null) stale.recordRetirePending(old = retire, new = generation, afterReceive = retireAfterReceive)
@@ -3444,15 +3463,20 @@ internal class DeltaSync(
      * file awaiting an update moves with them ([TrailingReceiveRecord.DepartureCopies.pending]), one recorded without a
      * revision included, so the join that leaves [generation] again records it as awaiting an update once more
      * ([LeftFiles.pending]) rather than as a known copy, or drops it for want of a revision.
+     *
+     * [replacing], the generation [generation] is made to replace, is recorded as [SYNC_STATE_KS_REPLACING]; any other join keeps
+     * what is there, that of the replaced generation after a stop above all.
      */
     private fun join(
         generation: String,
         pointerRev: String?,
         leaving: Pair<String, LeftFiles>? = null,
         pointerFormat: Long? = SYNC_POINTER_FORMAT,
+        replacing: String? = null,
     ) {
         val device = newId()
         db.transaction {
+            if (replacing != null) setState(SYNC_STATE_KS_REPLACING, replacing)
             val placesIn = bodyPlacesIn(joining = generation, named = pointerRev != null)
             if (placesIn.isEmpty()) deleteState(SYNC_STATE_KS_BODY_PLACES_IN) else setState(SYNC_STATE_KS_BODY_PLACES_IN, placesIn.joinToString(","))
             val record = trailingRecordFull()

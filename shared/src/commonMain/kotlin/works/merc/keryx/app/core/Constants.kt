@@ -654,6 +654,13 @@ const val SYNC_STATE_KS_MERGED_EVIDENCE = "ks_merged_evidence"
 const val SYNC_STATE_KS_CHANGES_UNPROVEN_SINCE = "ks_changes_unproven_since"
 
 /**
+ * The generation this device set out to replace since it no longer holds everything (`DeltaSync.repairRetiredGeneration`), until the
+ * pointer names another or this device has received from it again. Should it be stopped in between, it joins that generation again,
+ * and nothing there tells it to go on, unlike a retirement marker.
+ */
+const val SYNC_STATE_KS_REPLACING = "ks_replacing"
+
+/**
  * What the fold that recorded [SYNC_STATE_KS_LOST_BODY_FILES] searched for their texts (JSON; see `domain/BodySearch`): only of a
  * delta or base among those is it known that it tells of no text still missing.
  */
