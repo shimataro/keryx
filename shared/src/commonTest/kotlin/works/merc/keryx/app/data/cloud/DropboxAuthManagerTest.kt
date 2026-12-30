@@ -66,6 +66,44 @@ class DropboxAuthManagerTest {
     }
 
     @Test
+    fun exchangeCodeSendsExactlyTheExpectedForm() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.exchangeCode("APPKEY", "code/+&=1", "verifier", "http://127.0.0.1:1234/callback"))
+        assertEquals(
+            listOf(
+                "grant_type" to "authorization_code",
+                "code" to "code/+&=1",
+                "client_id" to "APPKEY",
+                "redirect_uri" to "http://127.0.0.1:1234/callback",
+                "code_verifier" to "verifier",
+            ),
+            form,
+        )
+    }
+
+    @Test
+    fun refreshSendsExactlyTheExpectedForm() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.refresh("APPKEY", "RT/+&=old"))
+        assertEquals(
+            listOf(
+                "grant_type" to "refresh_token",
+                "refresh_token" to "RT/+&=old",
+                "client_id" to "APPKEY",
+            ),
+            form,
+        )
+    }
+
+    @Test
     fun revokeSendsBearerTokenAndReturnsOkOnSuccess() = runTest {
         var authHeader: String? = null
         val m = manager { request ->

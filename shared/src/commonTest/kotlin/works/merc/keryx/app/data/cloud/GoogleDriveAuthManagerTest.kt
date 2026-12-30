@@ -28,9 +28,9 @@ class GoogleDriveAuthManagerTest {
 
     private val fixedClock = Clock { 1_000_000L }
 
-    private fun manager(handler: MockRequestHandler): GoogleDriveAuthManager {
+    private fun manager(clientSecret: String? = "SECRET", handler: MockRequestHandler): GoogleDriveAuthManager {
         val client = HttpClient(MockEngine(handler)) { expectSuccess = false }
-        return GoogleDriveAuthManager(client, clientSecret = "SECRET", clock = fixedClock)
+        return GoogleDriveAuthManager(client, clientSecret = clientSecret, clock = fixedClock)
     }
 
     @Test
@@ -115,6 +115,84 @@ class GoogleDriveAuthManagerTest {
         }) { expectSuccess = false }
         GoogleDriveAuthManager(client, clientSecret = null, clock = fixedClock).refresh("CLIENTID", "RT-old")
         assertTrue(sentBody?.contains("client_secret") == false)
+    }
+
+    @Test
+    fun exchangeCodeSendsExactlyTheExpectedFormWithClientSecret() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.exchangeCode("CLIENTID", "code/+&=1", "verifier", "http://127.0.0.1:1234/"))
+        assertEquals(
+            listOf(
+                "grant_type" to "authorization_code",
+                "code" to "code/+&=1",
+                "client_id" to "CLIENTID",
+                "client_secret" to "SECRET",
+                "redirect_uri" to "http://127.0.0.1:1234/",
+                "code_verifier" to "verifier",
+            ),
+            form,
+        )
+    }
+
+    @Test
+    fun refreshSendsExactlyTheExpectedFormWithClientSecret() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.refresh("CLIENTID", "RT/+&=old"))
+        assertEquals(
+            listOf(
+                "grant_type" to "refresh_token",
+                "refresh_token" to "RT/+&=old",
+                "client_id" to "CLIENTID",
+                "client_secret" to "SECRET",
+            ),
+            form,
+        )
+    }
+
+    @Test
+    fun exchangeCodeSendsExactlyTheExpectedFormWithoutClientSecret() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager(clientSecret = null) { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.exchangeCode("CLIENTID", "code/+&=1", "verifier", "http://127.0.0.1:1234/"))
+        assertEquals(
+            listOf(
+                "grant_type" to "authorization_code",
+                "code" to "code/+&=1",
+                "client_id" to "CLIENTID",
+                "redirect_uri" to "http://127.0.0.1:1234/",
+                "code_verifier" to "verifier",
+            ),
+            form,
+        )
+    }
+
+    @Test
+    fun refreshSendsExactlyTheExpectedFormWithoutClientSecret() = runTest {
+        var form: List<Pair<String, String>>? = null
+        val m = manager(clientSecret = null) { request ->
+            form = request.formPairs()
+            respond("""{"access_token":"AT"}""", HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        assertIs<Result.Ok<OAuthTokens>>(m.refresh("CLIENTID", "RT/+&=old"))
+        assertEquals(
+            listOf(
+                "grant_type" to "refresh_token",
+                "refresh_token" to "RT/+&=old",
+                "client_id" to "CLIENTID",
+            ),
+            form,
+        )
     }
 
     @Test
