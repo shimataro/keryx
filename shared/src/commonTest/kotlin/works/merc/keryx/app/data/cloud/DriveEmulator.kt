@@ -228,12 +228,15 @@ internal class DriveEmulator {
                     return error(HttpStatusCode.BadRequest, "badRequest", "Unsupported q: $q")
                 }
                 val matching = files.values.map { beforeRename[it.id] ?: it }.filter { nameFilter == null || it.name == nameFilter }
+                // A listing that asks for no names (the server's time, a sign-in check) shows its caller no file, so it is not
+                // one of the listings a file is hidden from.
+                val showsFiles = nameFilter != null || "name" in params["fields"].orEmpty()
                 // Decided once per response: a hidden name leaves out every copy of it, and its count goes down once.
                 val hiddenNames = matching.mapTo(mutableSetOf()) { it.name }.filterTo(mutableSetOf()) { (hiddenListings[it] ?: 0) > 0 }
-                for (name in hiddenNames) hiddenListings[name] = hiddenListings.getValue(name) - 1
+                if (showsFiles) for (name in hiddenNames) hiddenListings[name] = hiddenListings.getValue(name) - 1
                 val shown = matching.filter { file ->
                     val hiddenId = hiddenIdListings[file.id] ?: 0
-                    if (hiddenId > 0) hiddenIdListings[file.id] = hiddenId - 1
+                    if (showsFiles && hiddenId > 0) hiddenIdListings[file.id] = hiddenId - 1
                     file.name !in hiddenNames && hiddenId <= 0
                 }
                 done(DriveRequest(Kind.LIST, nameFilter)) {

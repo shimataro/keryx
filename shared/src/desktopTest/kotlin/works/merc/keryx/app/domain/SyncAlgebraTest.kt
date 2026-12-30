@@ -760,11 +760,11 @@ class SyncAlgebraTest {
     )
 
     /**
-     * The former known issue "A feed can be left pointing at a deleted folder across the folder's
-     * deletion and revival": with folder d live and f assigned to d at 500, one file keeps d live and
-     * one deletes it, both assigning f to d at 500. The assignment's tie is no change, and the
-     * folder's deletion re-resolves the feed whichever file arrives last, so every order stores — and
-     * exports, as the raw value — the same thing: raw d@500, resolved "no folder".
+     * A folder's deletion converges with an assignment that ties the stored one, whatever the order:
+     * with folder d live and f assigned to d at 500, one file keeps d live and one deletes it, both
+     * assigning f to d at 500. The assignment's tie is no change, and the folder's deletion
+     * re-resolves the feed whichever file arrives last, so every order stores — and exports, as the
+     * raw value — the same thing: raw d@500, resolved "no folder".
      */
     @Test
     fun aFolderDeletionAndAnEqualAssignmentConvergeWhateverTheOrder() {

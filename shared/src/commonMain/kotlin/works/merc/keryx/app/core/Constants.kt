@@ -379,6 +379,12 @@ const val SYNC_DEBOUNCE_MS = 5_000L
  */
 const val DEFERRED_SYNC_DEBOUNCE_MS = 5 * MILLIS_PER_MINUTE
 
+/** How long after a failed sync it is first tried again by itself; doubled with each retry, up to [SYNC_RETRY_MAX_MS]. */
+const val SYNC_RETRY_FIRST_MS = MILLIS_PER_MINUTE
+
+/** The longest wait between two tries of a sync that keeps failing. */
+const val SYNC_RETRY_MAX_MS = MILLIS_PER_HOUR
+
 /**
  * How long after the last completed sync (`last_synced_at`) a sync deferred for the network
  * ("Network Gate" in sync-architecture.md) raises a warning in the notification center

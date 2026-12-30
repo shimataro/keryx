@@ -818,4 +818,31 @@ class NextcloudStorageTest {
         assertTrue(job.isCancelled)
         assertNull(result)
     }
+
+    @Test
+    fun serverNowIsTheDateOfASmallListingAlsoWithoutAFolder() = runTest {
+        val date = headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT")
+        val (s, history, verify) = storage(credentials, { respond("<d:multistatus xmlns:d=\"DAV:\"/>", HttpStatusCode.MultiStatus, date) })
+        assertEquals(Result.Ok(1_796_637_600_000L), s.serverNow())
+        assertEquals("PROPFIND", history.single().method.value)
+        assertEquals("0", history.single().headers["Depth"])
+        verify()
+
+        val (absent, _, verifyAbsent) = storage(credentials, { respond("", HttpStatusCode.NotFound, date) })
+        assertEquals(Result.Ok(1_796_637_600_000L), absent.serverNow())
+        verifyAbsent()
+    }
+
+    @Test
+    fun serverNowIsNullWithoutADateAndAFailureIsReported() = runTest {
+        val (undated, _, verifyUndated) = storage(credentials, { respond("<d:multistatus xmlns:d=\"DAV:\"/>", HttpStatusCode.MultiStatus) })
+        assertEquals(Result.Ok(null), undated.serverNow())
+        verifyUndated()
+
+        val (rejected, _, verifyRejected) = storage(credentials, { respond("", HttpStatusCode.Unauthorized) })
+        val r = rejected.serverNow()
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+        verifyRejected()
+    }
 }

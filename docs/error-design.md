@@ -221,7 +221,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, and `CloudDownloadNotSavedException`: a download this device could not write, unpack or check, both shown as any storage error), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, `SendTooLargeException` (`domain/DeltaSync.kt`): a file to send larger than a device accepts, and `CloudDownloadNotSavedException`: a download this device could not write, unpack or check, all three shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
@@ -253,7 +253,7 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     next step.
   - **Transient read failures, every provider**: a dropped connection or timeout (an `IOException` — Ktor's and the
     Apple engine's request errors alike), a 408, 500, 502, 504, or a 503 without `Retry-After`. `withCloudCredential`
-    runs a **read** (`download`, `downloadListed`, `metadata`, `metadataListed`, `list`, `authenticate`, and Google Drive's `reserveCreate`, which creates nothing) again after 1 s, then 2 s (plus up to
+    runs a **read** (`download`, `downloadListed`, `metadata`, `metadataListed`, `list`, `serverNow`, `authenticate`, and Google Drive's `reserveCreate`, which creates nothing) again after 1 s, then 2 s (plus up to
     0.5 s of jitter), at most `CLOUD_TRANSIENT_MAX_RETRIES` (2) times, and only while the time spent on its failed
     attempts and the waits after them stays within `CLOUD_TRANSIENT_RETRY_BUDGET_MS` (10 s, the connect timeout).
     Retrying pays off only for a failure that comes quickly, so an attempt that ran into the 10 s connect or 60 s request
@@ -418,8 +418,9 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `SendTooLargeException` / `CloudDownloadTooLargeException` (a sync file larger than a device accepts) | ❌ (it would fail the same way; an ordinary sync still tries) | ✅ |
 | `CloudStorageFullException` (no space left in the cloud storage) | ✅\*\* (keeps failing until space is freed up; nothing is lost meanwhile, the unsent changes stay in the outbox) | ✅ |
-| `SyncConflictException` | ✅ (internal) | ❌ |
+| `SyncConflictException` | ✅ (within the sync, up to `SYNC_MAX_RETRY` tries; if it still conflicts, by a later sync\*\*) | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException` (corrupt / incompatible cloud DB / constraint-violating data) | ❌ (further **automatic** syncs are suspended entirely — `SyncTrigger.AUTOMATIC` gate, see "Automatic-Sync Suspension" in [sync-architecture.md](sync-architecture.md) — until a reset or a successful manual sync) | ✅ |
 | `FeedNotFoundException(isGone=true)` | ❌ | ✅ |
@@ -430,8 +431,9 @@ plain data classes/enums, `AlertKey` (level + text + action) compares them struc
 `FeedFetchException` (e.g. a 5xx status) is not retried within the same fetch.
 
 \*\* Within one `sync()` call, `repeat(SYNC_MAX_RETRY)` re-loops only on `SyncConflictException`; any other error
-(including `CloudStorageException`) returns immediately. "Auto-retry" here means the next scheduled sync attempt,
-not an in-loop retry (except the storage layer's rate-limit and transient-read retries, see "Layer-by-Layer Handling").
+(including `CloudStorageException`) returns immediately. "Auto-retry" here means a later
+sync — the next ordinary one, or `SyncRepository`'s own retry after a growing wait ("Retrying a Failed Sync" in
+[sync-architecture.md](sync-architecture.md)) — not an in-loop retry (except the storage layer's rate-limit and transient-read retries, see "Layer-by-Layer Handling").
 
 \*\*\* Not one entry per failed feed — the feed list already flags each failing feed. The notification center gets a single
 coalesced `NotificationText.RefreshFailed` warning only when a refresh reached none of its feeds (see the next-action

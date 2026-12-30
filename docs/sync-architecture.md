@@ -231,9 +231,10 @@ encoded in its name rather than in a folder.
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
-  `ks_meta.created_at`: for a delta, and a generation's first base, the writing device's clock; for a folded base, the
-  earlier of the server time of the listing it was folded from and the folding device's clock (see "Bases and Garbage
-  Collection"). Whether a base's vector may
+  `ks_meta.created_at`: for a delta, the writing device's clock; for a base, the earlier of the server's time and the
+  writing device's clock. A folded base takes the server's time from the listing it was folded from (see "Bases and Garbage
+  Collection"); a generation's first base, which may have no listed file to tell it, from the `Date` of a small listing request
+  (`CloudStorage.serverNow`), and an answer without a readable one leaves the device's clock alone. Whether a base's vector may
   imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
   time (see "Transport schema").
 - `<hash>` is the first 32 hex digits of the SHA-256 of the *uncompressed* file (12 in a generation of transport
@@ -912,7 +913,8 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
   the text is uploaded again. A base or delta naming body files is begun within `KS_BODY_FILE_NAMED_WITHIN_MS` (5 days) of the listing
   that showed them (a generation's first base, of the look at where the bodies its device does not hold are), and its
-  upload is over within as long of its own creation, so nothing names a body file older than 25 days,
+  upload is over within as long of when it was begun, by the device's own clock (a first base can carry an earlier creation
+  time), so nothing names a body file older than 25 days,
   5 days short of the earliest deletion. A send asks both, the latter right before the upload and again after it, before what it
   carries counts as sent: a sync that stood still for longer (a device asleep) fails instead, and the next one looks again. A
   send to be resumed too late for it is dropped, and the same sync sends its changes anew. A base's segments go up before it without
@@ -1976,6 +1978,27 @@ windows, both measured from the last change (a burst collapses into one sync):
 - A read/unread or star call that changes nothing (re-opening an already-read article) writes nothing and schedules nothing: the single-row updates are guarded on the state changing, so `read_at` / `starred_at` are stamped only by a real change. Last-write-wins therefore never lets merely re-opening an article beat another device's later "mark unread" — the unread state stays.
 
 Deferring a change never loses it, even when the sync that would have sent it fails or is cancelled: the next sync of any kind finds it in the outbox (see "Sending" above). Only how soon other devices see it changes.
+
+### Retrying a Failed Sync
+
+While the app runs, `SyncRepository` retries by itself a sync that failed for a reason that may pass, so that neither the unsent
+changes nor those of other devices wait for the next change, refresh or launch (`SyncRetries`):
+
+- A sync is retried, whether the user or the app started it, after:
+  - a failure `isRetryableSyncFailure` accepts: a `CloudStorageException`, or a `SyncConflictException` left after `SYNC_MAX_RETRY` tries.
+    Android's background jobs ask the same. A file larger than a device accepts, to send (`SendTooLargeException`) or to download
+    (`CloudDownloadTooLargeException`), is excepted: it fails the same way each time, after transferring a lot;
+  - an exception other than a cancellation;
+  - a sync that left rows to send because a body kept changing during its upload.
+- A failed reset is never done again by itself.
+- The wait is `SYNC_RETRY_FIRST_MS` (1 minute) at first and doubles with every retry up to `SYNC_RETRY_MAX_MS` (1 hour). Other syncs that fail
+  meanwhile do not move it.
+- A sync that completes, stops before a bulk transfer (the network gate resumes that one) or fails for another reason, a
+  successful reset, and a connection being made or removed drop the retry and start the waits over. The waiting job takes the retry with an atomic
+  `compareAndSet` before it syncs, so a dropped one never runs. One already taken when the connection changes runs over the connection there is
+  then, as an ordinary sync, or does nothing without one.
+- It is an automatic sync, so the network gate and the automatic-sync suspension apply.
+- A retry that fails for the reason `lastSyncError` already gives posts no notification, so one the user has dismissed does not come back each time.
 
 ### Sync Progress Feedback
 
