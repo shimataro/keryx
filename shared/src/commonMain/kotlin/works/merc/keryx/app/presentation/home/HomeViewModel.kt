@@ -1846,16 +1846,29 @@ class HomeViewModel(
         }
     }
 
+    /**
+     * This selected item after a failed write's revert over [ids]: with the DB's flags laid over it by
+     * [revert], or the same instance when it is not one of [ids] or has no entry in [flags]. Pure, as
+     * it runs inside a `MutableStateFlow.update` block, which can be retried.
+     */
+    private fun <T : Any> T?.revertedSelection(
+        ids: Set<String>,
+        flags: Map<String, ArticleFlags>,
+        idOf: (T) -> String,
+        revert: (T, ArticleFlags) -> T,
+    ): T? {
+        val f = this?.let(idOf)?.takeIf { it in ids }?.let { flags[it] }
+        return if (f != null) revert(this, f) else this
+    }
+
     /** [revertFailedArticleWrite]'s read-state half, over the articles [ids] it reverts. */
     private fun revertReadState(ids: Set<String>, flags: Map<String, ArticleFlags>) {
         _pinnedReadStates.update { pins -> pins.revertedPins(ids, flags) { pin, f -> pin.copy(is_read = f.isRead) } }
         _selectedArticle.update { article ->
-            val f = article?.takeIf { it.id in ids }?.let { flags[it.id] }
-            if (f != null) article.copy(is_read = f.isRead) else article
+            article.revertedSelection(ids, flags, Articles::id) { selected, f -> selected.copy(is_read = f.isRead) }
         }
         _pendingSelectedRow.update { row ->
-            val f = row?.takeIf { it.id in ids }?.let { flags[it.id] }
-            if (f != null) row.copy(is_read = f.isRead) else row
+            row.revertedSelection(ids, flags, ArticleListRow::id) { selected, f -> selected.copy(is_read = f.isRead) }
         }
         ids.forEach { id -> flags[id]?.let { readIntents.record(id, read = it.isRead == 1L) } }
     }
@@ -1865,12 +1878,10 @@ class HomeViewModel(
         _pinnedUnstarredArticles.update { pins -> pins.revertedPins(ids, flags) { pin, f -> pin.copy(is_starred = f.isStarred) } }
         _pinnedReadStates.update { pins -> pins.revertedPins(ids, flags) { pin, f -> pin.copy(is_starred = f.isStarred) } }
         _selectedArticle.update { article ->
-            val f = article?.takeIf { it.id in ids }?.let { flags[it.id] }
-            if (f != null) article.copy(is_starred = f.isStarred) else article
+            article.revertedSelection(ids, flags, Articles::id) { selected, f -> selected.copy(is_starred = f.isStarred) }
         }
         _pendingSelectedRow.update { row ->
-            val f = row?.takeIf { it.id in ids }?.let { flags[it.id] }
-            if (f != null) row.copy(is_starred = f.isStarred) else row
+            row.revertedSelection(ids, flags, ArticleListRow::id) { selected, f -> selected.copy(is_starred = f.isStarred) }
         }
         ids.forEach { id -> flags[id]?.let { starIntents.record(id, read = it.isStarred == 1L) } }
     }
