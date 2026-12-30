@@ -204,9 +204,10 @@
 
 ## 実行
 
-1 件だけ意図的に `@Ignore` しているテストがある。`ArticleReuseCrashRepro` は、意図的に修正して
-いない Compose 側の不具合を再現するもので、有効にすると毎回失敗するため。詳細と、Compose 更新後に
-修正されたかを確認する手順は [known-issues.ja.md](known-issues.ja.md) を参照。
+1 件だけ意図的に `@Ignore` しているテストがある。`ArticleReuseCrashRepro` は Compose 側の未修正の
+不具合を再現するものだが、再現するのは緩和策適用前の構成の `ArticleRow` に対してだけである。現在の行では
+不具合の有無にかかわらず成功するので、通常の実行では何も分からない。Compose 更新後に修正されたかを
+確認する手順は [known-issues.ja.md](known-issues.ja.md) を参照。
 
 ```bash
 ./gradlew :shared:desktopTest :composeApp:desktopTest
