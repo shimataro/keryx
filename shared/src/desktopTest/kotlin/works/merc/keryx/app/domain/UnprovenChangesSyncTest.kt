@@ -45,11 +45,11 @@ internal class UnprovenChangesSyncTest : StaleCloudFilesSyncTestBase() {
     private fun SyncDevice.id() = checkNotNull(state(SYNC_STATE_KS_DEVICE_ID))
     private fun FakeCloudStorage.of(kind: TransportFileKind) = transportNames().filter { it.kind == kind }
 
-    /** Days of [this] syncing once a day, with a change each day and folds allowed. */
-    private suspend fun List<SyncDevice>.useDaily(days: Int) {
+    /** Days of [this] syncing once [every] so many days, with a change each time and folds allowed. */
+    private suspend fun List<SyncDevice>.useDaily(days: Int, every: Int = 1) {
         folding = true
-        repeat(days) {
-            now += MILLIS_PER_DAY
+        repeat(days / every) {
+            now += every * MILLIS_PER_DAY
             for (d in this) {
                 now += 60_000
                 d.db.global_settingsQueries.upsert("k-${d.label}", "$now", now)
@@ -81,7 +81,8 @@ internal class UnprovenChangesSyncTest : StaleCloudFilesSyncTestBase() {
         holders.forEach { it.syncOk() }
         cloud.files.remove(lost.fileName)
         val other = cloud.plantDelta(g, x, 1, feedRow("fx2"))
-        listOf(a).useDaily(40)
+        // Often enough for folds and deletions, and no more: nearly every test here begins with this.
+        listOf(a).useDaily(40, every = 4)
         assertTrue(other !in cloud.transportNames(), "folded and deleted")
         assertEquals(g, generationOf(cloud))
         assertEquals(setOf("fx2"), feedIds(a))
