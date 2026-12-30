@@ -25,7 +25,8 @@ import kotlin.test.fail
  * thread with `IllegalArgumentException: onReuse is only expected on attached node`, thrown from
  * inside Compose's own lazy-list item recycling (`LayoutNode.onReuse` <- `Applier.reuse` <-
  * `LazyListState.onScroll`). It is a Compose Multiplatform defect, not a misuse of the API here,
- * and no workaround was found short of dropping scroll-into-view entirely.
+ * and no workaround in the scrolling itself was found short of dropping scroll-into-view entirely.
+ * `ArticleRow` is mitigated instead: it has few enough layout nodes not to reach the crash here.
  *
  * `performMouseInput { scroll(...) }` drives the same desktop path as a real wheel scroll
  * (`onMouseWheelEvent` -> `MouseWheelScrollingLogic` -> `LazyListState.onScroll` ->
@@ -33,9 +34,11 @@ import kotlin.test.fail
  * must alternate at least 15 times; below that it does not reproduce at all, at 15 it reproduces
  * every run.
  *
- * **Disabled on purpose** so the suite stays green while the bug is outstanding. After a Compose
- * upgrade, drop the [Ignore] and run this a few times — if it passes repeatedly the upstream fix
- * has landed, and `docs/known-issues.md` can go.
+ * **Disabled on purpose** while the bug is outstanding. Dropping the [Ignore] alone proves nothing:
+ * the mitigated `ArticleRow` passes whether or not the upstream fix has landed. After a Compose
+ * upgrade, first rebuild the row's pre-mitigation structure (12 layout nodes), then run this a few
+ * times, as "Re-checking after a library update" in that entry describes — it also says what to
+ * remove once this passes repeatedly there.
  */
 @OptIn(ExperimentalTestApi::class)
 @Ignore("Known upstream Compose bug — see docs/known-issues.md")

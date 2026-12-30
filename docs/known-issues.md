@@ -278,8 +278,7 @@ a few times:
 
 The harness bumps `revealRequest` with each selection, since that is what re-keys the scroll-into-view
 effect (see "What triggers it" above). A harness that only changes the selected id never runs the
-effect and passes whether or not the bug is there — which it did for a while, after the effect's key
-changed.
+effect and passes whether or not the bug is there.
 
 Last re-checked on 2026-11-20, with Compose Multiplatform 1.11.1 and `compose-material3` 1.9.0: the
 pre-mitigation structure reproduced the crash 5 / 5, and the current structure 0 / 5.
