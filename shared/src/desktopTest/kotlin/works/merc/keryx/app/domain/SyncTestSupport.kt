@@ -717,6 +717,16 @@ internal fun FakeCloudStorage.plantDelta(generation: String, device: String, seq
 internal fun segmentFile(generation: String, device: String, number: Long, vararg statements: String): Pair<TransportFileName, ByteArray> =
     SyncFiles.transportFile(TransportMeta(generation, TransportFileKind.SEGMENT, device, number, PLANTED_FILE_TIME_MS), *statements)
 
+/** The coverage of the base file [name] as stored in [cloud]. */
+internal fun coverageOf(cloud: FakeCloudStorage, name: TransportFileName): BaseCoverage {
+    val plain = SyncFiles.gunzip(checkNotNull(cloud.bytesOf(name.fileName)) { "no ${name.fileName}" })
+    try {
+        return TransportFiles.readCoverage(plain.absolutePath, name)
+    } finally {
+        plain.delete()
+    }
+}
+
 /** The `ks_part` row by which a base names [segment]. */
 internal fun partRow(segment: Pair<TransportFileName, ByteArray>): String =
     "INSERT INTO ks_part (name, size, rows) VALUES ('${segment.first.fileName}', ${segment.second.size}, 1)"

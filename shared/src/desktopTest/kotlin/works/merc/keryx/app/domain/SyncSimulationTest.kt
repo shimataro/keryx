@@ -106,6 +106,9 @@ class SyncSimulationTest {
         val listedCloud: CloudStorage = MissingListing(cloud) { hidden(it) }
         var clones = 0
 
+        /** Whether the devices fold. */
+        var folding = true
+
         /** What the storage does to the files, from a stream of its own; drawn from only by runs with `storageFaults`. */
         val faultRandom = Random(seed * 31 + 23)
         var lostFiles = 0
@@ -200,7 +203,7 @@ class SyncSimulationTest {
         existingDbFile: File? = null,
     ) : AutoCloseable {
         val clock = sim.clockFor(index)
-        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, existingDbFile = existingDbFile).also { it.sendLimits = sim.sendLimits }
+        val sync = SyncDevice(label, cloud, clock, sim.scope, sim.ids, compactionAllowed = { sim.folding }, existingDbFile = existingDbFile).also { it.sendLimits = sim.sendLimits }
         val db get() = sync.db
         val articles = ArticleRepository(db, FtsSearch(sync.driver), SyncScheduler {}, clock, Dispatchers.Unconfined)
         val feeds = FeedRepository(
@@ -715,7 +718,13 @@ class SyncSimulationTest {
                 sim.cloud.ghostListings = { sim.random.nextLong(2) }
                 sim.cloud.duplicateNames = sim.random.nextInt(10) == 0
                 val device = devices[sim.random.nextInt(devices.size)]
-                if (clonesAndGaps) injectCloneOrGap(sim, devices, losesItsDelta = clonesDeltasLost)
+                if (clonesAndGaps) {
+                    try {
+                        injectCloneOrGap(sim, devices, losesItsDelta = clonesDeltasLost)
+                    } finally {
+                        sim.folding = true
+                    }
+                }
                 if (storageFaults) loseOrDamageAFile(sim)
                 when {
                     step == resetAt -> {
@@ -848,6 +857,8 @@ class SyncSimulationTest {
             // The copy's listing shows nothing written so far, so it does not see the original's later deltas.
             val unseen = sim.cloud.names()
             val clone = Device(sim, "clone${sim.clones}-${original.sync.label}", 0, MissingListing(sim.cloud) { it in unseen }, copy)
+            // A base that folded the change would hold it still. The clone sees no base, so it would fold at once, whatever the limits.
+            sim.folding = !losesItsDelta
             try {
                 val before = groups(clone).toSet()
                 operate(sim, clone)
@@ -878,6 +889,11 @@ class SyncSimulationTest {
                 sim.hidden = hidden
                 val applied = holder.sync.db.sync_bookkeepingQueries.appliedAll().executeAsList()
                 if (applied.containsAll(sent)) {
+                    // Else what is lost here would only be a copy.
+                    for (base in sim.cloud.transportNames().filter { it.kind == TransportFileKind.BASE }) {
+                        val coverage = coverageOf(sim.cloud, base)
+                        assertTrue(sent.none(coverage::names), "$base has folded the clone's change")
+                    }
                     sent.forEach(sim.cloud.files::remove)
                     sim.lostFiles++
                 }
