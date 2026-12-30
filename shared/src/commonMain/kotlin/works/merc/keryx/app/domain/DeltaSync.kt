@@ -5568,7 +5568,7 @@ internal class DeltaSync(
                 // One article alone. A base naming a segment no device takes would keep every device from joining.
                 if (fileSize(plain) > maxSegmentBytes || fileSize(gz) > SyncFileLimits.WHOLE.packed) {
                     Log.error(TAG, "Sync: a segment to send is ${fileSize(plain)} bytes, ${fileSize(gz)} packed, more than a device accepts")
-                    return Result.Err(SegmentTooLargeException())
+                    return Result.Err(SendTooLargeException("A segment to send is larger than a device accepts"))
                 }
                 val name = building(plain) {
                     meta.fileName(checkNotNull(ContentDigest.sha256File(plain)) { "The segment cannot be read" })
@@ -5634,7 +5634,7 @@ internal class DeltaSync(
         if (fileSize(plain) > maxSendBytes) {
             Log.error(TAG, "Sync: the file to send is ${fileSize(plain)} bytes, more than the $maxSendBytes a device accepts")
             deleteDbBestEffort(plain)
-            return Result.Err(CloudStorageException("The sync data to send is larger than $maxSendBytes bytes"))
+            return Result.Err(SendTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         var coverage: BaseCoverage? = null
         val name = try {
@@ -5659,7 +5659,7 @@ internal class DeltaSync(
         if (fileSize(pending) > maxSendBytes) {
             Log.error(TAG, "Sync: the packed file to send is ${fileSize(pending)} bytes, more than the $maxSendBytes a device accepts")
             deleteBestEffort(pending)
-            return Result.Err(CloudStorageException("The sync data to send is larger than $maxSendBytes bytes"))
+            return Result.Err(SendTooLargeException("The sync data to send is larger than $maxSendBytes bytes"))
         }
         // Only now: a base refused above is not sent at all.
         coverage?.let { saveBases(loadBases().values + it) }
@@ -5909,7 +5909,7 @@ internal class DeltaSync(
             if (rewrite) building(accumulator) { BaseExporter.dropUnusedBodyFiles(accumulator) }.valueOrElse { return it }
             if (!compactionAllowed()) return Result.Ok(null)
             val parts = sendSegments(cloud, accumulator, meta, foldGate).valueOrElse {
-                if (it.exception is SegmentTooLargeException) tooLargeToFold = generation
+                if (it.exception is SendTooLargeException) tooLargeToFold = generation
                 return it
             }
             setPhase(SyncPhase.PREPARING)
@@ -6543,7 +6543,8 @@ internal const val MARK_INDEX_PENDING_SQL =
         "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
 
 /**
- * A segment came out larger than a device accepts, which takes a single row beyond any plausible size. To the user an ordinary
- * storage error; told apart so that a fold it ends is not tried again at every sync.
+ * A file to send came out larger than a device accepts: a segment, which takes a single row beyond any plausible size, a base's
+ * directory or a delta. To the user an ordinary storage error; told apart because it comes out the same every time, so that
+ * neither a fold it ends nor a sync it fails ([isRetryableSyncFailure]) is tried again and again by itself.
  */
-private class SegmentTooLargeException : CloudStorageException("A segment to send is larger than a device accepts")
+internal class SendTooLargeException(message: String) : CloudStorageException(message)

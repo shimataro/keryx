@@ -209,7 +209,7 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 - 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
-  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`CloudDownloadNotSavedException`: この端末で書き込み、展開、検査ができなかったダウンロード。後の 2 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
+  `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`SendTooLargeException`（`domain/DeltaSync.kt`）: 端末が受け付けるより大きい送信ファイル、`CloudDownloadNotSavedException`: この端末で書き込み、展開、検査ができなかったダウンロード。後の 3 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
   `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
 - `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に
@@ -432,8 +432,9 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
 | `CloudStorageException` | ✅\*\* | ✅ |
+| `SendTooLargeException` / `CloudDownloadTooLargeException`（端末が受け付けるより大きい同期ファイル） | ❌（同じように失敗するため。通常の同期は引き続き試みる） | ✅ |
 | `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |
-| `SyncConflictException` | ✅（内部） | ❌ |
+| `SyncConflictException` | ✅（同期の中で最大 `SYNC_MAX_RETRY` 回。それでも競合していれば後の同期で\*\*） | ❌ |
 | `CloudAuthException` / `SchemaVersionException` | ❌ | ✅ |
 | `CloudDataIncompatibleException`（破損/非互換なクラウドDB／制約違反データ） | ❌（リセットまたは手動同期の成功まで**自動**同期そのものが抑制される — `SyncTrigger.AUTOMATIC` ゲート。[sync-architecture.ja.md](sync-architecture.ja.md)「自動同期の抑制」参照） | ✅ |
 | `FeedNotFoundException(isGone=true)` | ❌ | ✅ |
@@ -445,7 +446,8 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 
 \*\* `sync()` 1回の中で `repeat(SYNC_MAX_RETRY)` が再ループするのは `SyncConflictException` のみで、それ以外の
 エラー（`CloudStorageException` を含む）は即座に return する。ここでの「自動リトライ」はループ内の再試行では
-なく、次回のスケジュール済み同期試行を指す（ストレージ層の流量制限と読み取りの一時的な失敗のやり直しは除く。「層ごとの処理」参照）。
+なく、後の同期——次の通常の同期か、待ち時間を延ばしながらの `SyncRepository` 自身のやり直し
+（[sync-architecture.ja.md](sync-architecture.ja.md) の「失敗した同期のやり直し」）——を指す（ストレージ層の流量制限と読み取りの一時的な失敗のやり直しは除く。「層ごとの処理」参照）。
 
 \*\*\* 失敗したフィードごとに 1 件ずつ入るわけではない（失敗中のフィードはフィード一覧で示す）。通知センターに入るのは、
 1 回の更新で対象のどのフィードにも接続できなかったときの `NotificationText.RefreshFailed` の警告 1 件だけで（上記の

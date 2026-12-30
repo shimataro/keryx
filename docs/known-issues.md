@@ -2112,6 +2112,8 @@ take more than 150 MB compressed — less on a Nextcloud server set up to take o
 
 The sync fails with the ordinary storage error on every attempt, or a fold is given up every time and the deltas pile up.
 Nothing is lost: the unsent changes stay in the outbox and receiving goes on, but this device's changes do not reach the others.
+A provider's refusal reads as any storage error, so while the app runs the sync is retried by itself, up to once an hour, and uploads again
+what it sends before the refused file.
 
 ### Diagnosis
 
@@ -2245,26 +2247,6 @@ device that joins such a generation for the first time is in the same position.
 
 A receive that counts as complete but for the bases known to be broken, with a record of these, so that a device that syncs regularly takes
 the deltas and leaves new bases alone. Whatever only a broken base holds must go on counting as not received.
-
-## Sync: a failed automatic sync is not tried again by itself
-
-**Triage**: `Fixable with a redesign`
-
-**Status**: not fixed — nothing is lost: the changes stay on the device and go with the next sync, whatever starts it.
-
-### Symptom
-
-An automatic sync that fails for a passing reason, a dropped connection say, is not repeated on a timer. The next one comes with the next
-change, the next periodic refresh, leaving the app, or the next start. With the refresh interval set to "Manual" there is no periodic
-one, so on a desktop left running, the last changes can stay unsent, and those of other devices unreceived, until the user does something.
-
-### Workaround
-
-"Sync now", or a refresh interval other than "Manual".
-
-### What a real fix would need
-
-A retry scheduled after a transient failure, at growing intervals, that heeds the network gate and the suspension of automatic syncs.
 
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 

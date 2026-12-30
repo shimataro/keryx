@@ -1977,6 +1977,27 @@ windows, both measured from the last change (a burst collapses into one sync):
 
 Deferring a change never loses it, even when the sync that would have sent it fails or is cancelled: the next sync of any kind finds it in the outbox (see "Sending" above). Only how soon other devices see it changes.
 
+### Retrying a Failed Sync
+
+While the app runs, `SyncRepository` retries by itself a sync that failed for a reason that may pass, so that neither the unsent
+changes nor those of other devices wait for the next change, refresh or launch (`SyncRetries`):
+
+- A sync is retried, whether the user or the app started it, after:
+  - a failure `isRetryableSyncFailure` accepts: a `CloudStorageException`, or a `SyncConflictException` left after `SYNC_MAX_RETRY` tries.
+    Android's background jobs ask the same. A file larger than a device accepts, to send (`SendTooLargeException`) or to download
+    (`CloudDownloadTooLargeException`), is excepted: it fails the same way each time, after transferring a lot;
+  - an exception other than a cancellation;
+  - a sync that left rows to send because a body kept changing during its upload.
+- A failed reset is never done again by itself.
+- The wait is `SYNC_RETRY_FIRST_MS` (1 minute) at first and doubles with every retry up to `SYNC_RETRY_MAX_MS` (1 hour). Other syncs that fail
+  meanwhile do not move it.
+- A sync that completes, stops before a bulk transfer (the network gate resumes that one) or fails for another reason, a
+  successful reset, and a connection being made or removed drop the retry and start the waits over. The waiting job takes the retry with an atomic
+  `compareAndSet` before it syncs, so a dropped one never runs. One already taken when the connection changes runs over the connection there is
+  then, as an ordinary sync, or does nothing without one.
+- It is an automatic sync, so the network gate and the automatic-sync suspension apply.
+- A retry that fails for the reason `lastSyncError` already gives posts no notification, so one the user has dismissed does not come back each time.
+
 ### Sync Progress Feedback
 
 `SyncRepository` exposes `syncPhase: StateFlow<SyncPhase>` (`IDLE`, `CHECKING`, `DOWNLOADING`, `MERGING`,

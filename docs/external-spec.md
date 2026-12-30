@@ -89,6 +89,9 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   reading pauses for a few minutes, when the app leaves the foreground, or with the next refresh or
   manual sync. Subscription, folder, tag and settings changes still sync within seconds. See
   [sync-architecture.md](sync-architecture.md).
+- A sync that failed for a reason that may pass, such as a lost connection, is tried again by itself while the app runs, at growing
+  intervals of up to an hour. It is an automatic sync, so the mobile-data setting below applies, and it does not repeat the error notification
+  while the reason stays the same.
 - While a sync is running, the connected provider's row in the Cloud Sync settings tab shows its
   current progress instead of just a plain spinner, so a long first sync doesn't look stalled.
 - **On Android and iOS, automatic sync over mobile data sends and receives changes only, by default.**

@@ -457,6 +457,19 @@ internal class SyncDevice(
             repo.foldLimits = value
         }
 
+    /**
+     * Whether a failed sync of this device is tried again by itself; kept over [restart]. Off unless set: the wait passes in
+     * real time in a long simulation, and in virtual time while a test waits for real I/O, so a sync no test asked for could
+     * run at any point — even one of a "process" [restart] ended.
+     */
+    var retriesFailedSyncs = false
+        set(value) {
+            field = value
+            repo.retryDelayMs = retryDelay()
+        }
+
+    private fun retryDelay(): (Int) -> Long = if (retriesFailedSyncs) ::syncRetryDelayMs else { _ -> Long.MAX_VALUE }
+
     init {
         if (existingDbFile == null) {
             val (f, d, database) = fileDb()
@@ -495,6 +508,7 @@ internal class SyncDevice(
         ).also { repo ->
             sendLimits?.let { repo.sendLimits = it }
             repo.foldLimits = foldLimits
+            repo.retryDelayMs = retryDelay()
         }
     }
 
