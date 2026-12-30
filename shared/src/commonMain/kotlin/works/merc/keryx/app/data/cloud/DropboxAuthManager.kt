@@ -4,7 +4,6 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.post
 import io.ktor.http.Parameters
-import io.ktor.http.parameters
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.DROPBOX_AUTHORIZE_ENDPOINT
@@ -40,13 +39,12 @@ class DropboxAuthManager(
         codeVerifier: String,
         redirectUri: String,
     ): Result<OAuthTokens> = tokenRequest(
-        parameters {
-            append("grant_type", "authorization_code")
-            append("code", code)
-            append("client_id", clientId)
-            append("redirect_uri", redirectUri)
-            append("code_verifier", codeVerifier)
-        },
+        authorizationCodeForm(
+            clientId = clientId,
+            code = code,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+        ),
     )
 
     /**
@@ -57,11 +55,10 @@ class DropboxAuthManager(
      * @return The refreshed OAuth tokens, preserving the supplied refresh token.
      */
     override suspend fun refresh(clientId: String, refreshToken: String): Result<OAuthTokens> = tokenRequest(
-        parameters {
-            append("grant_type", "refresh_token")
-            append("refresh_token", refreshToken)
-            append("client_id", clientId)
-        },
+        refreshTokenForm(
+            clientId = clientId,
+            refreshToken = refreshToken,
+        ),
         keepRefreshToken = refreshToken,
     )
 

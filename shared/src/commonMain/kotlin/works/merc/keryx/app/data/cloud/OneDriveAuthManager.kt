@@ -2,7 +2,6 @@ package works.merc.keryx.app.data.cloud
 
 import io.ktor.client.HttpClient
 import io.ktor.http.Parameters
-import io.ktor.http.parameters
 import kotlinx.serialization.json.Json
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.ONEDRIVE_AUTHORIZE_ENDPOINT
@@ -39,23 +38,21 @@ class OneDriveAuthManager(
         codeVerifier: String,
         redirectUri: String,
     ): Result<OAuthTokens> = tokenRequest(
-        parameters {
-            append("grant_type", "authorization_code")
-            append("code", code)
-            append("client_id", clientId)
-            append("redirect_uri", redirectUri)
-            append("code_verifier", codeVerifier)
-            append("scope", ONEDRIVE_SCOPES)
-        },
+        authorizationCodeForm(
+            clientId = clientId,
+            code = code,
+            codeVerifier = codeVerifier,
+            redirectUri = redirectUri,
+            scope = ONEDRIVE_SCOPES,
+        ),
     )
 
     override suspend fun refresh(clientId: String, refreshToken: String): Result<OAuthTokens> = tokenRequest(
-        parameters {
-            append("grant_type", "refresh_token")
-            append("refresh_token", refreshToken)
-            append("client_id", clientId)
-            append("scope", ONEDRIVE_SCOPES)
-        },
+        refreshTokenForm(
+            clientId = clientId,
+            refreshToken = refreshToken,
+            scope = ONEDRIVE_SCOPES,
+        ),
         keepRefreshToken = refreshToken,
     )
 
