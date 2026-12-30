@@ -22,7 +22,7 @@ import works.merc.keryx.app.domain.TransportSchema
  * Android implementation. Opens a dedicated `io.requery.android.database.sqlite.SQLiteDatabase`
  * connection directly — the Android equivalent of the desktop actual's dedicated JDBC connection —
  * rather than going through `data/local/DatabaseDriverFactory`'s `AndroidSqliteDriver`. Unlike
- * desktop's `JdbcSqliteDriver` (which opens a fresh connection per statement, forcing the whole
+ * desktop's driver (which runs each statement on any of several connections, forcing the whole
  * attach/merge/detach sequence onto one explicit connection), `AndroidSqliteDriver` holds a single
  * long-lived connection — but [works.merc.keryx.app.data.local.DatabaseDriverFactory]'s connection
  * is still not reused here, both to keep this class's SQLite-driver knowledge independent of the

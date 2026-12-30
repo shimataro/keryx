@@ -345,7 +345,15 @@ routes onto it, and only then add the new route.
 
 ### DatabaseDriverFactory (expect / actual)
 
-`expect class DatabaseDriverFactory { fun create(): SqlDriver }` in `commonMain`. The desktop `actual` creates a `JdbcSqliteDriver`, checks `PRAGMA user_version`, and manually drives `KeryxDatabase.Schema` create / migrate (because SQLDelight's JVM driver does not auto-track schema version).
+`expect class DatabaseDriverFactory { fun create(): SqlDriver }` in `commonMain`. The desktop `actual` creates an `ImmediateTransactionSqliteDriver` (a wrapper around SQLDelight's `JdbcSqliteDriver`), checks `PRAGMA user_version`, and manually drives `KeryxDatabase.Schema` create / migrate (because SQLDelight's JVM driver does not auto-track schema version).
+
+That driver keeps its connections open between statements (`SqliteConnectionPool`), where `JdbcSqliteDriver` alone would open
+one per statement and have SQLite read the whole schema each time. A thread has one connection to itself while it uses it, any
+number can be in use at once, and at most `MAX_IDLE_CONNECTIONS` (4) stay open unused, holding no lock. A connection anything failed
+on is closed instead of kept: a `COMMIT` refused with `SQLITE_BUSY` leaves its transaction, and so the write lock, on it. Which
+connection a statement gets is not fixed, and what a statement sets on its connection stays there, so an `ATTACH`, a `PRAGMA` that sets the
+connection (`user_version` is the file's) or a raw `BEGIN` never goes through the driver, and a temporary table only inside one
+transaction that also drops it. The database file is open for as long as the app runs.
 
 A `user_version` **newer** than `KeryxDatabase.Schema.version` means a newer build migrated the file
 (an older release reinstalled over a newer one, or a newer development build run against the same data
@@ -419,7 +427,7 @@ back, or Data Saver / Low Data Mode, which no setting overrides.
 
 ### DatabaseMerger (expect / actual) — Key to Sync Merge
 
-ATTACH DATABASE merge runs through `platform/DatabaseMerger`, NOT the SQLDelight driver. SQLDelight's JVM `JdbcSqliteDriver` opens a fresh connection per statement for file DBs, so an `ATTACH` on one call is invisible to the merge statements on the next. `DatabaseMerger` does the whole attach → version check → merge → detach on a single dedicated JDBC connection.
+ATTACH DATABASE merge runs through `platform/DatabaseMerger`, NOT the SQLDelight driver. The desktop driver runs each statement on any of several kept connections, so an `ATTACH` on one call may be invisible to the merge statements on the next. `DatabaseMerger` does the whole attach → version check → merge → detach on a single dedicated JDBC connection.
 
 It has two entry points with one implementation per `actual`: `mergeTransport` for a delta-sync transport file
 (checked against `TransportSchema` — its version, its migrations through `TransportFiles.prepareForMerge`, and
@@ -1240,8 +1248,8 @@ list made one emission proportional to the whole corpus's text, and the list que
 write to `articles` or `feeds`. The list queries in `articles.sq` project exactly those eight columns
 and map them with `::ArticleListRow`; the body is loaded per selected article via
 `getArticleById`, and `_selectedArticle` therefore stays a full `Articles`. That load runs off the
-UI thread and applies latest-wins — it pulls `content` on a connection the JVM driver opens per
-statement, so under a merge's or refresh's write lock it could otherwise burn the whole
+UI thread and applies latest-wins — it pulls `content` on a connection of the thread's
+own, so under a merge's or refresh's write lock it could otherwise burn the whole
 `busy_timeout` on the UI thread, ~30 times a second under a held arrow key. `HomeViewModel` keeps a
 synchronous `selectionCursorId` alongside it, so keyboard navigation steps from where the user
 actually is rather than from the last hydration to land. Because a narrowed

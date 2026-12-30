@@ -237,8 +237,8 @@ The package root is `works.merc.keryx.app` (reverse-DNS of `keryx.merc.works`).
    `paths:` — FTS / sync / driver code. Editing without reading first does not
    trigger it, so read the rule yourself if in doubt).
 2. **The ATTACH-DATABASE merge runs through `platform/DatabaseMerger`, NOT the
-   SQLDelight driver** (the JVM `JdbcSqliteDriver` opens a fresh connection per
-   statement, so an `ATTACH` wouldn't survive to the next merge statement).
+   SQLDelight driver** (the desktop driver runs each statement on any of several
+   kept connections, so the next merge statement might not see an `ATTACH`).
    Details → `.claude/rules/sync-merge.md`.
 3. **No hardcoded user-facing strings.** All UI text goes through Compose
    Multiplatform resources. Two locales ship: `composeResources/values/strings.xml`

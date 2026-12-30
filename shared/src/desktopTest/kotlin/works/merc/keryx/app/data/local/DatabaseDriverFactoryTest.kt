@@ -62,4 +62,22 @@ class DatabaseDriverFactoryTest {
         assertEquals(newer, userVersion(file))
         assertTrue(tableNames(file).isEmpty())
     }
+
+    /** A startup that failed is tried again over the same file, by a driver of its own. */
+    @Test
+    fun aFileThatCouldNotBeOpenedOpensOnceItsFaultIsGone() {
+        val file = tempDb()
+        fun run(sql: String) = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { it.execute(sql) }
+        }
+        run("CREATE TABLE articles (x INTEGER)") // in the way of the schema's own
+
+        assertFailsWith<Exception> { DatabaseDriverFactory().createDriver(file) }
+        assertEquals(0L, userVersion(file))
+        assertEquals(setOf("articles"), tableNames(file), "rolled back whole")
+
+        run("DROP TABLE articles") // needs every lock of the failed attempt to be gone
+        DatabaseDriverFactory().createDriver(file).close()
+        assertEquals(KeryxDatabase.Schema.version, userVersion(file))
+    }
 }

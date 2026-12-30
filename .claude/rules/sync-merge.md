@@ -32,9 +32,9 @@ paths:
 # Critical constraint: ATTACH-DATABASE merge — DO NOT violate without explicit user approval
 
 **The ATTACH-DATABASE merge runs through `platform/DatabaseMerger`, NOT the
-SQLDelight driver.** SQLDelight's JVM `JdbcSqliteDriver` opens a fresh
-connection per statement for file DBs, so an `ATTACH` on one call is invisible
-to the merge statements on the next. `DatabaseMerger` does the whole
+SQLDelight driver.** The desktop driver runs each statement on any of several
+kept connections (`SqliteConnectionPool`), so an `ATTACH` on one call may be invisible
+to the merge statements on the next, and would stay on the connection it ran on. `DatabaseMerger` does the whole
 attach → version-check → merge → detach on a single dedicated connection — JDBC on desktop,
 requery's `SQLiteDatabase` on Android, and `RawSqliteConnection` (`appleMain`) on Apple. The same
 holds for building and validating transport files (`DeltaExporter`, `TransportFiles`), which go

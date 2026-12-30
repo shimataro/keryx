@@ -3,9 +3,9 @@ package works.merc.keryx.app.platform
 /**
  * Performs the ATTACH-DATABASE merge on a single dedicated DB connection.
  *
- * This must NOT go through the app's SQLDelight driver: that driver opens a
- * fresh connection per statement for file databases, so an `ATTACH` would not
- * be visible to the subsequent merge statements. Doing the whole merge on one
+ * This must NOT go through the app's SQLDelight driver: on desktop that driver
+ * runs each statement on any of several connections, so an `ATTACH` might not
+ * be visible to the subsequent merge statements, and would stay on its connection. Doing the whole merge on one
  * connection (and committing) keeps the attachment alive; the SQLDelight driver
  * then reads the committed result on its next query.
  */

@@ -557,4 +557,28 @@ class FeedIdentityMergeTest {
         }
         assertEquals(identityState(viaFileFirst), identityState(viaEdgeFirst))
     }
+
+    /** The driver keeps its connection, so a temp table left on it would hold a copy of the merged articles from then on. */
+    @Test
+    fun aLocalMergeLeavesNoTempTableOnItsConnection() {
+        val (driver, db) = works.merc.keryx.app.inMemoryDb()
+        try {
+            fun tempTables() = driver.executeQuery(null, "SELECT COUNT(*) FROM sqlite_temp_master", { cursor ->
+                cursor.next()
+                app.cash.sqldelight.db.QueryResult.Value(cursor.getLong(0))
+            }, 0).value
+            for (id in listOf("fa", "fb", "fc")) driver.execute(null, TransportFixtures.feed(id, url = "https://ex.com/$id"), 0)
+            var during: Long? = null
+            repeat(2) { round ->
+                db.transaction {
+                    FeedIdentitySql.mergeLocally(driver, "fa", listOf("fb", "fc")[round])
+                    during = tempTables()
+                }
+                assertEquals(0L, during, "merge ${round + 1}")
+            }
+            assertEquals(listOf("fa"), db.feedsQueries.getAllIncludingDeleted().executeAsList().map { it.id })
+        } finally {
+            driver.close()
+        }
+    }
 }

@@ -2165,7 +2165,7 @@ and the ambiguous `SQLITE_ERROR` case of the classification below is checked aga
 (`TransportFiles.schemaMatches`) instead of `MergeSchema`. `merge` keeps the pre-delta mode for the migration.
 
 > [!IMPORTANT]
-> SQLDelight's JVM `JdbcSqliteDriver` opens a new connection per statement for file DBs. Therefore, executing `ATTACH` through the driver makes it invisible to subsequent merge statements (`no such table: cloud.*`). The merge is done on a **single dedicated connection** in `platform/DatabaseMerger`: attach → version check → merge (transaction) → detach.
+> The desktop driver runs each statement on any of several kept connections. Therefore, an `ATTACH` executed through the driver may be invisible to subsequent merge statements (`no such table: cloud.*`). The merge is done on a **single dedicated connection** in `platform/DatabaseMerger`: attach → version check → merge (transaction) → detach.
 
 **Conditions every merge rule must meet**, so that the guarantees in "Design Philosophy" (no data lost, and the convergence of
 eventual consistency) hold for any statement added or changed:

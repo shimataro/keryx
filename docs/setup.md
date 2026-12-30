@@ -282,7 +282,7 @@ The app's local data (`keryx.db`, `local_settings.json`) is created in the OS-st
 | Windows | `%APPDATA%\Keryx` |
 | Linux | `$XDG_DATA_HOME/Keryx` (default `~/.local/share/Keryx`) |
 
-To reset data during development, delete `keryx.db` and `local_settings.json` in this directory.
+To reset data during development, quit the app, then delete `keryx.db` and `local_settings.json` in this directory.
 
 ## Common Issues
 

@@ -38,9 +38,9 @@ See CLAUDE.md constraints #1–#2.
   `no such table`.
 - Does full-text search go through `FtsSearch` (rowid join + `MATCH`)?
 - Does any ATTACH-DATABASE merge run through `platform/DatabaseMerger` on a
-  single connection, NOT the SQLDelight driver? The JVM driver opens a fresh
-  connection per statement, so an `ATTACH` issued there is invisible to the next
-  statement (`no such table: cloud.*`).
+  single connection, NOT the SQLDelight driver? The desktop driver
+  runs each statement on any of several kept connections, so an `ATTACH` issued there
+  may be invisible to the next statement (`no such table: cloud.*`).
 - Does the merge SQL keep explicit column lists and the NOT-EXISTS/EXISTS guards
   (no `SELECT *`)?
 

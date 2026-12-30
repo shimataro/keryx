@@ -224,7 +224,7 @@ contacted.
   starring it, for example). To remove it, first disconnect cloud sync on every device, then delete the sync files from
   your cloud storage account: a device still connected would upload what it holds again. Connecting a device again
   uploads the article text that device still holds, deleted articles' included.
-- To erase all local Keryx data: on desktop, delete `keryx.db` and
+- To erase all local Keryx data: on desktop, quit Keryx, then delete `keryx.db` and
   `local_settings.json` from the application data directory described above, along
   with the cache directory named in "Data stored on your device" (it holds the
   favicon cache and the article reader's WebView data), or simply uninstall the app.

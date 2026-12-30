@@ -580,6 +580,14 @@ internal object FeedIdentitySql {
             listOf("DELETE FROM main.sync_merging")
 
     /**
+     * Drops every temp table [localStatements] makes. A driver keeps its connection, and with it its temp tables, long after
+     * the merge: these would go on holding a copy of the merged articles, bodies included.
+     */
+    private val dropLocalTables: List<String> = localStatements
+        .mapNotNull { Regex("""^CREATE TEMP TABLE IF NOT EXISTS (\w+)""").find(it)?.groupValues?.get(1) }
+        .map { "DROP TABLE temp.$it" }
+
+    /**
      * Merges the feeds [idA] and [idB] — which hold, or are about to hold, the same URL — on [driver]:
      * records their edge in `ks_feed_edge` and runs [localStatements], moving both (and every feed of
      * their identity) onto the canonical id. Run it inside the caller's transaction, so the edge and
@@ -594,6 +602,6 @@ internal object FeedIdentitySql {
             bindString(2, idA)
             bindString(3, idB)
         }
-        for (sql in localStatements) driver.execute(null, sql, 0)
+        for (sql in localStatements + dropLocalTables) driver.execute(null, sql, 0)
     }
 }

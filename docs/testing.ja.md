@@ -302,7 +302,8 @@ AGP の `build` ライフサイクルは `androidTest` ソースセットに対�
 - Linux の SNI トレイ（`TrayPixmapTest`＝ビッグエンディアン ARGB32 / RGBA エンコーダーとアルファ保全、`TrayMenuModelTest`＝dbusmenu レイアウト、`TrayMenuRevisionTest`＝revision / `AboutToShow` / イベントディスパッチ、`DBusSignatureTest`＝export した D-Bus シグネチャ）
 - Windows のトレイメニュー（`WindowsTrayMenuTest`＝構築される Swing ウィジェット・ラベル・コールバック・heavyweight ポップアップの強制。置き換え対象の AWT ウィジェットは HiDPI の Windows デスクトップで自身のラベルを重ねて描画してしまう）
 - KDE Global Menu / AppMenu（`AppMenuTreeTest`＝共有メニューツリーモデルの形状／`isMacOs` による省略／有効・チェック状態のミラーリング／任意の「メニューバーを表示」項目、`AppMenuLayoutBuilderTest`＝再帰的な `com.canonical.dbusmenu` レイアウト／プロパティフィルタリング／チェックボックスマッピング／行きがけ順 id の安定性、`AppMenuRevisionTest`＝revision の増分／`AboutToShow`／クリックディスパッチ／重複排除なし、`AppMenuSignatureTest`＝`com.canonical.AppMenu.Registrar` のワイヤーシグネチャ、`MenuBarVisibilityTest`＝AWT キーコードマップ／ショートカット→ノードのマッチャ／表示状態の永続化）
-- `SqliteConnectionPropertiesTest`（本番の接続プロパティが実際に全接続へ届くこと——外部キー有効化、`busy_timeout` 適用——は単発の `PRAGMA` では担保できない。JVM ドライバは文ごとに新しい接続を開くため）
+- `SqliteConnectionPropertiesTest`（本番の接続プロパティが実際に全接続へ届くこと——外部キー有効化、`busy_timeout` 適用——は単発の `PRAGMA` では担保できない。JVM ドライバは複数ある接続のどれかで文を実行するため）
+- `SqliteConnectionPoolTest`／`ImmediateTransactionSqliteDriverTest`（デスクトップのドライバが保持する接続。どのスレッドでも使い回すが、2 つのスレッドが同時に使うことはない（問い合わせの中の問い合わせも含む）。保持するのは最大 `MAX_IDLE_CONNECTIONS` 本。何かが失敗した接続は閉じるので、拒否された `COMMIT` がロックを残さない。別の接続による変更が見える）
 - `FormatTimestampTest`（`formatTimestamp` の正確な出力を固定する。他のタイムスタンプ検証は期待値をその関数自体から導出するため、この検証はできない）
 - `LazyNativePopupTest`（最初の右クリックまでネイティブなものは何も構築されない。`LocalNativeWindow` が null になる Compose UI テストでは観測できない。あわせて、クリックは呼び出し側のその後の項目ではなく、メニューを最後に表示したときの項目で解決されること）
 - `WindowGeometryTest`（ダイアログウインドウのジオメトリ: オーナー中心配置と画面境界クランプ、自動フィットの計算 `fitWindowSize`/`sizeMatches`、`nextDialogFit` のドリフト補正ステートマシン——フィットが確定した**後**に Compose の関知しないところでサイズが適用される回帰ケースも依然として補正されること、拒否するウインドウマネージャがガードを無限に回さないための試行回数上限、フィットが着地するまでダイアログを不可視に保つ `presentable` フラグ——その上限を使い切った時点での解放を含め、ジオメトリを拒否するウインドウマネージャがダイアログを不可視のままにし続けることは決してない）
