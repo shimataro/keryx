@@ -33,6 +33,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -179,6 +180,41 @@ class HomeViewModelWriteFailureTest {
         assertEquals("a1", vm.selectedArticle.value?.id)
         assertEquals(0L, vm.selectedArticle.value?.is_read, "the loaded selection shows the DB's unread, not the failed read")
         assertEquals(0L, vm.row("a1").is_read)
+    }
+
+    @Test
+    fun aFailedStarIsUndoneWhileTheSelectionIsStillLoadingItsBody() = runVmTest {
+        val hydration = HoldingDispatcher()
+        val vm = newViewModel("a1", "a2", hydration = hydration)
+        failStarWrites()
+
+        // Released on every way out, so a failed assertion cannot leave the ViewModel's coroutines
+        // queued on it (closing the fixture would then wait for them forever).
+        try {
+            hydration.hold()
+            vm.selectArticle(vm.row("a1"))
+            vm.setStarred(vm.row("a1"), starred = true)
+            assertEquals(1L, vm.selectedArticleRow.value?.is_starred, "precondition: the star shows ahead of its write")
+            testScheduler.advanceUntilIdle()
+
+            assertTrue(hydration.queuedCount > 0, "precondition: the body lookup is still held")
+            assertNull(vm.selectedArticle.value, "precondition: the body has not loaded")
+            assertOneLocalWriteFailure()
+            assertEquals(0L, dbIsStarred("a1"))
+            // Checked before the body arrives: the loaded article then replaces this row.
+            assertEquals("a1", vm.selectedArticleRow.value?.id)
+            assertEquals(0L, vm.selectedArticleRow.value?.is_starred, "the loading selection shows the DB's star, not the failed one")
+
+            hydration.release()
+            testScheduler.advanceUntilIdle()
+        } finally {
+            hydration.release()
+        }
+
+        assertEquals("a1", vm.selectedArticle.value?.id)
+        assertEquals(0L, vm.selectedArticle.value?.is_starred)
+        assertEquals(0L, vm.selectedArticleRow.value?.is_starred)
+        assertEquals(0L, dbIsStarred("a1"))
     }
 
     @Test
