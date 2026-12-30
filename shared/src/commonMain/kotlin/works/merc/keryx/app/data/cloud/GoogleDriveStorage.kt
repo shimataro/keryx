@@ -546,6 +546,19 @@ class GoogleDriveStorage(
         Result.Ok(entries)
     }
 
+    /** The `Date` of a one-entry `files.list`. */
+    override suspend fun serverNow(): Result<Long?> = withToken(retryTransient = true) { token ->
+        val response = client.get("$apiBase/files") {
+            bearerAuth(token)
+            url {
+                parameters.append("spaces", APP_DATA_FOLDER)
+                parameters.append("fields", "files(id)")
+                parameters.append("pageSize", "1")
+            }
+        }
+        if (response.status.isSuccess()) Result.Ok(response.serverNowMillis()) else mapError(response)
+    }
+
     /** Lists all app-data files matching [name] (there should be at most one). */
     private suspend fun listFilesByName(token: String, name: String): Result<List<DriveFile>> {
         val response = client.get("$apiBase/files") {

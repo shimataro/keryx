@@ -231,9 +231,10 @@ encoded in its name rather than in a folder.
 - `<dev>` is the writing device's sync identity (`sync_state.ks_device_id`), issued afresh every time the device
   joins a generation.
 - `<createdAt>` is the file's creation time (Unix milliseconds, in decimal), the same value as its
-  `ks_meta.created_at`: for a delta, and a generation's first base, the writing device's clock; for a folded base, the
-  earlier of the server time of the listing it was folded from and the folding device's clock (see "Bases and Garbage
-  Collection"). Whether a base's vector may
+  `ks_meta.created_at`: for a delta, the writing device's clock; for a base, the earlier of the server's time and the
+  writing device's clock. A folded base takes the server's time from the listing it was folded from (see "Bases and Garbage
+  Collection"); a generation's first base, which may have no listed file to tell it, from the `Date` of a small listing request
+  (`CloudStorage.serverNow`), and an answer without a readable one leaves the device's clock alone. Whether a base's vector may
   imply a delta is decided from the listing alone, from the two names and the delta's listed server modification
   time (see "Transport schema").
 - `<hash>` is the first 32 hex digits of the SHA-256 of the *uncompressed* file (12 in a generation of transport
@@ -912,7 +913,8 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   most `KS_BODY_FILE_REUSE_MS` (15 days) old by the server's clock — half of the shortest time in which it can go; otherwise
   the text is uploaded again. A base or delta naming body files is begun within `KS_BODY_FILE_NAMED_WITHIN_MS` (5 days) of the listing
   that showed them (a generation's first base, of the look at where the bodies its device does not hold are), and its
-  upload is over within as long of its own creation, so nothing names a body file older than 25 days,
+  upload is over within as long of when it was begun, by the device's own clock (a first base can carry an earlier creation
+  time), so nothing names a body file older than 25 days,
   5 days short of the earliest deletion. A send asks both, the latter right before the upload and again after it, before what it
   carries counts as sent: a sync that stood still for longer (a device asleep) fails instead, and the next one looks again. A
   send to be resumed too late for it is dropped, and the same sync sends its changes anew. A base's segments go up before it without

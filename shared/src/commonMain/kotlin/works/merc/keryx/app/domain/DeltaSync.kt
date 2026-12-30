@@ -5441,9 +5441,13 @@ internal class DeltaSync(
         val snapshotPath = FileIO.join(tempDir, "ks-first-base.db")
         val device = deviceId()
         val n = lastSeq() + 1
-        val meta = TransportMeta(generation, TransportFileKind.BASE, device, n, clock.nowMillis())
-        // From here on, the time since the base's creation is asked about ([uploadAndCommit]).
+        val preparedAt = clock.nowMillis()
+        // From here on, the time since then is asked about ([uploadAndCommit]).
         if (!mayNameBodyFiles(placesAt)) return Result.Err(bodyFilesTooOld())
+        // Dated as a fold's base is: under this device's clock alone, one running ahead, no later base could take this one's
+        // place until that date. Unlike a fold, it cannot wait for an answer that carries the server's time.
+        val createdAt = baseDate(preparedAt, cloud.serverNow().valueOrElse { return it }) ?: preparedAt
+        val meta = TransportMeta(generation, TransportFileKind.BASE, device, n, createdAt)
         // It is its device's first file (a join has just reset ks_last_seq): its own chain entry carries its
         // name without the hash, which its content decides, and a random UUID (TransportChain.ownEntry).
         check(n == 1L) { "A new generation's base must be its device's first file" }
@@ -5470,7 +5474,7 @@ internal class DeltaSync(
             setPhase(SyncPhase.PREPARING)
             building(plain) { BaseExporter.directory(snapshotPath, plain, meta, parts, sizes(listed) + bodies.uploaded) }.valueOrElse { return it }
             deleteDbBestEffort(snapshotPath)
-            return recordAndUpload(cloud, plain, meta, snapshot.highWaterSeq, full = true, empty = false, leftOut = snapshot.leftOut).onOk {
+            return recordAndUpload(cloud, plain, meta, snapshot.highWaterSeq, full = true, empty = false, leftOut = snapshot.leftOut, preparedAt = preparedAt).onOk {
                 // A new generation's base: it carries all [queueCatchUpOnce] would queue.
                 setState(SYNC_STATE_KS_CATCH_UP_QUEUED, caughtUp(generation))
             }
@@ -5607,6 +5611,9 @@ internal class DeltaSync(
      * committed at once.
      *
      * @param leftOut what the file leaves out ([recordLeftOut]), recorded no later than its outbox entries go.
+     * @param preparedAt when the file was begun, by this device's clock, if that is not the creation
+     *   time it carries: a first base's can be earlier ([sendFirstBase]). It is not recorded, since a first base is never resumed:
+     *   until it is committed no pointer names its generation, and the next sync begins another.
      * @param bodyFilesSeenAt when the listing was made that showed the body files the file names, if before the file was begun.
      */
     private suspend fun recordAndUpload(
@@ -5617,7 +5624,8 @@ internal class DeltaSync(
         full: Boolean,
         empty: Boolean,
         leftOut: List<DeltaExportSql.LeftOut>,
-        bodyFilesSeenAt: Long = meta.createdAt,
+        preparedAt: Long = meta.createdAt,
+        bodyFilesSeenAt: Long = preparedAt,
     ): Result<TransportFileName?> {
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_RECORD, "")
         if (empty) {
@@ -5669,7 +5677,7 @@ internal class DeltaSync(
             recordLeftOut(leftOut)
         }
         setPhase(SyncPhase.UPLOADING)
-        uploadAndCommit(cloud, attempt, pending).valueOrElse { return it }
+        uploadAndCommit(cloud, attempt, pending, preparedAt).valueOrElse { return it }
         return Result.Ok(name)
     }
 
@@ -5678,19 +5686,20 @@ internal class DeltaSync(
      * everything as it was — the outbox, `ks_last_seq`, `sync_applied`, the cursor and `ks_attempt` — so the next sync
      * sends the same file again (step 0) — or, once it is too old for that, a new one, as is the case when the body files it
      * names may be gone by now ([mayNameBodyFiles]): judged by when they were listed ([SendAttempt.bodyFilesSeenAt]) and by
-     * the file's creation, before the upload and again after it, which can stand still itself (waiting out a rate limit, a
+     * when the file was begun ([preparedAt]), before the upload and again after it, which can stand still itself (waiting out a rate limit, a
      * device asleep). What went up then is merged by the others, but not taken for sent here.
      */
     private suspend fun uploadAndCommit(
         cloud: CloudStorage,
         attempt: SendAttempt,
         pending: String,
+        preparedAt: Long = attempt.name.createdAt,
     ): Result<Unit> {
         val name = attempt.name.fileName
         testHook?.invoke(SyncHookPoint.BEFORE_SEND_UPLOAD, name)
-        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
+        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(preparedAt)) return Result.Err(bodyFilesTooOld())
         cloud.createOnce(name, pending).valueOrElse { return it }
-        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(attempt.name.createdAt)) return Result.Err(bodyFilesTooOld())
+        if (!mayNameBodyFiles(attempt.bodyFilesSeenAt) || !mayNameBodyFiles(preparedAt)) return Result.Err(bodyFilesTooOld())
         testHook?.invoke(SyncHookPoint.AFTER_SEND_UPLOAD, name)
         db.transaction {
             attempt.highWaterSeq?.let { db.sync_bookkeepingQueries.deleteOutboxUpTo(it) }
@@ -5829,15 +5838,11 @@ internal class DeltaSync(
     ): Result<Pair<BaseCoverage, CloudFileEntry>?> {
         val inputDeltas = foldInput(listing.deltaNames.filter { d -> inputBases.none { it.covers(d, listing.seen(d)) } }, listing)
         if (inputDeltas.isEmpty()) return Result.Ok(null)
-        // The base is dated by the server's time of this listing, so whether its vector implies a delta compares two
-        // server times (the delta's listed modification time against this one), never the writing device's clock —
-        // but never later than this device's clock: an earlier build reads the cutoff against the deltas' creation
-        // times alone, and a date past this device's time would let it imply more than the base would by that time.
-        val serverNow = listing.serverNow?.takeIf { it >= 0 } ?: run {
+        val dated = baseDate(clock.nowMillis(), listing.serverNow) ?: run {
             Log.warn(TAG, "Folding skipped: the listing carries no server time")
             return Result.Ok(null)
         }
-        val createdAt = minOf(clock.nowMillis(), serverNow).takeIf { it >= 0 } ?: run {
+        val createdAt = dated.takeIf { it >= 0 } ?: run {
             Log.warn(TAG, "Folding skipped: the device's clock is before 1970")
             return Result.Ok(null)
         }
@@ -6541,6 +6546,15 @@ internal class DeltaSync(
 internal const val MARK_INDEX_PENDING_SQL =
     "INSERT INTO main.sync_state (key, value) VALUES ('$SYNC_STATE_INDEX_PENDING', '1') " +
         "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+
+/**
+ * The creation time of a base made at [deviceNow] by its device's clock, or `null` without a usable [serverNow]. It is the
+ * server's time, so whether the base's vector implies a delta compares two server times (the delta's listed modification
+ * time against this one), never the writing device's clock — but never later than the device's clock: an earlier build
+ * reads the cutoff against the deltas' creation times alone, and a date past the device's time would let it imply more than
+ * the base would by that time.
+ */
+private fun baseDate(deviceNow: Long, serverNow: Long?): Long? = serverNow?.takeIf { it >= 0 }?.let { minOf(deviceNow, it) }
 
 /**
  * A file to send came out larger than a device accepts: a segment, which takes a single row beyond any plausible size, a base's

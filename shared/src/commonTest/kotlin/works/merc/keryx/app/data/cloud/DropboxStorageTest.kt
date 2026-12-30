@@ -656,4 +656,28 @@ class DropboxStorageTest {
         job.join()
         assertNull(result)
     }
+
+    @Test
+    fun serverNowIsTheDateOfASmallListingAlsoWithoutAnAppFolder() = runTest {
+        val date = headersOf(HttpHeaders.Date, "Mon, 07 Dec 2026 10:00:00 GMT")
+        val bodies = mutableListOf<String>()
+        val listed = storage { request ->
+            bodies += request.url.encodedPath + " " + (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            respond("""{"entries":[],"cursor":"c","has_more":false}""", HttpStatusCode.OK, date)
+        }
+        assertEquals(Result.Ok(1_796_637_600_000L), listed.serverNow())
+        assertEquals(listOf("""/2/files/list_folder {"path":"","limit":1}"""), bodies)
+
+        val noFolder = storage { respond("""{"error_summary":"path/not_found/."}""", HttpStatusCode.Conflict, date) }
+        assertEquals(Result.Ok(1_796_637_600_000L), noFolder.serverNow())
+    }
+
+    @Test
+    fun serverNowIsNullWithoutADateAndAFailureIsReported() = runTest {
+        assertEquals(Result.Ok(null), storage { respond("{}", HttpStatusCode.OK) }.serverNow())
+        assertIs<Result.Err>(storage { respond("""{"error_summary":"other/."}""", HttpStatusCode.Conflict) }.serverNow())
+        val r = storage { respond("", HttpStatusCode.Unauthorized) }.serverNow()
+        assertIs<Result.Err>(r)
+        assertIs<CloudAuthException>(r.exception)
+    }
 }

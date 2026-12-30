@@ -352,6 +352,77 @@ class ServerClockSyncTest {
         assertFalse(coverage.covers(duplicate, ServerSeen.Unlisted), "an earlier version's rules do not imply it: $coverage")
     }
 
+    // ---- A generation's first base ----
+
+    /**
+     * A first base from a device whose clock runs a year ahead is dated by the server's time, so a later fold takes its place
+     * and it is collected — and the sync succeeds, though that date is far in the past by the device's own clock.
+     */
+    @Test
+    fun aFirstBaseFromAClockAheadIsDatedByTheServerAndReplacedByALaterFold() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud, clock = Clock { now + 365 * MILLIS_PER_DAY })
+        a.db.insertFeed("fa", now = 1)
+        a.syncOk()
+        val first = basesOf(cloud).single()
+        assertEquals(now, first.createdAt)
+        assertEquals(now, coverageOf(cloud, first).createdAt)
+
+        val b = device("b", cloud)
+        b.syncOk()
+        b.foldWithBulk(cloud, "x")
+        b.collectOnceBasesAreOld()
+
+        assertFalse(first in basesOf(cloud), "${basesOf(cloud)}")
+        val c = device("c", cloud)
+        c.syncOk()
+        assertTrue(c.db.hasFeed("fa") && c.db.hasFeed("x0"))
+    }
+
+    @Test
+    fun aResetFromAClockAheadDatesItsBaseByTheServer() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        val a = device("a", cloud, clock = Clock { now + 365 * MILLIS_PER_DAY })
+        a.syncOk()
+        val before = basesOf(cloud).toSet()
+        now += 1_000
+
+        assertIs<Result.Ok<Unit>>(a.repo.resetCloudData())
+
+        assertEquals(now, basesOf(cloud).single { it !in before }.createdAt)
+    }
+
+    /** The device's clock where it runs behind — an earlier build judges the date against it — and where no server time is known. */
+    @Test
+    fun aFirstBaseIsDatedByTheDevicesClockWhenThatIsEarlierOrTheOnlyOne() = slowTest {
+        val behind = FakeCloudStorage()
+        behind.serverClock = { now }
+        device("a", behind, clock = Clock { now - MILLIS_PER_DAY }).syncOk()
+        assertEquals(now - MILLIS_PER_DAY, basesOf(behind).single().createdAt)
+
+        val unknown = FakeCloudStorage()
+        unknown.serverNowAnswer = { Result.Ok(null) }
+        device("b", unknown).syncOk()
+        assertEquals(now, basesOf(unknown).single().createdAt)
+    }
+
+    @Test
+    fun aFailedLookupOfTheServersTimeSendsNothingAndTheNextSyncBeginsAgain() = slowTest {
+        val cloud = FakeCloudStorage()
+        cloud.serverClock = { now }
+        cloud.serverNowAnswer = { Result.Err(CloudStorageException("offline")) }
+        val a = device("a", cloud)
+        a.db.insertFeed("fa", now = 1)
+        assertIs<Result.Err>(a.repo.sync())
+        assertTrue(cloud.names().isEmpty())
+
+        cloud.serverNowAnswer = null
+        a.syncOk()
+        assertEquals(now, basesOf(cloud).single().createdAt)
+    }
+
     // ---- A cloned database's duplicate (device, seq) ----
 
     /**

@@ -1086,8 +1086,8 @@ can judge each by the server time it was listed with.
 **Triage**: `Accepted as spec`
 
 **Status**: not fixed — no data is lost, and it lasts only as long as the clock difference. Applies to bases an
-earlier build folded on a device whose clock runs behind, and to bases this build folds on a device whose clock runs
-behind the server.
+earlier build folded on a device whose clock runs behind, and to bases this build makes on a device whose clock runs
+behind the server; also to a first base dated ahead of the server (below), which a reset ends.
 
 ### Symptom
 
@@ -1099,10 +1099,12 @@ that clock too; either, folded under a clock running behind, cannot dominate an 
 clock. Both stay, so garbage collection does not delete the
 input base, and every fold downloads it again as an input — until a later fold builds a base that dominates both.
 
-The first base of a generation is dated by its device's clock alone. Where that ran **ahead** when the device connected first or reset the
-sync data, no later base dominates the first until that date has come: it stays, with every file it names, and every fold downloads it
-again. A base dated by a clock running behind also has an earlier cutoff, so its vector implies fewer of the recent deltas, which
+A base dated by a clock running behind also has an earlier cutoff, so its vector implies fewer of the recent deltas, which
 stay named a little longer.
+
+A generation's first base can be dated **ahead** of the server only where an earlier build made it, or the cloud storage's answer
+carried no readable time: no later base dominates it until that date has come, so it stays, with every file it names, and every
+fold downloads it again. A reset ends that; no further fix is planned for it.
 
 ### Diagnosis
 
@@ -1119,8 +1121,7 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 
 ### What a real fix would need
 
-For a first base dated ahead: dating it, like a fold's, by the earlier of the device's clock and the server's; one already in the cloud
-goes with a reset. For the rest: every device on a build that judges implication by the server's time too; bases could then be dated by the
+Every device on a build that judges implication by the server's time too; bases could then be dated by the
 listing's server time alone, and the remaining bases dated by a clock running behind are replaced by the next folds.
 
 ## Sync: v0.30.0 and earlier can put a feed's old URL or title back

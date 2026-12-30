@@ -543,6 +543,13 @@ interface CloudStorage {
     suspend fun list(prefix: String): Result<List<CloudFileEntry>>
 
     /**
+     * The server's current time as Unix millis — the HTTP `Date` of a small listing request — or `null` when the answer
+     * carries none that can be read. For when no listing entry can tell it ([CloudFileEntry.serverModifiedMillis]), as
+     * in a sync folder that is empty or does not exist yet, which is not an error here.
+     */
+    suspend fun serverNow(): Result<Long?>
+
+    /**
      * Downloads the file [entry] names, as [download] does, for an [entry] taken from [list].
      *
      * Only for files that are never replaced in place (the sync's content-named transport files), or whose later write is

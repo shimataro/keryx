@@ -382,6 +382,11 @@ internal class FakeCloudStorage : CloudStorage {
     /** Names every [list] leaves out while it is true for them, as a listing lagging behind a write would. */
     var listingHides: (String) -> Boolean = { false }
 
+    /** What [serverNow] answers instead of [serverClock]'s time, once set. */
+    var serverNowAnswer: (() -> Result<Long?>)? = null
+
+    override suspend fun serverNow(): Result<Long?> = serverNowAnswer?.invoke() ?: Result.Ok(serverClock())
+
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> {
         listHook?.invoke()
         listCount++

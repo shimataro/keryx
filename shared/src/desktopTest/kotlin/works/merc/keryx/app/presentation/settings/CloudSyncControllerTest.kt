@@ -109,6 +109,7 @@ private class AlwaysFailingCloudStorage : CloudStorage {
     override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = fail()
     override suspend fun metadata(path: String): Result<CloudFileMeta?> = fail()
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = fail()
+    override suspend fun serverNow(): Result<Long?> = fail()
 }
 
 /**
@@ -134,6 +135,7 @@ private class GatedCloudStorage(
     override suspend fun delete(path: String): Result<Unit> = Result.Ok(Unit)
     override suspend fun rename(from: String, to: String, rev: String): Result<Unit> = Result.Ok(Unit)
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> = Result.Ok(emptyList())
+    override suspend fun serverNow(): Result<Long?> = Result.Ok(null)
 }
 
 /**
@@ -226,6 +228,7 @@ private class HeldCloudStorage(private val delegate: CloudStorage = AlwaysFailin
     override suspend fun authenticate(): Result<Unit> { hold(); return delegate.authenticate() }
     override suspend fun metadata(path: String): Result<CloudFileMeta?> { hold(); return delegate.metadata(path) }
     override suspend fun list(prefix: String): Result<List<CloudFileEntry>> { hold(); return delegate.list(prefix) }
+    override suspend fun serverNow(): Result<Long?> { hold(); return delegate.serverNow() }
 }
 
 /** A [SqlDriver] whose reads of `sync_state` go through [gate]. */

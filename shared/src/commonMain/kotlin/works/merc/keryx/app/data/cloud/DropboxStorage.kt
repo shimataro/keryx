@@ -371,6 +371,22 @@ class DropboxStorage(
         Result.Ok(entries)
     }
 
+    /** The `Date` of a one-entry `files/list_folder`; also of its 409 `path/not_found` (nothing ever written to the app folder). */
+    override suspend fun serverNow(): Result<Long?> = withToken(retryTransient = true) { token ->
+        val response = postJson(
+            token, "$apiBase/2/files/list_folder",
+            buildJsonObject {
+                put("path", "")
+                put("limit", 1)
+            },
+        )
+        when {
+            response.status.isSuccess() -> Result.Ok(response.serverNowMillis())
+            response.status.value == 409 -> response.okIfConflictBodyContains("path/not_found", absent = response.serverNowMillis())
+            else -> mapError(response)
+        }
+    }
+
     /** POSTs [body] as JSON to the RPC endpoint [url], authorized with [token]. */
     private suspend fun postJson(token: String, url: String, body: JsonObject): HttpResponse =
         client.post(url) {

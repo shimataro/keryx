@@ -45,6 +45,7 @@ import works.merc.keryx.app.data.cloud.headerRevOrConflictOr
 import works.merc.keryx.app.data.cloud.okOrAbsentOr
 import works.merc.keryx.app.data.cloud.ageByServerClock
 import works.merc.keryx.app.data.cloud.parseServerTime
+import works.merc.keryx.app.data.cloud.serverNowMillis
 import works.merc.keryx.app.data.cloud.withCloudCredential
 import works.merc.keryx.app.data.cloud.fileDownload
 import works.merc.keryx.app.data.cloud.uploadFile
@@ -261,6 +262,15 @@ class NextcloudStorage(
                 responseDate = response.headers[HttpHeaders.Date],
             )
             404 -> Result.Ok(emptyList())
+            else -> mapError(response)
+        }
+    }
+
+    /** The `Date` of a PROPFIND of `/Keryx` itself; also of its 404 (the folder does not exist yet). */
+    override suspend fun serverNow(): Result<Long?> = withCredentials(retryTransient = true) { credentials ->
+        val response = client.request(folderUrl(credentials) + "/") { propfind(credentials) }
+        when (response.status.value) {
+            207, 404 -> Result.Ok(response.serverNowMillis())
             else -> mapError(response)
         }
     }
