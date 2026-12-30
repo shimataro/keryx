@@ -220,8 +220,7 @@ internal class StaleGenerationCollector(
     /**
      * A retirement recorded before its pointer write ([SYNC_STATE_KS_RETIRE_PENDING]): [old] to be marked as replaced
      * by [new] once the write is known to have won ([SYNC_STATE_KS_RETIRE_CONFIRMED]), or, with [afterReceive] (a move
-     * from transport format 3, which may have received only part of [old], or a self-repair of a generation awaiting this
-     * device's receipt), to wait instead for this device's receipt
+     * from transport format 3, or a self-repair, either of which may have received only part of [old]), to wait instead for this device's receipt
      * marker of [old] once it has received every file of it ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]).
      */
     private class PendingRetirement(val old: String, val new: String, val afterReceive: Boolean) {
@@ -231,7 +230,7 @@ internal class StaleGenerationCollector(
     /**
      * Records, before a reset replaces the pointer naming [old] by one naming [new], that [old] is to be marked
      * ([SYNC_STATE_KS_RETIRE_PENDING]) — once the write is known to have won, or with [afterReceive] (a move from
-     * transport format 3, or a self-repair of a generation in [awaitingReceipt]) only once its files have been received too ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]). A record
+     * transport format 3, or a self-repair) only once its files have been received too ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]). A record
      * left by this device's previous reset whose new generation is [old] is confirmed first rather than overwritten
      * ([confirm]): the pointer names [old] now, so that reset's write won even though its outcome was never seen (its
      * response lost, or the process ended).
@@ -316,7 +315,7 @@ internal class StaleGenerationCollector(
     // ---- A generation left after receiving from it, retired by this device's receipt ----
 
     /**
-     * The retirements of a move from transport format 3, or of a self-repair of a generation in [awaitingReceipt], whose
+     * The retirements of a move from transport format 3, or of a self-repair, whose
      * pointer write is known to have won, waiting for this device's receipt marker of the generation replaced ([SYNC_STATE_KS_RETIRE_AFTER_RECEIVE]): `<old>` to `<new>`
      * pairs. An entry that is not a pair of generation ids is dropped when the record is next written.
      */

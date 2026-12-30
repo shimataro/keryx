@@ -6491,7 +6491,7 @@ class HomeViewModelTest {
 
         vm.selectFilter(ArticleFilter.Feed("f1"))
         testScheduler.advanceUntilIdle()
-        db.feedsQueries.softDelete(5L, 5L, 5L, "f1")
+        db.feedsQueries.softDelete(5L, 5L, "f1")
         testScheduler.advanceUntilIdle()
         assertTrue(vm.structuralFeeds.value.none { it.id == "f1" })
         assertEquals(ArticleFilter.Feed("f1"), vm.filter.value)
@@ -7381,14 +7381,15 @@ class HomeViewModelTest {
         // The structural list keeps the row it last emitted, so its updated_at lags.
         assertEquals(0L, vm.structuralFeeds.value.single().updated_at)
 
-        db.feedsQueries.updateCustomTitle("Mine", 2_000L, 2_000L, "f1")
+        db.feedsQueries.updateCustomTitle("Mine", 2_000L, "f1")
         testScheduler.advanceUntilIdle()
         // advanceUntilIdle stops once only backgroundScope work is left, which can include the
         // collector above resuming on the structural list's last emission; run it too.
         testScheduler.runCurrent()
         assertEquals(afterLoad + 1, emissions.size)
         assertEquals(listOf<String?>("Mine"), emissions.last())
-        assertEquals(2_000L, vm.structuralFeeds.value.single().updated_at)
+        // Emitted anew, the row is the current one; the rename itself leaves updated_at alone.
+        assertEquals(1_000L, vm.structuralFeeds.value.single().updated_at)
     }
 
     // --- Reader pager: pagerArticles / articleContents / requestArticleContent ---

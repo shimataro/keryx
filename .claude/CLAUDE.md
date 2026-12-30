@@ -210,7 +210,8 @@ appleApp/                        # SwiftUI app (macOS + iOS), consumes :shared a
 ├── project.yml                  # XcodeGen source of truth — Keryx.xcodeproj is generated, never committed
 ├── Scripts/                     # build-shared.sh (prebuild: assembles the XCFramework + string catalog),
 │                                #   verify-store-requirements.sh
-├── Config/                      # Shared.xcconfig (+ gitignored Local.xcconfig for real signing team)
+├── Config/                      # Shared.xcconfig (includes ../Local.xcconfig)
+├── Local.xcconfig               # gitignored, for the real signing team (copy Local.xcconfig.example)
 ├── Keryx/
 │   ├── App/        # KeryxApp, AppModel (owns KeryxSdk), StartupGate, startup waiting/failure views
 │   ├── Bridge/     # StateFlow -> @Observable adapters

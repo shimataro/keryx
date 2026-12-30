@@ -75,7 +75,7 @@ class FolderRepository(
             db.transactionWithResult {
                 val id = upsertFolderByName(name, now)
                 val feedSortOrder = db.feedsQueries.nextSortOrderInGroup(id).executeAsOne()
-                db.feedsQueries.updateFolderAndSortOrder(folderId = id, sortOrder = feedSortOrder, updatedAt = now, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = feedId)
+                db.feedsQueries.updateFolderAndSortOrder(folderId = id, sortOrder = feedSortOrder, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = feedId)
                 id
             }
         }

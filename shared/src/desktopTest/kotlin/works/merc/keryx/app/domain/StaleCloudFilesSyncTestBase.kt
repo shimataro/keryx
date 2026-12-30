@@ -13,6 +13,7 @@ import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.KS_RETIRED_MARKER_SUFFIX
 import works.merc.keryx.app.core.MILLIS_PER_DAY
 import works.merc.keryx.app.core.Result
+import works.merc.keryx.app.core.SYNC_POINTER_PATH
 import works.merc.keryx.app.core.SYNC_STATE_KS_GENERATION
 import works.merc.keryx.app.core.SyncFileNames
 import works.merc.keryx.app.core.cloudBackupPath
@@ -95,6 +96,12 @@ internal abstract class StaleCloudFilesSyncTestBase {
 
     /** Plants [generation]'s retirement marker, written now by the server's clock. */
     protected fun FakeCloudStorage.plantMarker(generation: String) = put(StaleCloudFiles.markerName(generation), byteArrayOf())
+
+    /** Replaces the pointer by one naming [generation], as an earlier build re-creating a removed pointer would. */
+    protected fun FakeCloudStorage.pointTo(generation: String) {
+        files.remove(SYNC_POINTER_PATH.removePrefix("/"))
+        put(SYNC_POINTER_PATH, SyncPointer.encode(generation).encodeToByteArray())
+    }
 
     /** Plants a file of [generation] whose name says it was created at [createdAt] (never downloaded). */
     protected fun FakeCloudStorage.plantNamed(generation: String, createdAt: Long): String {

@@ -106,6 +106,15 @@ class SyncSimulationTest {
         val listedCloud: CloudStorage = MissingListing(cloud) { hidden(it) }
         var clones = 0
 
+        /** What the storage does to the files, from a stream of its own; drawn from only by runs with `storageFaults`. */
+        val faultRandom = Random(seed * 31 + 23)
+        var lostFiles = 0
+        var damagedFiles = 0
+
+        /** The answer to every download of [refusedFile]. */
+        val refusal = CloudStorageException(REFUSED)
+        var refusedFile: String? = null
+
         /** What the clones, gone since, wrote. */
         val cloneWrites = mutableListOf<Group>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -675,6 +684,7 @@ class SyncSimulationTest {
         clonesAndGaps: Boolean = false,
         sendLimits: SendLimits? = null,
         absence: Long = KS_DELTA_GRACE_MS,
+        storageFaults: Boolean = false,
     ): Int = runBlocking {
         val sim = Sim(seed, skew, sendLimits)
         val devices = (0 until 3).map { Device(sim, "d$it-s$seed", it, if (clonesAndGaps) sim.listedCloud else sim.cloud) }
@@ -705,9 +715,19 @@ class SyncSimulationTest {
                 sim.cloud.duplicateNames = sim.random.nextInt(10) == 0
                 val device = devices[sim.random.nextInt(devices.size)]
                 if (clonesAndGaps) injectCloneOrGap(sim, devices)
+                if (storageFaults) loseOrDamageAFile(sim)
                 when {
                     step == resetAt -> {
-                        val result = device.sync.repo.resetCloudData()
+                        if (storageFaults) refuseADelta(sim)
+                        var result = device.sync.repo.resetCloudData()
+                        // The reset receives first, and takes a file for one that cannot be had only after a day.
+                        repeat(4) {
+                            if (sim.refusedFile != null && result is Result.Err) {
+                                checkTolerated((result as Result.Err).exception, "seed $seed step $step", sim.refusal)
+                                sim.now += 9 * 60 * 60 * 1000L
+                                result = device.sync.repo.resetCloudData()
+                            }
+                        }
                         if (result is Result.Err) fail("seed $seed step $step: reset failed: ${result.exception}")
                         forgetWhatOnlyClonesWrote(sim, devices)
                     }
@@ -736,7 +756,12 @@ class SyncSimulationTest {
             assertTrue(deletedDeltas > 0, "seed $seed: no delta was garbage-collected ($stats)")
             assertTrue(sim.oracle.keys.any { it.endsWith(DELETION_BASIS) }, "seed $seed: no cleanup deleted anything ($stats)")
             assertTrue(sim.sharedNameOps > 0, "seed $seed: no shared-name operation ran ($stats)")
-            assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
+            if (storageFaults) {
+                assertTrue(sim.lostFiles > 0 && sim.damagedFiles > 0 && sim.refusedFile != null, "seed $seed: $stats")
+                recoverFromStorageFaults(sim, devices, seed)
+            } else {
+                assertEquals(2, written.map { it.generation }.distinct().size, "seed $seed: $stats")
+            }
             if (legacyStart) assertTrue(oldBuildWrites > 0, "seed $seed: no older build wrote")
             if (clonesAndGaps) assertTrue(sim.clones > 0, "seed $seed: no clone wrote ($stats)")
             if (sendLimits != null) {
@@ -768,7 +793,8 @@ class SyncSimulationTest {
                 val gone = sim.cloud.written.mapNotNull(BodyFileName::parse).filter { it.fileName !in sim.cloud.names() }
                 assertTrue(gone.isNotEmpty(), "seed $seed: no body file was deleted")
             }
-            if (sendLimits != null) checkBodiesOfHiddenArticles(sim, devices, seed)
+            // A hidden article's body that only a damaged file held is gone for good.
+            if (sendLimits != null && !storageFaults) checkBodiesOfHiddenArticles(sim, devices, seed)
             sim.undoneDeletions
         } finally {
             devices.forEach { it.close() }
@@ -832,6 +858,55 @@ class SyncSimulationTest {
         }
     }
 
+    /** [runSimulation] on a storage that loses, damages and refuses files. */
+    internal fun runWithStorageFaults(seed: Int): Int = runSimulation(seed, operations = 400, sendLimits = SPLIT, storageFaults = true)
+
+    /** Now and then a base or a segment disappears from the storage, or a body file's contents change without its size doing so. */
+    private fun loseOrDamageAFile(sim: Sim) {
+        val r = sim.faultRandom
+        val draw = r.nextInt(100)
+        val names = sim.cloud.names().sorted()
+        if (draw < 2) {
+            val files = names.filter { TransportFileName.parse(it)?.kind == TransportFileKind.BASE || TransportFileName.parseSegment(it) != null }
+            files.randomOrNull(r)?.let { sim.cloud.files.remove(it); sim.lostFiles++ }
+        } else if (draw < 5) {
+            names.filter { BodyFileName.parse(it) != null }.randomOrNull(r)?.let { name ->
+                val f = sim.cloud.files.getValue(name)
+                sim.cloud.files[name] = FakeCloudStorage.StoredFile(ByteArray(f.bytes.size) { 7 }, f.rev, f.visibleFromListing, f.modifiedAt, f.id)
+                sim.damagedFiles++
+            }
+        }
+    }
+
+    /** From now on every download of one delta, still listed, is refused. */
+    private fun refuseADelta(sim: Sim) {
+        val delta = sim.cloud.names().sorted().filter { TransportFileName.parse(it)?.kind == TransportFileKind.DELTA }.randomOrNull(sim.faultRandom) ?: return
+        sim.refusedFile = delta
+        sim.cloud.downloadHook = { if (it == delta) sim.cloud.queueDownload(Result.Err(sim.refusal)) }
+    }
+
+    /**
+     * Four weeks of ordinary use, a change and a sync a day on every device, with nothing further going wrong: as long as it takes
+     * for lost changes to count as lost, and for folds to put the texts of damaged files into others.
+     */
+    private suspend fun recoverFromStorageFaults(sim: Sim, devices: List<Device>, seed: Int) {
+        sim.cloud.listingDelay = { 0L }
+        sim.cloud.ghostListings = { 0L }
+        sim.cloud.duplicateNames = false
+        sim.cloud.clearQueues()
+        repeat(28) { day ->
+            sim.now += MILLIS_PER_DAY
+            for (device in devices) {
+                sim.tick()
+                val before = groups(device).toSet()
+                device.db.global_settingsQueries.upsert("read_timeout_seconds", (100 + day).toString(), device.clock.nowMillis())
+                record(sim, groups(device).filter { it !in before })
+                val result = device.sync.repo.sync()
+                if (result is Result.Err) checkTolerated(result.exception, "seed $seed day $day ${device.sync.label}", sim.refusal)
+            }
+        }
+    }
+
     /** One sync of [device], possibly interrupted, failing transiently, or interleaved with another device's. */
     private suspend fun syncWithChaos(sim: Sim, device: Device, devices: List<Device>, where: String) {
         val r = sim.random
@@ -875,7 +950,7 @@ class SyncSimulationTest {
 
     /** Only the very failure this round injected (or one caused by it) may end a sync. */
     private fun checkTolerated(e: Exception, where: String, injected: Exception?) {
-        if (injected == null || generateSequence<Throwable>(e) { it.cause }.none { it === injected }) {
+        if (generateSequence<Throwable>(e) { it.cause }.none { it === injected || it.message == REFUSED }) {
             fail("$where: unexpected failure $e")
         }
     }
@@ -1188,6 +1263,8 @@ class SyncSimulationTest {
     private companion object {
         /** A few rows a delta beyond the size of an empty file; the feeds' excerpts fit into one, their full texts do not. */
         val SPLIT = SendLimits(packed = 1_000_000, unpacked = 160_000, inlineBody = 18)
+
+        const val REFUSED = "refused for good"
 
         const val COLUMNS = 13
 

@@ -15,9 +15,9 @@ watch:
 SELECT value FROM global_settings WHERE key = ?;
 
 -- updated_at is this row's last-write-wins stamp in the sync merge and moves only forward:
--- MAX(now, previous + 1). The merge settles an equal stamp by its tie rule (the cloud side wins),
--- which knows nothing of which write came later, so a write stamped at the value the row already
--- holds would lose to the older value on the next merge. See docs/db-schema.md.
+-- MAX(now, previous + 1). The merge settles an equal stamp by its tie rule (the values decide,
+-- SyncLww), which knows nothing of which write came later, so a write stamped at the value the row
+-- already holds could lose to the older value on the next merge. See docs/db-schema.md.
 upsert:
 INSERT INTO global_settings (key, value, updated_at)
 VALUES (?, ?, ?)

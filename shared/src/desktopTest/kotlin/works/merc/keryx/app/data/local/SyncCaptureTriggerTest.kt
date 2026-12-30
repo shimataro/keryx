@@ -128,7 +128,7 @@ class SyncCaptureTriggerTest {
         assertEquals(emptyList(), outbox())
 
         db.feedsQueries.updateContent(site_url = null, title = "Renamed upstream", description = null, updated_at = 300, id = "f1")
-        db.feedsQueries.updateCustomTitle("Mine", 400, 400, "f1")
+        db.feedsQueries.updateCustomTitle("Mine", 400, "f1")
         assertEquals(listOf(listOf<Any?>("feeds", "f1", null, 0L), listOf<Any?>("feeds", "f1", null, 0L)), recorded())
     }
 
@@ -293,7 +293,7 @@ class SyncCaptureTriggerTest {
         db.insertFeed("f1", now = 1)
         enableCapture()
 
-        db.feedsQueries.updateFolder(folderId = "d1", updatedAt = 10, folderUpdatedAt = 10, id = "f1")
+        db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = 10, id = "f1")
         assertEquals(listOf(listOf<Any?>("feeds", "f1", null, 0L)), recorded())
 
         bookkeeping.clearOutbox()

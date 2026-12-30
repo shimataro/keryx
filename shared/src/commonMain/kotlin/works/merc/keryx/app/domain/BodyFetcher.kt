@@ -77,7 +77,11 @@ internal class BodyFetcher(
         /** Not to be tried: taken as failed already. */
         skipped: Set<BodyFileName> = emptySet(),
         /** Called with the listed copy of a file whose contents this build cannot use. */
-        private val onUnusable: (BodyFileName, CloudFileEntry) -> Unit = { _, _ -> },
+        private val onUnusable: (BodyFileName, CloudFileEntry, damaged: Boolean) -> Unit = { _, _, _ -> },
+        /** The files known not to be had for a long time ([FailedDownloads]): one failing again keeps no other from being tried. */
+        private val unobtainable: Set<BodyFileName> = emptySet(),
+        /** Called, after [onUnusable], with a listed file that is damaged: no build can use it, whoever downloads it. */
+        private val onCorrupt: suspend (BodyFileName) -> Unit = {},
     ) {
         val unpacked = mutableMapOf<BodyFileName, String>()
         val failed = skipped.toMutableSet()
@@ -138,7 +142,7 @@ internal class BodyFetcher(
                     if (downloaded.exception is CloudDownloadTooLargeException) {
                         // Larger than the listing told, if it told: every try is cut off at the same place.
                         Log.warn(TAG, "Sync: body file $name is larger than any has: ${downloaded.exception.message}")
-                        if (entry != null && !another) onUnusable(name, entry)
+                        if (entry != null && !another) onUnusable(name, entry, false)
                         return false
                     }
                     // Not there is this file's failure alone. Any other may be, even if the storage does not answer for it at
@@ -171,19 +175,23 @@ internal class BodyFetcher(
                 if (verdict is TransportValidation.TooNew) {
                     problem = BodyProblem.NEWER_VERSION
                     Log.warn(TAG, "Sync: body file $name is of version ${verdict.version}, which only a newer build reads")
-                    if (entry != null && !another) onUnusable(name, entry)
+                    if (entry != null && !another) onUnusable(name, entry, false)
                     return false
                 }
                 val problem = verdict.toString()
                 Log.warn(TAG, "Sync: body file $name failed its check: $problem")
             }
-            listed[name]?.takeIf { !another }?.let { onUnusable(name, it) }
+            listed[name]?.takeIf { !another }?.let {
+                onUnusable(name, it, true)
+                onCorrupt(name)
+            }
             return false
         }
 
         /** A failure that may be this file's alone — another can be smaller, say — but not that of several in one call. */
         private fun refusedFor(name: BodyFileName, why: BodyProblem): Boolean {
             problem = why
+            if (why == BodyProblem.UNREACHABLE && name in unobtainable) return false
             passing[name] = why
             if (++refused >= KS_BODY_FETCH_MAX_REFUSED) blocked = true
             return false
@@ -200,6 +208,7 @@ internal class BodyFetcher(
      * the rest waits. A file whose contents were found unusable is not downloaded again until that may have changed
      * ([UnusableBodyFiles]); this alone goes by it, never [fetchOne], [read], or whether a body is lost.
      * [reread] is asked for more places when a body has none that can be used, and returns whether it looked at anything new.
+     * [onCorrupt] is told of each listed file whose contents are not what its name says, in two downloads.
      */
     suspend fun fetchWanted(
         cloud: CloudStorage,
@@ -207,13 +216,20 @@ internal class BodyFetcher(
         mayTransfer: suspend () -> Boolean,
         reread: suspend () -> Boolean = { false },
         hiddenToo: Boolean = false,
+        onCorrupt: suspend (BodyFileName) -> Unit = {},
     ): Boolean {
         if (wanted(hiddenToo).isEmpty()) return false
         val unusable = unusableFiles(listed).toMutableMap()
-        val files = Files(cloud, listed, skipped = unusable.keys.toSet()) { name, entry ->
-            unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, BodyFileSchema.VERSION, clock.nowMillis())
-            saveUnusableFiles(unusable)
-        }
+        val files = Files(
+            cloud,
+            listed,
+            skipped = unusable.keys.toSet(),
+            onUnusable = { name, entry, damaged ->
+                unusable[name] = UnusableBodyFiles.Copy(entry.rev, entry.size, BodyFileSchema.VERSION, clock.nowMillis(), damaged)
+                saveUnusableFiles(damagedCopies(listed) + unusable)
+            },
+            onCorrupt = onCorrupt,
+        )
         // The bodies settled in this call: found as their hash names them, and stored where still wanted.
         val settled = mutableSetOf<String>()
         try {
@@ -240,10 +256,19 @@ internal class BodyFetcher(
             .onFailure { Log.warn(TAG, "The record of unusable body files could not be read; they are downloaded once more", it) }
             .getOrNull() ?: return emptyMap()
         val now = clock.nowMillis()
-        val kept = UnusableBodyFiles.decode(stored).filter { (name, copy) -> copy.stillApplies(listed[name], now) }
+        val kept = UnusableBodyFiles.decode(stored).filter { (name, copy) -> copy.stillApplies(listed[name], now) || copy.isDamaged(listed[name]) }
         if (kept.isEmpty() || UnusableBodyFiles.encode(kept) != stored) saveUnusableFiles(kept)
-        return kept
+        return kept.filter { (name, copy) -> copy.stillApplies(listed[name], now) }
     }
+
+    /** The files of [listed] this device has found damaged, whether or not a marker tells the others. */
+    fun damagedFiles(listed: Map<BodyFileName, CloudFileEntry>): Set<BodyFileName> = damagedCopies(listed).keys
+
+    private fun damagedCopies(listed: Map<BodyFileName, CloudFileEntry>): Map<BodyFileName, UnusableBodyFiles.Copy> =
+        runCatchingUnlessCancelled { UnusableBodyFiles.decode(syncState.get(SYNC_STATE_KS_UNUSABLE_BODY_FILES).executeAsOneOrNull()) }
+            .onFailure { Log.warn(TAG, "The record of unusable body files could not be read", it) }
+            .getOrDefault(emptyMap())
+            .filter { (name, copy) -> copy.isDamaged(listed[name]) }
 
     /** Records [files] as the unusable ones. It only spares downloads, so a failure is logged and costs no more than them. */
     private fun saveUnusableFiles(files: Map<BodyFileName, UnusableBodyFiles.Copy>) {
@@ -253,22 +278,26 @@ internal class BodyFetcher(
         }.onFailure { Log.warn(TAG, "The unusable body files could not be recorded; the next sync downloads them once more", it) }
     }
 
-    /** What [fetchLeaving] did: whether it [stored] any body, and why one it left could not be had for now, if that is why. */
-    class FetchedLeaving(val stored: Boolean, val failure: KeryxException?)
+    /**
+     * What [fetchLeaving] did: whether it [stored] any body, why one it left could not be had for now, if that is why, and the
+     * files the storage did not hand out ([refused]).
+     */
+    class FetchedLeaving(val stored: Boolean, val failure: KeryxException?, val refused: Set<BodyFileName> = emptySet())
 
     /**
      * Fetches every body some article wants, a hidden one's included, that is not wholly in files of [staying], from wherever
-     * it is known to be. One whose files are gone, or unusable, is left without a failure: trying again would find the same.
+     * it is known to be. One whose files are gone, unusable or [unobtainable] is left without a failure: trying again would find the same.
      */
     suspend fun fetchLeaving(
         cloud: CloudStorage,
         listed: Map<BodyFileName, CloudFileEntry>,
         staying: Set<BodyFileName>,
+        unobtainable: Set<BodyFileName> = emptySet(),
         mayTransfer: suspend () -> Boolean,
     ): FetchedLeaving {
         val leaving = lacking(staying)
         if (leaving.isEmpty()) return FetchedLeaving(stored = false, failure = null)
-        val files = Files(cloud, listed)
+        val files = Files(cloud, listed, unobtainable = unobtainable)
         try {
             val places = places()
             val stored = Pass(files, places, mutableSetOf()).run(leaving, mayTransfer)
@@ -284,7 +313,7 @@ internal class BodyFetcher(
                 BodyProblem.SIGN_IN_NEEDED -> CloudAuthException("A body file about to go could not be read")
                 else -> CloudStorageException("A body file about to go could not be read")
             }
-            return FetchedLeaving(stored, failure)
+            return FetchedLeaving(stored, failure, files.passing.filterValues { it == BodyProblem.UNREACHABLE }.keys.toSet())
         } finally {
             files.discard(files.unpacked.keys.toList())
         }
@@ -339,6 +368,66 @@ internal class BodyFetcher(
         } finally {
             files.discard(listOf(name))
         }
+    }
+
+    /**
+     * Hands those of the bodies [hashes] whose places are known, in files other than the [lost] ones, to [action], one at a time.
+     * A file [listed] does not show is asked for by name: the listing may only lag. Returns whether every file needed for that
+     * could be had or is of no use to anyone — not so one only a newer build reads —, `null` once [mayTransfer] says no, or the
+     * failure of [action].
+     */
+    suspend fun readFrom(
+        cloud: CloudStorage,
+        listed: Map<BodyFileName, CloudFileEntry>,
+        lost: Set<BodyFileName>,
+        hashes: Collection<String>,
+        mayTransfer: suspend () -> Boolean,
+        action: suspend (List<StoredBody>) -> Result<Unit>,
+    ): Result<Boolean?> {
+        val files = Files(cloud, listed, skipped = lost)
+        val places = hashes.associateWith { hash -> places(hash)[hash].orEmpty() }
+        try {
+            // Those of one file after another, so that it is downloaded once.
+            for (hash in hashes.sortedBy { hash -> places.getValue(hash).minOfOrNull { it.pack.fileName }.orEmpty() }) {
+                while (!files.blocked) {
+                    currentCoroutineContext().ensureActive()
+                    val chosen = choose(hash, places.getValue(hash), files) ?: break
+                    val packs = chosen.map { it.pack }.toSet()
+                    files.discard(files.unpacked.keys - packs)
+                    for (pack in packs) {
+                        if (pack in files.unpacked) continue
+                        if (!mayTransfer()) return Result.Ok(null)
+                        files.get(pack) ?: break
+                    }
+                    if (!packs.all { it in files.unpacked }) continue
+                    val body = assemble(hash, chosen, files)?.takeIf { it.matches } ?: continue
+                    action(listOf(body)).valueOrElse { return it }
+                    break
+                }
+            }
+            return Result.Ok(files.problem == null)
+        } finally {
+            files.discard(files.unpacked.keys.toList())
+        }
+    }
+
+    /**
+     * The body [hash] out of its pieces at [chosen], whose files are all at hand; `null`, with what is wrong with these places
+     * noted so that [choose] gives others, when they do not make up the one its hash names.
+     */
+    private fun assemble(hash: String, chosen: List<Place>, files: Files): StoredBody? {
+        val bytes = chosen.map { place ->
+            val path = files.unpacked.getValue(place.pack)
+            BodyFiles.piece(path, hash, place.seq, place.count)?.let { it to path }
+        }
+        val pieces = bytes.filterNotNull().toMap()
+        val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
+        if (body?.matches == true) return body
+        Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
+        val absent = chosen.filterIndexed { i, _ -> bytes[i] == null }
+        if (absent.isNotEmpty()) files.rejected.getOrPut(hash) { mutableSetOf() } += absent
+        else files.mismatched.getOrPut(hash) { mutableSetOf() } += listOf(chosen)
+        return null
     }
 
     /** The bodies [wanted] accepts that the file at [path] holds whole, each as its pieces in order. */
@@ -441,21 +530,10 @@ internal class BodyFetcher(
 
         /**
          * Stores the body [hash], cut into the pieces at [chosen], whose files are all at hand — or notes what is wrong with
-         * these places, so that [choose] gives others.
+         * these places, so that [choose] gives others ([assemble]).
          */
         private suspend fun storePieced(hash: String, chosen: List<Place>) {
-            val bytes = chosen.map { place ->
-                val path = files.unpacked.getValue(place.pack)
-                BodyFiles.pieces(path).singleOrNull { it.hash == hash && it.seq == place.seq && it.count == place.count }?.let { it to path }
-            }
-            val pieces = bytes.filterNotNull().toMap()
-            val body = if (pieces.size == chosen.size) BodyFiles.assemble(pieces.keys.toList()) { BodyFiles.readPiece(pieces.getValue(it), it) } else null
-            if (body != null) store(chosen.first().pack, listOf(body))
-            if (hash in settled) return
-            Log.warn(TAG, "Sync: the pieces of body $hash do not make it up; trying its other places")
-            val absent = chosen.filterIndexed { i, _ -> bytes[i] == null }
-            if (absent.isNotEmpty()) files.rejected.getOrPut(hash) { mutableSetOf() } += absent
-            else files.mismatched.getOrPut(hash) { mutableSetOf() } += listOf(chosen)
+            assemble(hash, chosen, files)?.let { store(chosen.first().pack, listOf(it)) }
         }
 
         private suspend fun store(pack: BodyFileName, bodies: List<StoredBody>) {

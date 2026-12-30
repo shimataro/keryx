@@ -184,8 +184,9 @@ Keryx が通信する相手は、使用している機能に直接関係する�
 - **GitHub**（リリース確認は認証なし・匿名の `api.github.com`。実際にアップデートを
   ダウンロードする際は `github.com` および `*.githubusercontent.com`） — アップデートの有無を
   通知し、インストールを選んだ場合はその取得のために使用します。アカウント情報・テレメトリ・
-  識別子は一切送信しません。Android で Google Play からインストールされた場合、この確認は
-  行われません（自己更新チェックは GitHub 配布版にのみ意味があるためです）。iOS / iPadOS と
+  識別子は一切送信しません。Android で、Google Play、または Keryx が認識する F-Droid クライアント（公式クライアント、
+  Droid-ify、Neo Store）からインストールされた場合と、F-Droid 版（インストール方法を問わず）では、この確認は行われません（自己更新チェックは
+  GitHub 配布版にのみ意味があるためです）。それ以外のクライアントからインストールした GitHub 配布版では、確認が行われます。iOS / iPadOS と
   Mac App Store の macOS アプリでは Keryx が更新の確認や取得のために GitHub へ通信することはなく、アップデートは App Store が
   届けます。GitHub Releases の macOS アプリでは代わりに、
   最新リリースのアップデートフィード（`appcast.xml`、`github.com` から）を読みます——設定の「一般」で

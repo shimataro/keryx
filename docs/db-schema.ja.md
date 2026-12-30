@@ -16,10 +16,12 @@
 - **同期対象のテーブル**は `feeds`、`articles`、`tags`、`feed_tags`、`folders`、`global_settings` で、後述の端末ローカルの
   列（`articles.search_text`。フィードの取得状態は専用のテーブルにある）は除く。同期対象の行へのローカルの変更は
   すべてトリガーが `sync_outbox` に記録し、差分として送る——[sync-architecture.ja.md](sync-architecture.ja.md) 参照。
-- 論理削除は `deleted_at`（NULL = 生存）。同期タイムスタンプは `updated_at`。
+- 論理削除は `deleted_at`（NULL = 生存）。行の last-write-wins のスタンプは下に挙げる。
 - **last-write-wins のタイムスタンプは前にしか進まない。** last-write-wins のタイムスタンプを書くローカルの書き込みは
   すべて行の上で `MAX(今の時刻, 前の値 + 1)` を書き、フィールドごとのスタンプは自分のフィールドが実際に変わったときだけ
-  進める。マージが順序をつけられるのは時刻の違う書き込みだけで、同じ時刻だと値で決めるタイブレーク規則
+  進める。ただし、フィードに対する利用者自身の編集（名前、フォルダー、購読、動かしたフィードの位置）のものは、今と同じ値への編集でも、
+  編集するたびに進む: 今と同じ名前を付け直すと、ほかの端末のそれより前の改名に勝つ。`feeds.updated_at` はフィードの内容が変わったときだけ進む
+  （下の `feeds` 参照）。マージが順序をつけられるのは時刻の違う書き込みだけで、同じ時刻だと値で決めるタイブレーク規則
   （[sync-architecture.ja.md](sync-architecture.ja.md) 参照）で決まる。この規則はどちらが後の書き込みかを知らないので、
   行の今の値と同じ時刻の書き込み（1 ミリ秒の中の 2 回の書き込みや、マージがその時刻を取り込んだ直後の書き込み）は
   古い値に負けうる。特に、削除と、それを打ち消す操作に同じ時刻がつくことはない: `tags` / `folders` の `updated_at` と
@@ -118,8 +120,10 @@
   更新）と `feeds.groupForMove`（`moveFeed` の移動先のグループ）は、解決と行の読み取りを 1 つの文で行うので、間に
   コミットされたマージが、削除したばかりの行の id を返すことはない。`feeds.reviveAfterMerge` は、利用者がどちらかの
   フィードをまだ購読していたのにリダイレクトの統合で削除済みになったフィードを、打刻した再購読として復活させる。
-- `updated_at` は内容グループのスタンプ。capture のトリガーはこれを見ないので、既存の行では記録される変更と一緒にしか
-  動かさない: `upsert` は書く列が変わったときだけ、`updateUrl` は URL が変わるときだけ（かつ別のフィードがそれを持って
+- `updated_at` は内容グループ（URL、サイトの URL、タイトル、説明、favicon の URL）だけのスタンプ。名前の変更・移動・
+  並べ替え・購読解除・再購読は、それぞれ自分のスタンプだけを動かす。このスタンプまで動かすと、この端末がたまたま
+  持っている URL やタイトルが、ほかの端末がその間に保存した新しいものに勝ってしまう。capture のトリガーはこれを
+  見ないので、既存の行では記録される変更と一緒にしか動かさない: `upsert` はこれらの列のどれかが変わったときだけ、`updateUrl` は URL が変わるときだけ（かつ別のフィードがそれを持って
   いない間だけ）、`updateContent`（リフレッシュの内容の書き込み）はサイトの URL、タイトル、説明のどれかが変わるときだけ。
   送られずに動いたスタンプは、ほかの端末の後の内容の変更に、この端末では勝ち、向こうでは負けてしまう。
 - `deleted_at` で論理削除。再購読時に NULL へ戻す。
@@ -322,20 +326,23 @@
 失われた作成も見つけられるように、見つからなければ同じポインタをその予約で送り直して確定させられるようにする。[sync-architecture.ja.md](sync-architecture.ja.md) の
 「同期フロー」のステップ 1 参照）, `ks_received_server_at`（この端末が最後に受信を終えたときの一覧のサーバー時刻。`<世代>|<端末 ID>|<ミリ秒>` の形。以前のビルドの、端末の時計による `ks_received_at` に代わる）, `ks_left_out`（JSON: フィードかタグが無いため送信から除いた行）, `ks_reset_since`（実行中のリセットを最初に試みた時刻）, `ks_catch_up_queued`（以前のビルドが送り残した分のために、`ks_feed_edge` の辺を一度送信待ちに加えた世代と端末 ID。`<世代>|<端末 ID>` の形。[sync-architecture.ja.md](sync-architecture.ja.md) の「送信」参照）, `ks_bases`（JSON:
 この端末が自分の世代のベースについて知っていること）, `ks_unreferenced`（JSON: 一覧に見え、消えたと分かっていないベースと、どのベースも挙げない区分・本文ファイルと、それぞれ初めてそう見えたサーバー時刻）,
-`ks_rewritten_rows`（この端末が最後に区分を書き直した後の、区分の行数の合計）, `ks_lost_body_files`（なくなった本文ファイルのうち、この端末が中の本文を
-ほかのファイルへ入れたもの。この 3 つは [sync-architecture.ja.md](sync-architecture.ja.md) の「ベースとガベージコレクション」参照）,
+`ks_rewritten_rows`（この端末が最後に区分を書き直した後の、区分の行数の合計）, `ks_lost_body_files`（なくなった、または壊れた本文ファイルのうち、この端末が中の本文を
+ほかのファイルへ入れたもの）, `ks_lost_bodies_searched`（JSON: そのために中を調べた差分とベース、調べられなかったもの。この 4 つは [sync-architecture.ja.md](sync-architecture.ja.md) の「ベースとガベージコレクション」参照）,
 `ks_body_places_read`（本文のありかを読み直した、一覧上のベースと区分の名前。カンマ区切り）, `ks_unusable_body_files`（JSON: 同期が当面ダウンロードし直さない本文ファイル。
 この 2 つは同じ文書の「本文」参照）,
 `ks_body_places_in`（まだどのポインタも名指すと分かっていない新しい世代へ移るために離れた世代。カンマ区切り。同じ文書の「ベースとガベージコレクション」参照）,
 `ks_own_listed`（JSON: `sync_applied` にあるこの端末自身の
 差分の名前ごとに、一覧で見えた最新のサーバー最終更新時刻。時刻なしで見えたことがあれば `null`。[sync-architecture.ja.md](sync-architecture.ja.md) の
-「受信」の手順 6 参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な
+「受信」の手順 6 参照）, `ks_failed_downloads`（JSON: 離れようとしている、または離れた世代の、ダウンロードに失敗したファイル。
+[sync-architecture.ja.md](sync-architecture.ja.md) の「二度と指さない」参照）, `ks_changes_lost_since`（この端末がマージした変更が、自分の世代の一覧にあるどのファイルにも無い状態が、いつから
+続いているか。サーバー時刻）, `ks_unlisted_deltas`（マージ済みで、区分のそろった既知のベースがどれも持たないのに、一覧に見えなくなった差分。カンマ区切り。
+この 2 つは同じ文書の「自己修復」参照）, `ks_own_written`（この端末が現在の世代でアップロードしたすべてのファイルの、ハッシュを含む正確な
 名前。1 行に 1 つ。手順 2 の複製の検出は、これらの名前の一覧上のファイルを決して数えない。参加で消す——[sync-architecture.ja.md](sync-architecture.ja.md) の
-「同期フロー」の手順 2 と「受信」の手順 6 参照）, `ks_retire_pending`（`<old>|<new>`: リセットか自己修復が置き換えた世代で、
-そのポインタの書き込みが勝ったと分かったら引退の印を付けるもの——ポインタが見つからずに作ったリセットのものは、次の同期がポインタが `<new>` を指すと読んだときに限る。読めないポインタを置き換えるリセットは、自分の世代を `<old>` として記録する。自己修復は `<old>` から受信してから離れるが、
-`ks_retire_lost` ではなくここに記録する。転送形式 3 からの移行と、この端末の受信マーカーを待つ世代の自己修復は、マーカーではなく受信の後に置く受信マーカーで引退させるので 3 つ目のフィールド `received` を付ける）, `ks_retire_confirmed`（カンマ区切りの `<old>|<new>` の組:
+「同期フロー」の手順 2 と「受信」の手順 6 参照）, `ks_retire_pending`（`<old>|<new>`: リセット、自己修復、移行が置き換えた世代で、
+そのポインタの書き込みが勝ったと分かったら引退させるもの——ポインタが見つからずに作ったリセットのものは、次の同期がポインタが `<new>` を指すと読んだときに限る。読めないポインタを置き換えるリセットは、自分の世代を `<old>` として記録する。自己修復は `<old>` から受信してから離れるが、
+`ks_retire_lost` ではなくここに記録する。転送形式 3 からの移行と自己修復は、マーカーではなく受信の後に置く受信マーカーで引退させるので 3 つ目のフィールド `received` を付ける）, `ks_retire_confirmed`（カンマ区切りの `<old>|<new>` の組:
 ポインタの書き込みに勝ったと分かっていて、まだ引退マーカーを置けていないもの）, `ks_retire_after_receive`（カンマ区切りの
-`<old>|<new>` の組: ポインタの書き込みに勝ったと分かっている転送形式 3 からの移行、またはこの端末の受信マーカーを待つ世代の
+`<old>|<new>` の組: ポインタの書き込みに勝ったと分かっている転送形式 3 からの移行、または
 自己修復で、`<old>` を引退マーカーではなくこの端末の受信マーカーで引退させるもの。受信マーカーは、この端末の `ks_trailing_receive` が `<old>` の一覧に見えるファイルを
 すべて受信済みとし、更新待ちのものも、ほかの未受信のコピーの記録も無いと示したとき、送信の後に置く。それを置けたら外し、
 `<old>` への参加か、そこからの受信が終わると受信マーカー無しで捨てる——
@@ -452,7 +459,7 @@ SQLite を使う。理由と撤退条件は `.claude/rules/android-sqlite-bundli
 | `fontSizeScale` | number | 1.0 |
 | `refreshIntervalMinutes` | int | 30 |
 | `startMinimized` | boolean | false |
-| `cloudStorageType` | string\|null（`"dropbox"` / `"google_drive"` / `"onedrive"` / null=ローカルのみ。`CloudStorageType.id`） | null |
+| `cloudStorageType` | string\|null（`"dropbox"` / `"google_drive"` / `"onedrive"` / `"nextcloud"` / null=ローカルのみ。`CloudStorageType.id`） | null |
 | `notificationEnabled` | boolean | true |
 | `lastCacheCleanupAt` | int\|null | null |
 | `lastFtsRebuiltAt` | int\|null | null（FTS 全再構築の 24h ゲート。日次 heal で更新） |

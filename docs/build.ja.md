@@ -162,7 +162,7 @@ Android OAuth クライアント種別に対してカスタム URI とループ�
 Google Drive が提供されるのは `GoogleApiAvailability.isGooglePlayServicesAvailable` が
 `ConnectionResult.SUCCESS` を返す端末——Play 開発者サービスがインストール済みかつ有効かつ最新——に
 限られる。それ未満（脱 Google の ROM はもちろん、無効化されている端末や更新が必要な端末も同様）では
-どのみち認可リクエストを処理できないため、Dropbox / OneDrive / ローカルのみが表示される。
+どのみち認可リクエストを処理できないため、Dropbox / OneDrive / Nextcloud / ローカルのみが表示される。
 `CloudStorageAvailability.android.kt` を参照。
 
 デスクトップでは `keryx://` の受け口に OS レベルの登録手順が必要だった（上記の各サービスの
@@ -1713,7 +1713,7 @@ Compose 版のパッケージ成果物は **ad-hoc 署名**（実質未署名）
 Keychain 利用のための特別な entitlement は不要（`get-task-allow` を付けないことだけ担保する。jpackage の
 Developer ID 署名は hardened runtime を付与するため要件を満たす）。トークン保存の仕組みは
 [sync-architecture.ja.md](sync-architecture.ja.md) の「クラウド認証（OAuth PKCE + オフラインアクセス）> トークン保存先」を
-参照（Dropbox だけでなく 3 プロバイダすべてを扱う）。
+参照（Dropbox だけでなくすべてのプロバイダーを扱う）。
 
 ## 設定メモ
 

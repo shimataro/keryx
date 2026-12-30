@@ -14,10 +14,13 @@ import works.merc.keryx.app.data.cloud.CloudFileEntry
 internal object UnusableBodyFiles {
     /**
      * The copy found unusable: its listed [rev] and [size], the version of body files the build that checked it reads
-     * ([checkedBy]), and when ([at], by the device's clock).
+     * ([checkedBy]), and when ([at], by the device's clock). [damaged] when no build can read it, rather than this one.
      */
     @Serializable
-    data class Copy(val rev: String, val size: Long, val checkedBy: Long, val at: Long) {
+    data class Copy(val rev: String, val size: Long, val checkedBy: Long, val at: Long, val damaged: Boolean = false) {
+        /** Whether [entry] is the copy found damaged. Unlike [stillApplies] this has no end: the same bytes stay damaged. */
+        fun isDamaged(entry: CloudFileEntry?): Boolean = damaged && entry != null && entry.rev == rev && entry.size == size
+
         /**
          * Whether downloading [entry] at [now] would find the same: the same copy, read by a build of the same format, and
          * not long ago. The last also covers a check that was itself at fault. A clock set back makes it try.

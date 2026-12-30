@@ -61,6 +61,9 @@ RSS 2.0 / Atom 1.0 (RSS 1.0/RDF parsed loosely). JSON Feed will come after α.
   tell how old the data is), or an earlier-format sync file was too large for Keryx to download (a reset then only renames it); what a reset or migration made
   by an earlier version left is never deleted. See "Stale
   Generations and Archives" in [sync-architecture.md](sync-architecture.md).
+- When sync files disappear from the cloud storage (deleted by hand, say) and no file left there holds some of the changes they held, Keryx starts the sync data
+  there anew by itself, in a sync about a week after one first found those changes missing, if they still are; every device then sends all it holds, so that a device connected later gets everything too. This can upload a lot;
+  automatic sync keeps to the mobile-data setting below. The previous data stays for about 30 days, as after a reset.
 - How much is synced is limited by the space in the cloud storage, not by the size of the library, except that two things have to fit into one
   file each: the title and link of one article, and the list of feeds, folders and tags with the settings and the index of the files holding
   the articles and their text, which grows slowly with the library (see [known-issues.md](known-issues.md)). Article text stays there with no time limit, a deleted
@@ -161,7 +164,7 @@ connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
   release's SHA-256 digest (EdDSA signature on macOS) before installation. Install forms the app
   cannot update in-place (deb/rpm/Snap on Linux, Google Play or F-Droid builds on Android) open the
   release page instead, and the in-app "check for update" is hidden when an app store (Google Play or an
-  F-Droid client) installed the app. The
+  F-Droid client Keryx recognizes) installed the app. The
   F-Droid build omits the feature altogether. See [background-update.md](background-update.md) and
   [SECURITY.md](../SECURITY.md).
 - Article list / article view (reader view). **Articles are marked as read the instant they are selected**. Marking unread is available; the reader toolbar's button is a read/unread toggle showing the article's state (a filled dot while unread), so a tap is visibly acknowledged even with the list out of sight. Where the reader is swiped between articles (§9), "selected" means the swipe comes to rest on an article; the neighbours the reader keeps ready stay unread until swiped to.

@@ -24,9 +24,9 @@ watchAllActive:
 SELECT feed_id, tag_id FROM feed_tags WHERE deleted_at IS NULL;
 
 -- updated_at is this row's last-write-wins stamp in the sync merge and moves only forward:
--- MAX(now, previous + 1). The merge settles an equal stamp by its tie rule (the cloud side wins),
--- which knows nothing of which write came later, so a write stamped at the value the row already
--- holds would lose to the older value on the next merge. See docs/db-schema.md.
+-- MAX(now, previous + 1). The merge settles an equal stamp by its tie rule (the values decide,
+-- SyncLww), which knows nothing of which write came later, so a write stamped at the value the row
+-- already holds could lose to the older value on the next merge. See docs/db-schema.md.
 -- :tag_id is resolved like every tag id a write takes (see tags.sq), so an attach/detach issued with
 -- the id a merge has since re-keyed lands on the row it became rather than failing tag_id's FOREIGN
 -- KEY. :feed_id is resolved the same way, through the feed kind (see feeds.sq).

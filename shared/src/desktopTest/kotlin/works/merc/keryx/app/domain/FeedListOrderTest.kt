@@ -22,7 +22,7 @@ class FeedListOrderTest {
             sort_order = sortOrder,
         )
         if (folderId != null) {
-            feedsQueries.updateFolder(folderId = folderId, updatedAt = 100, folderUpdatedAt = 100, id = id)
+            feedsQueries.updateFolder(folderId = folderId, folderUpdatedAt = 100, id = id)
         }
     }
 

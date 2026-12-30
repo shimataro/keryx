@@ -87,13 +87,15 @@ isIdTaken:
 SELECT EXISTS (SELECT 1 FROM feeds WHERE id = :id)
     OR EXISTS (SELECT 1 FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id);
 
--- Every local write to a feed row stamps updated_at (the content group's last-write-wins stamp) as
+-- updated_at is the stamp of the content group alone (url, site_url, title, description, favicon_url).
+-- Only a write that changes one of those moves it: a rename, move, reorder, unsubscribe or resubscribe has
+-- a stamp of its own, and moving this one too would let the content this device happens to hold beat a
+-- newer URL or title another device stored meanwhile. A write that moves it stamps it as
 -- MAX(now, previous + 1), like every other stamp on this row and like tags / folders do (tags.sq): a
 -- write stamped at or before the stamp the row already holds — two writes within one millisecond, or
 -- one made right after a merge brought a faster device's stamp in — would lose to the older value on
--- the next merge, whose tie rule knows nothing of which write came later. It also moves on an existing
--- row only when a column the capture trigger watches changes with it (re-subscribing a live feed whose
--- values are unchanged writes the same row): a stamp moved without a captured change would be sent
+-- the next merge, whose tie rule knows nothing of which write came later. Re-subscribing a
+-- feed whose values are unchanged leaves it alone as well: a stamp moved without a captured change would be sent
 -- with no row to carry it, and beat a peer's later content change here while losing to it there, so
 -- the devices would never agree. See docs/db-schema.md.
 upsert:
@@ -114,8 +116,6 @@ ON CONFLICT(id) DO UPDATE SET
             OR title IS NOT excluded.title
             OR description IS NOT excluded.description
             OR favicon_url IS NOT excluded.favicon_url
-            OR deleted_at IS NOT excluded.deleted_at
-            OR sort_order IS NOT excluded.sort_order
         THEN MAX(excluded.updated_at, updated_at + 1)
         ELSE updated_at
     END,
@@ -124,11 +124,10 @@ ON CONFLICT(id) DO UPDATE SET
 -- deleted_updated_at never goes backwards or repeats on a row: MAX(now, previous + 1), so an
 -- unsubscribe and a resubscribe made within the same millisecond still order strictly. The sync
 -- merge's last-write-wins on it orders only differing stamps and settles an equal one by its tie rule
--- (the cloud side wins), which knows nothing of which event came later, so an equal stamp could let
--- the earlier event win. updated_at moves only forward too, as every local write's stamp on this row
--- does (see upsert). See docs/db-schema.md.
+-- (the values decide, SyncLww), which knows nothing of which event came later, so an equal stamp could let
+-- the earlier event win. updated_at stays: no content changes (see upsert). See docs/db-schema.md.
 softDelete:
-UPDATE feeds SET deleted_at = :deleted_at, updated_at = MAX(:updated_at, updated_at + 1), deleted_updated_at = MAX(:deleted_updated_at, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
+UPDATE feeds SET deleted_at = :deleted_at, deleted_updated_at = MAX(:deleted_updated_at, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
 
 -- Stamps the subscription-state timestamp on a subscribe, of a new feed or of an unsubscribed one (upsert
 -- has already cleared deleted_at back to NULL), so the subscription beats every earlier unsubscribe in the
@@ -140,20 +139,19 @@ UPDATE feeds SET deleted_updated_at = MAX(?, COALESCE(deleted_updated_at, 0) + 1
 -- came out deleted (FeedRepository.applyFetch): the merge is treated as a re-subscribe, so the
 -- redirect never unsubscribes a feed silently. deleted_updated_at moves only forward, as in
 -- stampResubscribed, and the merged row already holds the greatest stamp of the feeds it folded, so
--- the new stamp beats every one of them and wins on the other devices too. updated_at moves only
--- forward too, as in softDelete (see upsert).
+-- the new stamp beats every one of them and wins on the other devices too.
 reviveAfterMerge:
-UPDATE feeds SET deleted_at = NULL, updated_at = MAX(:updated_at, updated_at + 1), deleted_updated_at = MAX(:updated_at, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id) AND deleted_at IS NOT NULL;
+UPDATE feeds SET deleted_at = NULL, deleted_updated_at = MAX(:deleted_updated_at, COALESCE(deleted_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id) AND deleted_at IS NOT NULL;
 
 -- Each user-edit stamp below (custom_title_updated_at, folder_updated_at, sort_order_updated_at)
--- moves only forward on its row, as deleted_updated_at and the row's updated_at do: MAX(now,
--- previous + 1). The sync merge
--- settles an equal stamp by its tie rule (the cloud side wins), which knows nothing of which write
+-- moves only forward on its row, as deleted_updated_at does: MAX(now, previous + 1), and leaves
+-- updated_at alone (see upsert). The sync merge
+-- settles an equal stamp by its tie rule (the values decide, SyncLww), which knows nothing of which write
 -- came later, so an edit stamped at the value the row already holds — two edits within one
--- millisecond, or one made right after a merge brought that stamp in — would lose to the older
+-- millisecond, or one made right after a merge brought that stamp in — could lose to the older
 -- value on the next merge. See docs/db-schema.md.
 updateCustomTitle:
-UPDATE feeds SET custom_title = :custom_title, updated_at = MAX(:updated_at, updated_at + 1), custom_title_updated_at = MAX(:custom_title_updated_at, COALESCE(custom_title_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
+UPDATE feeds SET custom_title = :custom_title, custom_title_updated_at = MAX(:custom_title_updated_at, COALESCE(custom_title_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
 
 -- Refresh path: fills in a favicon resolved after the feed's own writes. Guarded in the statement
 -- itself rather than on a row read beforehand, so a feed unsubscribed — or given a favicon by a
@@ -216,7 +214,7 @@ WHERE f.url = :target AND f.id <> own.id;
 -- infer as NOT NULL from the id comparisons inside the resolution. :id (the feed) is resolved in both
 -- statements too (see the note at the top), so the feeds row and its raw row are the same feed.
 updateFolder {
-    UPDATE feeds SET folder_id = CASE WHEN :folderId IS NULL THEN NULL ELSE COALESCE((SELECT id FROM folders WHERE id = :folderId), (SELECT new_id FROM ks_id_remap WHERE kind = 'folder' AND old_id = :folderId), :folderId) END, updated_at = MAX(:updatedAt, updated_at + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
+    UPDATE feeds SET folder_id = CASE WHEN :folderId IS NULL THEN NULL ELSE COALESCE((SELECT id FROM folders WHERE id = :folderId), (SELECT new_id FROM ks_id_remap WHERE kind = 'folder' AND old_id = :folderId), :folderId) END WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
     UPDATE ks_feed_folder_raw SET
         folder_id = CASE WHEN :folderId IS NULL THEN NULL ELSE COALESCE((SELECT id FROM folders WHERE id = :folderId), (SELECT new_id FROM ks_id_remap WHERE kind = 'folder' AND old_id = :folderId), :folderId) END,
         folder_updated_at = MAX(:folderUpdatedAt, COALESCE(folder_updated_at, 0) + 1)
@@ -224,14 +222,13 @@ updateFolder {
 }
 
 updateSortOrder:
-UPDATE feeds SET sort_order = :sort_order, updated_at = MAX(:updated_at, updated_at + 1), sort_order_updated_at = MAX(:sort_order_updated_at, COALESCE(sort_order_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
+UPDATE feeds SET sort_order = :sort_order, sort_order_updated_at = MAX(:sort_order_updated_at, COALESCE(sort_order_updated_at, 0) + 1) WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
 
 -- Updates a moved feed's own folder assignment and sort_order together (the folder as in updateFolder).
 updateFolderAndSortOrder {
     UPDATE feeds SET
         folder_id = CASE WHEN :folderId IS NULL THEN NULL ELSE COALESCE((SELECT id FROM folders WHERE id = :folderId), (SELECT new_id FROM ks_id_remap WHERE kind = 'folder' AND old_id = :folderId), :folderId) END,
         sort_order = :sortOrder,
-        updated_at = MAX(:updatedAt, updated_at + 1),
         sort_order_updated_at = MAX(:sortOrderUpdatedAt, COALESCE(sort_order_updated_at, 0) + 1)
     WHERE id = COALESCE((SELECT id FROM feeds WHERE id = :id), (SELECT new_id FROM ks_id_remap WHERE kind = 'feed' AND old_id = :id), :id);
     UPDATE ks_feed_folder_raw SET

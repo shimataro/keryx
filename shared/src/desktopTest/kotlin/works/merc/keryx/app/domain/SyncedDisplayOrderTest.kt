@@ -165,8 +165,8 @@ class SyncedDisplayOrderTest {
             b.db.insertTag("t-new", "Home", now, sortOrder = 0)
             b.db.insertFolder("fo-new", "Home", now, sortOrder = 0)
             // Feeds moved into the tied folders on a third device, sharing one stamp.
-            a.db.feedsQueries.updateFolder(folderId = "fo-b1", updatedAt = now, folderUpdatedAt = now, id = "f-a2")
-            a.db.feedsQueries.updateFolder(folderId = "fo-c1", updatedAt = now, folderUpdatedAt = now, id = "f-b1")
+            a.db.feedsQueries.updateFolder(folderId = "fo-b1", folderUpdatedAt = now, id = "f-a2")
+            a.db.feedsQueries.updateFolder(folderId = "fo-c1", folderUpdatedAt = now, id = "f-b1")
             syncUntilQuiet("after the crossing rename")
 
             assertAgree(devices, "final")

@@ -17,7 +17,8 @@
 ## Directory Structure
 
 The code is split across the Gradle modules below. All share the package root `works.merc.keryx.app`
-and the same source-set names, so the tree below is their combined `src/` tree:
+and the same source-set names, so the tree below is their combined `src/` tree. The file names in the
+table and the tree are an excerpt, not a complete list:
 
 | Module | Contents |
 | --- | --- |
@@ -44,7 +45,7 @@ actuals — see "Apple targets in `:shared`" below.
     data/cloud/nextcloud/  NextcloudStorage (WebDAV), NextcloudLoginFlow (Login Flow v2), NextcloudServerProbe (status.php), normalizeNextcloudUrl, revokeNextcloudAppPassword — see "Nextcloud (Login Flow v2)" in sync-architecture.md
     data/opml/    OpmlCodec
     domain/       Feed/Article/Tag/Settings/SyncRepository, OpmlImporter, CloudSession, NotificationCenter, MergeSql, MergeFailureClassifier, MergeSchema, IdGenerator, V2IdentitySql (the sync merge's identity step: moves every row of one tag/folder identity onto its canonical id), TagFolderIdRekey (`KERYX_SCHEMA_CALLBACKS`: the v2→v3 re-key of tags/folders onto their name-derived ids, run by every platform's database driver and by `DatabaseMerger`), FeedIdentitySql (the sync merge's and a redirect merge's feed/article identity step: moves every feed of one identity, and its articles, onto the canonical ids), RowFold (the fold rules the transport fold and the identity steps share), SendLimits (the size a sync file may have), BodyUploader / BodyFetcher (body files, see "Bodies" in sync-architecture.md), IdRemapSql/IdRemaps (tag, folder, feed and article id re-keys — see "Id re-keys" below), CloudConnectFlow, OAuthConnectFlow, OAuthRedirectTransport (interface + CustomUri), AuthorizationLauncher (interface + schemeOf — how OAuthConnectFlow opens the authorize URL; desktop/Android default to the system browser, the Apple app hands it to Swift instead, see "KeryxSdk" below), LoginPageLauncher (interface + BrowserLoginPageLauncher — how Nextcloud's Login Flow v2 shows its sign-in page and gets back from it), OAuthCallbackParams, OAuthUriParser (parseOAuthUri, shared by every `keryx://` and loopback redirect handler), StartupMaintenanceTasks (runStartupMaintenance/checkForUpdateAndNotify/maybeRebuildFtsIndex), BackgroundRefreshLoop (backgroundUpdateLoop — the desktop app's own polling loop, also used by the Apple app's `KeryxSdk.startMaintenance()`; Android has no equivalent, since it schedules through `WorkManager` instead), RefreshCycleRunner (the refresh → notify → sync cycle every refresh path shares), NetworkUsagePolicy (which automatic network work the current network allows — see "Network Gate" in sync-architecture.md), UpdateChecker/UpdateRepository/UpdateAsset/UpdateInstallPolicy/UpdateInstaller(expect-like interface)/AvailableUpdate/UpdateState (in-app update — see "In-App Update" below)
-    di/           SharedModule (sharedModule + updateModule + presentationModule) and HttpClientFactory [:shared]; AppModule (+ expect platformModule) and ImageLoaderSetup [:composeApp]
+    di/           SharedModule (sharedModule + updateModule + presentationModule), HttpClientFactory and CloudPlatformModule (the cloud-provider DI wiring every platform's module uses — cloudSessionSingles and the provider builders) [:shared]; AppModule (+ expect platformModule) and ImageLoaderSetup [:composeApp]
     presentation/ [:shared] UI-framework-free screen state shared by every UI: home/ (HomeViewModel — the
                   home screen's filter/selection/article list/search/unread-only/new-article state and
                   actions; ArticleContentCache, HomeRefreshController, NewArticleTracking; FeedListExpansion —
@@ -109,7 +110,7 @@ actuals — see "Apple targets in `:shared`" below.
                   FlatButtons/FlatToggles/SegmentedControl/KeryxSearchBar/… — expect/actual-split, plain-M3-
                   feel components shared by every pane), menu/ (MenuController)
     LaunchArg.kt  Classifies a raw launch argument (`keryx://` URI vs `.opml` path) — platform-independent, package root
-  commonMain/sqldelight/works/merc/keryx/app/data/local/db/  *.sq (7 tables)
+  commonMain/sqldelight/works/merc/keryx/app/data/local/db/  *.sq (schema + queries), *.sqm (migrations)
   commonMain/composeResources/  values/strings.xml (English, default/fallback), values-ja/strings.xml
     (Japanese, same key set), drawable/ (icons are Android Vector Drawable XML,
     not SVG — Compose Multiplatform's SVG decoder is desktop/iOS-only and crashes on Android at
@@ -122,8 +123,7 @@ actuals — see "Apple targets in `:shared`" below.
   jvmCommonMain/kotlin/…/  actuals shared by desktop and Android, needing no platform API either
     target lacks: Gzip, Sha1, Sha256, SecureRandom (secureRandomBytes), ContentDigest, FileTokenStorage,
     AppInfo (just reads the shared generated BuildConfig), FileSystemExtras, ZipExtractor (in-app
-    update — see "In-App Update" below), di/CloudPlatformModule.kt (the shared cloud-provider DI
-    wiring both platformModules call — cloudSessionSingles, dropboxProvider, oneDriveProvider)
+    update — see "In-App Update" below)
   desktopMain/kotlin/…/  main.kt (with its startup steps in DesktopStartup, LaunchArgDispatcher, ActivationRequests and MainWindowSupport) + StartupTasks.kt (runStartupTasks/handleOpenedOpmlFile — the desktop-only orchestration; the actual maintenance work, and the periodic loop, both live in commonMain's StartupMaintenanceTasks/BackgroundRefreshLoop) + actual implementations of the `platform/` expects not covered by jvmCommonMain (e.g. AppDirs, FilePicker, DatabaseMerger, TransportConnections, DatabaseFile, PlatformModule, InstallLocation, PlatformScrollbar, BackHandler, ClipboardEntries, CursorIcons, NotificationPermission, NativeMenu, SelfUpdateCheck, WindowChrome, and the WebView-hosting set NativeWebViewSupport/NativeWebViewScrollbar/NativeWebViewAccessibility/NativeWebViewVisibility/NativeWebViewScroll/ReaderWebViewFactory — the last two no-ops / the library's default factory there, see "Article Reader" below) + LoopbackRedirectTransport, SingleInstanceCoordinator, UriSchemeRegistration + LinuxUriSchemeRegistrar + LinuxOpmlAssociationRegistrar, TokenStorage implementation (KeyringTokenStorage/SecurityCliTokenStorage/LibSecretTokenStorage — all three take their outcome-composition logic from commonMain's SecretStoreTokenStorage; SecurityCliTokenStorage does so through its SecurityKeychainStore backend, wrapped in an in-memory cache), DesktopOs (isMacOs/isWindows/isLinux/isSnap/isTouchPrimary=false/hasNativeAppMenu=true/hasSystemTray=true), DesktopLookAndFeel (Swing L&F: FlatLaf on Linux, plus text-antialiasing hint normalization — missing hint, VALUE_TEXT_ANTIALIAS_DEFAULT, and VALUE_TEXT_ANTIALIAS_OFF are resolved to greyscale antialiasing so Swing surfaces do not look jagged next to the Compose-rendered UI), plus package-root, non-`expect`-backed desktop-only classes: IconBadge (Dock/taskbar/window-icon unread digit badge — see external-spec.md §7), MacActivationPolicy (raw `objc_msgSend` calls — see "What a real fix would need" under "macOS: clicking a notification banner does not restore a tray-hidden window" in known-issues.md), WindowStatePersistence, UpdateMenuActions (onUpdateMenuItemClicked — the click handler behind the tray's and the menu bar's update entry), DesktopShell (window raise/focus, Dock icon, and `java.awt.Desktop` handler helpers for main.kt)
     tray/      KeryxTray (platform branch), MacTray, LinuxTray, WindowsTray + the
                StatusNotifierItem/dbusmenu D-Bus objects; TrayActionPolicy (what a tray icon/menu
@@ -1309,7 +1309,7 @@ landing, `selectFilter` and a lookup finding the row no longer visible clear the
 **An article whose body is not on this device.** Its row can arrive before its text ("Bodies" in
 [sync-architecture.md](sync-architecture.md)). When such an article is selected, `HomeViewModel.obtainMissingBody` waits
 `OPENED_BODY_FETCH_DELAY_MS`, so that running through the list with J/K fetches nothing, and then asks `SyncRepository.fetchBody`. Until it answers the reader shows
-`Header` with `bodyPending` true; afterwards `showArrivedBody` shows the text, or `Header.problem` (`BodyProblem`) says
+`Header` with `bodyPending` true; afterwards `showRow` shows the text, or `Header.problem` (`BodyProblem`) says
 why there is none and what to do. The article's row stays watched (after each write to `articles`, and each commit of fetched texts, `SyncRepository.storedBodies`) after a failure, one of this device's own included, so a text a later sync brings is still shown. Compose words it in `ui/i18n/BodyProblemMessages.kt`, SwiftUI in `NotificationMapping.swift`. A result for an article no longer
 selected is stored but changes nothing on screen, and a pager page picks it up through `ArticleContentCache.arrived`. Only the selected article is fetched, never a neighbour the
 pager keeps ready.
@@ -1763,11 +1763,10 @@ itself fails, only the pins that write set (still the very instances) are droppe
 to `articles` reconciles the rest.
 
 A same-filter re-selection leaves both pins, the selection, and the cursor untouched
-(`selectFilter`'s early return above) — reasonable now that the article list is always either an
-on-screen pane (`Triple`/`Dual`) or the one pane a narrow layout keeps on screen except while
-reading (`Single`), so re-selecting the active filter never has to distinguish a *return* to it
-from an *entrance* into it the way it once did (see "iOS" in "Home's adaptive pane layout" above
-for that removed mechanism). A genuine filter change still clears `_selectedArticle` along with
+(`selectFilter`'s early return above): the article list is always either an on-screen pane
+(`Triple`/`Dual`) or the one pane a narrow layout keeps on screen except while reading (`Single`), so
+re-selecting the active filter never enters a list that would have to start afresh. A genuine filter
+change clears `_selectedArticle` along with
 both pins on every path that reaches it, which matters for the pins' own sake — left set,
 `HomeViewModel.retrimPinnedReadStates` would simply re-seed the read-state pins from it the
 next time the user toggles unread-only back on, defeating the reset entirely.
@@ -2232,8 +2231,8 @@ On macOS, `SidebarDropGuard` decides where a drop lands and applies it (the posi
   `.onDrag`/`.draggable` take the mouse-down wherever the row's content is drawn, so clicking an
   icon or title never selects, and a `Button` row swallows the drag altogether.
 - The provider closure runs when the drag begins; every drop target validates against that
-  in-progress item. The payload uses its own exported type (`works.merc.keryx.app.feedlistitem`,
-  declared under `UTExportedTypeDeclarations` in `project.yml`), so a text drag from another app is
+  in-progress item. The payload uses an exported type of its own per kind of item
+  (`works.merc.keryx.app.feedlistitem.feed` and `works.merc.keryx.app.feedlistitem.folder`, declared under `UTExportedTypeDeclarations` in `project.yml`), so a text drag from another app is
   never taken for a reorder.
 - **Every feed and folder drop is decided and applied by `SidebarDropGuard`
   (`Home/Sidebar/SidebarDropGuard.swift`), never by SwiftUI.** SwiftUI's own drop handling crashed
@@ -2623,7 +2622,7 @@ exists. What was measured on the iOS 27.1 simulator, and what follows from it:
 ### `KeryxSdk`: the Swift entry point
 
 `sdk/KeryxSdk.kt` (appleMain) is the only thing the Swift app constructs:
-`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:useDataProtectionKeychain:)`,
+`KeryxSdk.companion.start(newArticlesText:postOsNotification:dataDirectory:openAuthorization:openLoginPage:closeLoginPage:useDataProtectionKeychain:)`,
 a `suspend` function whose database work never runs on the caller's thread (see "Startup" above), builds the object graph (`sharedModule()` + `presentationModule()` + `applePlatformModule(…)`, Koin
 kept internal),
 opens the database — a failure surfaces here as a Swift error, which `startupFailureKind(error:)` reduces
@@ -2672,9 +2671,11 @@ under a given path, for previews and tests that must not open the user's real da
 `openAuthorization` is `((url: String, callbackScheme: String) -> Unit)?` — `null` (the default)
 falls back to opening the system browser, which previews and tests that never actually connect a
 provider can safely ignore; the shipping app passes a closure that opens an
-`ASWebAuthenticationSession` (see "Apple targets in `:shared`" above). **All three callbacks
-(`newArticlesText`, `postOsNotification`, `openAuthorization`) must be built in a `nonisolated`
-context** — Kotlin invokes them from its own background dispatchers (e.g. a background/startup
+`ASWebAuthenticationSession` (see "Apple targets in `:shared`" above). `openLoginPage`
+(`((url: String) -> Unit)?`) and `closeLoginPage` (`(() -> Unit)?`) open and dismiss Nextcloud's sign-in
+page, which sends nothing back to the app; a `null` `openLoginPage` falls back to the system browser too.
+**Every callback passed to `start` (`newArticlesText`, `postOsNotification`, `openAuthorization`,
+`openLoginPage`, `closeLoginPage`) must be built in a `nonisolated` context** — Kotlin invokes them from its own background dispatchers (e.g. a background/startup
 refresh's `NewArticleNotifier` runs on `Dispatchers.Default`), and a closure literal written
 inside a `@MainActor` type/method would inherit that isolation; Swift 6 then guards it with a
 runtime executor check that traps when Kotlin calls it off the main thread. `close()` stops

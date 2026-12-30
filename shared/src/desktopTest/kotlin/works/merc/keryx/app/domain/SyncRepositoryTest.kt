@@ -1641,7 +1641,7 @@ class SyncRepositoryTest {
         a.driver.execute(null, "INSERT INTO ks_body_location (hash, seq, count, pack) VALUES ('h', 0, 1, 'p')", 0)
         // A feed's raw folder assignment is this device's data, kept across the disconnect.
         a.db.insertFolder("dz", "Z", now = 500)
-        a.db.feedsQueries.updateFolder(folderId = "dz", updatedAt = 500, folderUpdatedAt = 500, id = "f2")
+        a.db.feedsQueries.updateFolder(folderId = "dz", folderUpdatedAt = 500, id = "f2")
         assertTrue(a.pendingFile(2).exists())
 
         a.repo.clearSyncFailureState()

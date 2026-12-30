@@ -617,7 +617,7 @@ class FolderRepositoryTest {
 
             val delete = launch(start = CoroutineStart.UNDISPATCHED) { repo.deleteFolder("d1") }
             // A move commits while the delete waits for the lock.
-            db.feedsQueries.updateFolder(folderId = "d1", updatedAt = 600L, folderUpdatedAt = 600L, id = "f1")
+            db.feedsQueries.updateFolder(folderId = "d1", folderUpdatedAt = 600L, id = "f1")
             now = 900L
             placement.unlock()
             delete.join()

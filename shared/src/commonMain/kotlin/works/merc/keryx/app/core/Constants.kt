@@ -257,6 +257,20 @@ const val CLOUD_RETRY_JITTER_MS = 500L
 const val KS_DOWNLOAD_CONCURRENCY = 4
 
 /**
+ * How many downloads in a row may fail while a generation being left, or already left, is received from, before the rest are
+ * left to the next sync. One file that cannot be had must not hold up the others; a connection that is gone must not cost a
+ * wait per file.
+ */
+const val KS_DOWNLOAD_FAILURES_IN_ROW = 3
+
+/**
+ * In how many syncs the download of a file must have failed, and how long ago the first of them must be, before the file
+ * counts as one that cannot be had, which its generation is left without (`domain/FailedDownloads`).
+ */
+const val KS_UNOBTAINABLE_MIN_FAILURES = 3
+const val KS_UNOBTAINABLE_AFTER_MS = MILLIS_PER_DAY
+
+/**
  * How long a delta stays after it was created once a base covers it; also how old a delta must be
  * before a base's `ks_vector` (rather than its `ks_covered`) may imply it — measured from the base's
  * own creation time, so a duplicate of an implied `(device, seq)` written after that is never implied.
@@ -354,8 +368,8 @@ const val SYNC_DEBOUNCE_MS = 5_000L
 
 /**
  * Debounce window for a reading-state change (read / unread / star) — see
- * [works.merc.keryx.app.domain.SyncScheduler.scheduleDeferredSync]. Every sync re-uploads the
- * whole database, so syncing after each article read would cost one full upload per article.
+ * [works.merc.keryx.app.domain.SyncScheduler.scheduleDeferredSync]. Every sync that has something to
+ * send uploads a file of its own, so syncing after each article read would leave one file per article.
  */
 const val DEFERRED_SYNC_DEBOUNCE_MS = 5 * MILLIS_PER_MINUTE
 
@@ -609,6 +623,27 @@ const val SYNC_STATE_KS_REWRITTEN_ROWS = "ks_rewritten_rows"
  */
 const val SYNC_STATE_KS_LOST_BODY_FILES = "ks_lost_body_files"
 
+/** The files of a generation being left, or already left, whose download failed (JSON; see `domain/FailedDownloads`). */
+const val SYNC_STATE_KS_FAILED_DOWNLOADS = "ks_failed_downloads"
+
+/**
+ * The server's time of the listing since which changes this device has merged are in no file of its generation any more
+ * (`DeltaSync.changesAreLost`). Dropped as soon as a listing shows them all again.
+ */
+const val SYNC_STATE_KS_CHANGES_LOST_SINCE = "ks_changes_lost_since"
+
+/**
+ * The deltas this device has merged that a listing showed no more while no whole base known here held them: comma-separated file
+ * names. `DeltaSync.changesAreLost` looks them up before it takes their changes for lost.
+ */
+const val SYNC_STATE_KS_UNLISTED_DELTAS = "ks_unlisted_deltas"
+
+/**
+ * What the fold that recorded [SYNC_STATE_KS_LOST_BODY_FILES] searched for their texts (JSON; see `domain/BodySearch`): only of a
+ * delta or base among those is it known that it tells of no text still missing.
+ */
+const val SYNC_STATE_KS_LOST_BODIES_SEARCHED = "ks_lost_bodies_searched"
+
 /**
  * For each of this device's own delta names in `sync_applied`, the latest server-side modification time a listing
  * showed it with, or `null` once one showed it without a time (JSON; see `domain/OwnListedRecord`): what decides when the name may leave `sync_applied`, by the same
@@ -628,7 +663,7 @@ const val SYNC_STATE_KS_OWN_WRITTEN = "ks_own_written"
  * reset replaces the pointer, and moved to [SYNC_STATE_KS_RETIRE_CONFIRMED] once the write is known to have won —
  * it succeeded, a later sync reads the pointer naming `<new>`, or this device's next reset replaces `<new>` itself.
  * Otherwise a later sync clears it, marking nothing (see `domain/StaleGenerationCollector`). A move from transport
- * format 3, and a self-repair of a generation awaiting this device's receipt marker, record `"<old>|<new>|received"`: once its write is known to have won it moves to
+ * format 3, and a self-repair, record `"<old>|<new>|received"`: once its write is known to have won it moves to
  * [SYNC_STATE_KS_RETIRE_AFTER_RECEIVE] instead, the old generation waiting for this device's receipt marker. Its `ks_` prefix
  * clears it on a disconnect, which only leaves the old generation unmarked — never deletes anything.
  */
@@ -644,8 +679,7 @@ const val SYNC_STATE_KS_RETIRE_PENDING = "ks_retire_pending"
 const val SYNC_STATE_KS_RETIRE_CONFIRMED = "ks_retire_confirmed"
 
 /**
- * A move from transport format 3, or a self-repair of a generation awaiting this device's receipt marker (one it left after
- * receiving from it, which a pointer names again), whose pointer write is known to have won, but whose old generation is retired by this
+ * A move from transport format 3, or a self-repair, whose pointer write is known to have won, but whose old generation is retired by this
  * device's receipt marker (`ks-<old>-<into>-<hash>-v4-received.json`) rather than a retirement marker: comma-separated
  * `"<old>|<new>"` pairs. The receipt is placed — and the pair removed once every part of it is — after a sync's send into
  * `<into>`, once this device's trailing-receive record ([SYNC_STATE_KS_TRAILING_RECEIVE]) shows every file the listing

@@ -34,9 +34,7 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
     re-keyed by that migration also keeps its pre-upgrade id in `v2_id`; rows renamed differently on two devices
     before they upgraded are linked by that shared id as one identity, and every merge moves both sides onto the
     identity's canonical id — the smallest row id of the identity, never a pre-upgrade id — so the id a device keeps
-    never depends on the order files arrived in. Version 3 is unreleased, but a development environment that already
-    ran it with the interim random ids is not re-keyed — the callback fires only when crossing version 2 — and needs
-    its cloud sync data reset once.
+    never depends on the order files arrived in.
   - Feeds that held one URL under different ids are one feed ("Identities of feeds and articles" under "Merge").
     Whether a device observes such a collision can depend on the order files arrive in — on one device a feed may
     move off a URL before the other takes it, on another not — so which device discovers an identity, and when, can
@@ -137,8 +135,9 @@ pre-delta migration and the legacy watch), `domain/MergeSql.kt`,
   When in doubt, the choice that cannot lose anything wins; only between choices that both lose nothing do (2) and
   (3) decide. Choices made this way: an old generation or archive whose age cannot be told is kept rather than deleted
   ("Stale Generations and Archives"); a device receives from its generation before leaving it, at the cost of a
-  download ("Never pointed at again"); a self-repair whose receive fails goes on with what it merged and receives the
-  rest afterwards, rather than stopping or discarding it ("Self-repair").
+  download ("Never pointed at again"); a file that
+  cannot be downloaded keeps the device in its generation for a day, and is asked for afterwards for as long as it is there
+  ("Never pointed at again").
 - **The transport files are SQLite** (gzip-compressed), in a dedicated *transport schema* — the synced tables and
   columns only, with no UNIQUE or foreign-key constraints, plus a few metadata tables. The merge attaches them with
   `ATTACH DATABASE`, as before.
@@ -160,9 +159,10 @@ encoded in its name rather than in a folder.
 /ks-<gen>-d-<dev>-<seq>-<createdAt>-<hash>.db.gz     ← delta: device <dev>'s <seq>-th batch of changes (immutable)
 /ks-<gen>-s-<dev>-<n>-<createdAt>-<hash>.db.gz       ← segment: a part of a base, holding article rows (immutable)
 /ks-p-<createdAt>-<pieces>-<hash>.db.gz              ← body file: article bodies by their hash, of no generation (immutable)
+/ks-p-<createdAt>-<pieces>-<hash>-unusable.json      ← marks the body file of that name as damaged ("Bodies")
 /keryx.db.gz                                         ← after migration: a stub whose user_version is 1000 (see "Migration")
 /ks-<gen>-v4-retired.json                            ← retirement marker: empty; generation <gen> is never pointed at again
-/ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset (or a self-repair) that replaced <gen> by <new>
+/ks-<gen>-<new>-v4-retired.json                      ← retirement marker placed by a reset that replaced <gen> by <new>
 /ks-<gen>-<into>-<hash>-v4-received.json             ← receipt marker: the files of <gen> — an orphaned generation, or one this device left after receiving from it or moved from — named in its body ({"files":[…]}, <hash> its hash) were received and sent into <into> ("Orphaned generations")
 /ks-<gen>-retired.json, /ks-<gen>-<new>-retired.json ← the same markers as an earlier build (transport format 3) places them
 /keryx-archive-YYYYMMDD-HHMMSS-<id>.db.gz.bak        ← archive of the pre-delta file; <id> a new UUID (a later sync deletes it once it is 30 days old)
@@ -469,7 +469,13 @@ records what it writes (the feed identity edge trigger on `ks_feed_edge` alone h
 - `cached_at` is recorded only when its day (`cached_at / 86400000`) changes — a refresh bumps it on every article
   still in the feed, and sending that every 30 minutes would dwarf every other change (see "Sync Target Article
   Range" for what this means for cache cleanup);
-- a change to `updated_at` or `search_text` alone is not recorded.
+- a change to `updated_at` or `search_text` alone, or of `created_at`, is not recorded.
+
+No local write moves those stamps on their own, but a merge can. A merge run with capture on — the trailing receive
+("Receiving afterwards"), the pre-delta merge — therefore queues, right before it writes them, every feed whose content group
+or `created_at` it takes from the file and every article whose `created_at` it does (`MergeSql.queueFeedStamps` /
+`queueArticleCreationTimes`), under the same condition the triggers have. Otherwise a stamp that changes no content would stay
+on this device, and the devices in the current generation could rank later content differently.
 
 For feeds, `folder_id` / `folder_updated_at` are left out of the feeds trigger: they are resolved from
 `ks_feed_folder_raw`, and a send carries the raw value, so a trigger on that table records a change of a feed's raw
@@ -495,26 +501,29 @@ made under, whether the pointer carried `"created":true` and what it carried as 
 the write until its outcome is known — see step 1), `ks_received_server_at` (the server's time of the listing this device
 last completed a receive from, as `<generation>|<device id>|<millis>`; an earlier build's `ks_received_at`, by the device's own clock,
 is never read and is removed when this one is written), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which
-every edge of `ks_feed_edge`, some of which its full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
+every edge of `ks_feed_edge` was queued once, for those an earlier build's full send left out when it joined), `ks_left_out` (JSON: the rows sends left out because their feed or tag was not here, see "Sending"),
 `ks_reset_since` (when the first try of the reset under way was made, until one succeeds: a later try takes over the body files
 made since), `ks_body_places_read` (the names of the listed bases and segments whose places of bodies were read again, comma-separated, so that each is read for
 that once, see "Bodies"), `ks_body_places_in` (the generations this device has left for new ones no pointer is known to name yet, comma-separated;
 see "Bases and Garbage Collection"),
 `ks_unreferenced` (JSON: every base a listing showed that is not known to be gone, and the segments and body files no
 base names, each with the server's time it was first seen so), `ks_rewritten_rows` (how many rows the segments held after this device last
-wrote them anew), `ks_lost_body_files` (the body files found gone whose bodies this device has put into others; for these three see "Bases and Garbage Collection") and
-`ks_unusable_body_files` (JSON: the body files a sync does not download again for now, each with the copy's revision and size, the transport schema of the build that checked it, and when;
+wrote them anew), `ks_lost_body_files` (the body files found gone or damaged whose bodies this device has put into others), `ks_lost_bodies_searched` (JSON: the deltas and bases
+looked through for them, and those that could not be; for these four see "Bases and Garbage Collection") and
+`ks_unusable_body_files` (JSON: the body files a sync does not download again for now, each with the copy's revision and size, the transport schema of the build that checked it, when, and whether it is damaged;
 see "Bodies"), `ks_bases` (what this device knows of its generation's bases — each one's vector with its chains, `ks_covered` with
 its forks, `ks_seen`, checkpoints and creation time; a record an earlier build wrote is unreadable and dropped, and the
 bases are learned again — so it can tell what a base covers without downloading it), `ks_own_listed` (for each of this device's own delta
 names in `sync_applied`, the latest server modification time a listing showed it with, or unknown once one showed it
-without a time — see step 6 of "Receiving"), `ks_own_written` (the exact name of every file this device uploaded in
+without a time — see step 6 of "Receiving"), `ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed, each with the
+server's time of the first failure and the number of syncs — "Never pointed at again"), `ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation — "Changes in no file any more"),
+`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, comma-separated; same section), `ks_own_written` (the exact name of every file this device uploaded in
 its current generation, one per line; cleared by a join — see step 2 of "Sync Flow" and step 6 of "Receiving"),
-`ks_retire_pending` (`<old>|<new>`: a reset's or a
-self-repair's generation to be marked retired once its pointer write is known to have won — see "Stale Generations and
+`ks_retire_pending` (`<old>|<new>`: the generation a reset, a
+self-repair or a move replaced, to be retired once its pointer write is known to have won — the last two by a receipt marker; see "Stale Generations and
 Archives"), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to have won and whose
 marker is still to be placed — same section), `ks_retire_after_receive` (comma-separated `<old>|<new>` pairs: a move
-from transport format 3, or a self-repair of a generation awaiting this device's receipt, whose pointer write is known to
+from transport format 3, or a self-repair, whose pointer write is known to
 have won, `<old>` retired by this device's receipt marker rather than a retirement marker, kept until every part of that
 receipt is placed; `ks_retire_pending` carries a third field, `received`, for such a move or repair until then — "Moving
 from transport format 3", "Self-repair"), `ks_retire_lost` (comma-separated
@@ -642,7 +651,8 @@ Everything below runs under `SyncRepository`'s `mutex`.
    a reset does and ends there, before the ordinary receive ("Self-repair" under "Stale Generations and Archives").
 3. **Receive** (see "Receiving"), then from every generation this device left and still receives from ("Receiving
    afterwards" under "Never pointed at again") — an orphaned generation the listing shows included, which is recorded
-   for that receive first ("Orphaned generations" under "Stale Generations and Archives").
+   for that receive first ("Orphaned generations" under "Stale Generations and Archives"). Between the two, a sync that finds changes
+   merged before to have been in no file for a week replaces the generation and ends there ("Changes in no file any more" under "Self-repair").
 4. **Send** (see "Sending"); then replace the pre-delta files step 1 merged ("Migration"), and place a receipt marker for every generation this device receives from that is
    unmarked and has been received in full ("Orphaned generations") — every generation it left after receiving from it
    (`ks_retire_lost_after_send`, "Never pointed at again") or moved from (`ks_retire_after_receive`, "Moving from
@@ -920,6 +930,11 @@ fetches it when it needs it. **A body a row in the cloud names is always in the 
   alone (`domain/UnusableBodyFiles`) until the listing shows another revision or size, the app reads another format, or a day
   has passed. A copy the storage gave in place of the listed one (Google Drive can, when that is gone) says nothing about it and is not remembered. A file not there, not reachable, or not saved for a fault of this device is not remembered, and an article the user opens always tries. This
   only spares downloads: it never counts as a lost body.
+- **A damaged body file** can keep its size, so no listing shows the damage. A device that finds one whose contents are not what its name
+  says, in two downloads and with one copy listed, places the marker `ks-p-…-unusable.json` beside it, best effort: it remembers the file as damaged itself
+  (`ks_unusable_body_files`), marked or not, goes by that from the same sync on, and tries again to mark it in its next one. From then on nothing new names the file, and a fold makes it anew as one that is gone ("Bases and Garbage
+  Collection"), so the texts are there again as soon as a device holding them, or finding them in a delta, folds. A file that is
+  only too large or of a newer format is not marked.
 - **A hidden article** (deleted and not starred, `articleVisibleSql`) keeps its body in the cloud, with no time limit, but no
   device downloads a file for it in an ordinary sync. It is stored if a file downloaded for another body holds it as well, and a
   device fetches it where it could otherwise be lost: before leaving its generation, if no file sure to stay has it. While that cannot be had for now, the
@@ -1014,13 +1029,19 @@ and a base that is not there is built again by a later fold. If any input fails 
 - at such a rewrite, moves what is left of a body file of which less than half (`KS_REPACK_FRACTION`) is in use into new
   ones. **What is in use is judged by the articles of the cloud alone, never by the local database**, so a change not sent
   yet cannot cost others the text it replaces. A body cut over several files stays where it is;
-- replaces a body file that is gone (not listed and not found by name, or of another size): its texts are taken from this device's
+- replaces a body file that is gone (not listed and not found by name, or of another size) or marked as damaged ("Bodies"): its texts are taken from this device's
   articles, or from the deltas still there. Each device does so once per file (`ks_lost_body_files`).
 
 **Garbage collection** keeps "no change is ever unreachable" true. A base is a reason to delete another base or a delta only
 while every segment and body file it names is listed with the size it was uploaded with: what it would replace may hold the only
-copy of those rows or texts.
-
+copy of those rows or texts. A body file marked as damaged counts as missing until this device has made it anew as far as it can
+(`ks_lost_body_files`): a delta may hold the only good copy of a text in it, but a text nobody has must not stop deletions for good.
+Even then a base naming such a file is a reason to delete a delta or another base only if that fold looked through it (`ks_lost_bodies_searched`),
+or if it was written more than `KS_DELTA_GRACE_MS` (7 days) after the file was marked, by the server's clock, when every device's listing shows the marker
+and nobody relies on the file any more. An older base matters because it can be the last to say in which sound file a text still is, one a fold has since moved
+out of there into the file now damaged: so the fold reads the places in the listed deltas and in every listed base that is no input of its own, and takes the text from any
+sound file, however old and even if the listing does not show it. What a listing missed then stays, and the next fold looks through everything anew; what could not be read stays until a later such fold can.
+A fold the network stops on the way records nothing.
 
 - A delta may be deleted only once a base that is not being deleted in the same collection implies it **by its
   vector** — by the server time this listing shows, as a reader judges it (`BaseCoverage.impliesByVector`) — the base
@@ -1077,12 +1098,14 @@ copy of those rows or texts.
   (so a reset's previous data stays recoverable for as long as a listing shows it; one that misses it can start the count, and so the deletion, early), and the pointer is still the one this sync read. Before a device leaves
   its generation it looks up the places of the bodies it does not hold, so what it sends elsewhere names files that stay; a text
   found only in a file that may go is fetched first, and sent anew. While
-  the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for). A
+  the network forbids that, or reading fails, it stays in its generation (a base that is unusable or not all there is not waited for,
+  nor is a file that cannot be had, as defined under "Never pointed at again": the body then goes on being looked for where it was said to be, and in the bases once
+  they can be read). A
   reset that cannot read them for now fails too, with nothing changed, and can be tried again. One that stops later on has already joined
   its new generation, while the others are still in the one it left, and can move bodies there: until a pointer is known to name
-  its generation, a device looks through the ones it left as well (`ks_body_places_in`).
+  its generation, a device looks through the ones it left as well (`ks_body_places_in`). The marker of a damaged body file goes only after the file, once it is 30 days old itself.
 
-At most `KS_STALE_DELETE_MAX_PER_SYNC` of each kind go in one sync. The bodies of current versions are never deleted, so the data grows with the library;
+At most `KS_STALE_DELETE_MAX_PER_SYNC` segments and as many body files go in one sync; bases and deltas have no such limit. The bodies of current versions are never deleted, so the data grows with the library;
 only superseded versions and duplicates are reclaimed.
 
 **Cost of a new device.** The base's directory, its segments (every article's row, at most about twice over), the deltas
@@ -1103,8 +1126,8 @@ promise that nothing is deleted. So does a file this build renamed to that form 
   the pointer will never name again. A reset's marker names the generation that replaced it, so every reset of a
   generation places a marker of its own, dated by that reset: a generation made current again with its marker left in
   place (by an earlier build, a pointer rewritten by hand, or Google Drive's duplicate pointer) and then replaced
-  once more — by a reset, or by the self-repair below, which places the same form of marker — is kept for 30 days from
-  that later replacement. The markers alone do not guarantee that, though: a reset's
+  once more by a reset is kept for 30 days from that later reset; a self-repair below places no such marker, but a
+  receipt marker, which dates the files' deletion the same way. The markers alone do not guarantee that, though: a reset's
   marker is written after its pointer, best effort, and only the resetting device holds the record that finishes a
   failed one — another device places it only once it reads that pointer ("Orphaned generations" below) —, so for a
   while — or for good — other devices list the new pointer with only the generation's older marker, which can already
@@ -1194,9 +1217,9 @@ promise that nothing is deleted. So does a file this build renamed to that form 
   has since stopped syncing, would go with them. A receipt counts only while the pointer names `<into>`, so in the
   second case it stops counting, and every device takes the generation up again and receives from it — for a generation
   of transport format 4. A format-3 one (a device joins it before moving from it, "Moving from transport format 3" step
-  2, and leaves it this way should the move not complete) is never taken up as an orphaned generation, so only this
-  device, which goes on receiving from it, does (see "Delta sync: a format-3 generation whose receipt stops counting is
-  received only by the device that moved from it" in [known-issues.md](known-issues.md)). Once every part
+  2, and leaves it this way should the move not complete) is never taken up as an orphaned generation, so only the devices that
+  left it this way or moved from it, which go on receiving from it, do (see "Delta sync: a format-3 generation whose receipt stops counting is
+  received only by the devices that were in it" in [known-issues.md](known-issues.md)). Once every part
   of the receipt is placed the generation leaves `ks_retire_lost_after_send` and `ks_retire_lost` together, in one
   transaction; the receipt, counted or not, then has a pointer naming the generation repaired, as the lost record did.
   Until then every sync's step 1 leaves the generation unmarked, and this device does not take it up as an orphaned
@@ -1218,7 +1241,16 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     without files, which is harmless. The receive never waits for what is missing: a delta garbage-collected or a base gone only keeps that
     device's cursor below it while everything else is merged; and no clone check runs, since whichever copy wrote a
     file, the full send carries what was merged. A receive that fails fails the sync, and the generation is left only
-    by a later sync — never without its files received; what the failed attempt learned of the copies — its listing's
+    by a later sync — never without its files received. A file that cannot be downloaded stops none of the others: they are
+    fetched and merged, and the sync fails with it afterwards. Only once it **cannot be had** — its download failed in at
+    least 3 syncs (`KS_UNOBTAINABLE_MIN_FAILURES`), the first at least 24 hours ago (`KS_UNOBTAINABLE_AFTER_MS`) by the
+    server's clock, with no success since (`ks_failed_downloads`) — is the generation left without it, not settled, so
+    receiving afterwards goes on asking for it. The same rule ends the search for the places of bodies before leaving ("Bases and Garbage
+    Collection"), and lets receiving afterwards take a base without a segment that has been missing for that long. A file refused for good thus never keeps
+    a device in a generation — though several can take a day each, since a sync asks for a few only —, and a passing failure never leaves a change behind. Failures that say nothing of the file do not count: rejected credentials, a download
+    this device could not save, unpack or check, a sync that could not tell the server's time. After 3 failures in a row
+    (`KS_DOWNLOAD_FAILURES_IN_ROW`) the rest of the receive is left to the next sync, which tries the files that failed
+    last, so every other file is reached; what the failed attempt learned of the copies — its listing's
     entries and those a download's fallback by name reached — is kept for that sync, with what the ordinary receives
     before it recorded of the files this device has not merged (`ks_departure_copies`, "Receiving afterwards" below) — with one
     exception: cloud data the receive finds unusable
@@ -1228,7 +1260,7 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     being left, whose data a reset would discard anyway. So the receive stops there, and the device leaves the
     generation all the same: the record, then the new generation or the join, and the receipt marker after a send. A receive folds every file it
     fetches into one file and merges that once, in one transaction ("Receiving"), so nothing of the stopped receive is
-    merged: what this device merged from the generation in earlier syncs is kept and carried by its full send, and only
+    merged, except what a base with segments had merged before the unusable file (step 2 of "Receiving"): what this device merged from the generation in earlier syncs is kept and carried by its full send, and only
     what those syncs settled is recorded as seen. Every other file is left to the trailing receive ("Receiving
     afterwards" below), which merges the files it fetched before the unusable file and stops there: that file alone is
     left only in the generation's files, recoverable by hand until they are deleted 30 days after its marker, while the
@@ -1281,10 +1313,12 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     listing's, is absent and its name finds nothing ("Gone meanwhile"), and a revision whose lookup finds nothing is
     dropped once another copy is found. It updates no `sync_applied` or `sync_cursor` and prunes no outbox entries, so what
     it changes is recorded in the outbox and reaches the current generation with this sync's send, while a row it
-    brings unchanged records nothing. It never fails the sync, since the generation left is not the current one: a
-    transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
+    brings unchanged records nothing (a stamp the triggers do not watch is queued by the merge itself, see "Local
+    Bookkeeping"). It never fails the sync, since the generation left is not the current one: a
+    file that cannot be downloaded is left unseen and the others are received without it, up to 3 failures in a row, the
+    files that failed before being tried last; any other transient failure is logged and tried again by the next sync; a base waits for a network that allows a bulk
     transfer ("Network Gate"), while deltas are still received on a restricted one, and it stays unseen while a segment of it is
-    missing or waits for such a network (the base and its other segments are merged all the same); and unusable cloud data offers no
+    missing or waits for such a network (nothing of that base is merged until then); and unusable cloud data offers no
     reset — a file found unusable is recorded as seen and merged not at all, the files that receive fetched before it
     are merged and recorded as usual, and the files after it, and those listed later, are received by the next sync, while of a
     base with an unusable segment only that segment is left out;
@@ -1350,8 +1384,8 @@ promise that nothing is deleted. So does a file this build renamed to that form 
     device is in: one that missed a reset while offline finds no pointer (removed from outside the app, with the
     reset's marker) and replaces the generation the reset retired, while the devices that took the reset are still in
     the reset's generation, which a device that has since stopped syncing may have sent into. So a device in step 1's
-    rejoin whose pointer carries `"created":true` leaves its own generation the same way — the receive above, then the
-    record and the marker, then the join — and that change reaches the new generation through its full send. A reset's
+    rejoin whose pointer carries `"created":true` leaves its own generation the same way — the receive above, then the record, the
+    join and, once a send has carried what was received, its receipt marker — and that change reaches the new generation through its full send. A reset's
     pointer carries no such field but names the generation it replaced in `"replaced"` ("Cloud File Structure"): a
     reset discards the cloud data, so a device in that generation leaves it without a receive. A device in any other
     generation leaves its own the same way as for a created pointer, and so does every device when `"replaced"` is
@@ -1418,20 +1452,18 @@ promise that nothing is deleted. So does a file this build renamed to that form 
   first receives what the generation's files hold — an exhaustive receive that never waits for what is gone, so a change
   only a device that has since stopped syncing sent there reaches the new base — then joins a new generation, recording
   the replaced one for receiving afterwards with what that receive settled, uploads its full state as the base, records
-  `ks_retire_pending`, replaces the pointer checked against the revision this sync read (the known pointer revision), and marks
-  the replaced generation `ks-<gen>-<new>-v4-retired.json`. It does not record that generation in `ks_retire_lost`: its
-  own marker, dated by the repair, is the one it places. A generation this device left after receiving from it and still
-  retires with its receipt (`ks_retire_lost_after_send`, "Never pointed at again"), which a pointer names again, gets no
-  such marker: the repair records it in `ks_retire_pending` with the third field `received`, which moves it to
+  `ks_retire_pending`, and replaces the pointer checked against the revision this sync read (the known pointer revision). It
+  places no retirement marker for the replaced generation, nor records it in `ks_retire_lost`: `ks_retire_pending` carries
+  the third field `received`, which moves the record to
   `ks_retire_after_receive` once the write has won, as a move from transport format 3 does, and this device's receipt
   naming the new generation retires it once every listed file of it has been received and a send has gone out — a
   retirement marker would let its files go 30 days later whatever became of the send carrying what was received from it.
   The sync ends there — no receive from the new generation, send,
   fold or deletion — and every other device, an earlier build's included, sees the new generation and rejoins it with
-  a full send, so data only another device held comes back. A failure of that receive does not stop the repair:
-  unusable data, a failed download, even a failed listing leave the generation all the same with what earlier receives
-  settled recorded as seen, and receiving afterwards takes up the rest — a repair waiting on a generation whose files
-  may be partly gone or broken could otherwise never finish. A file of a newer transport schema the repair's receive
+  a full send, so data only another device held comes back. A failure of that receive is treated as
+  in "Never pointed at again": a file gone is not waited for, unusable data stops the receive but not the repair, and a
+  file that cannot be downloaded fails the sync until it counts as one that cannot be had — the marker that asked for the
+  repair may let the generation's files go within days, so what a passing failure missed might never be had again. A file of a newer transport schema the repair's receive
   meets is the exception (`SchemaVersionException`): it is not broken but needs a newer build, so the sync fails with
   it and asks the user to update the app ("Validating Cloud Files"), changing nothing in the cloud; the repair runs
   once the app is updated. A newer file the repair's receive did not meet but that this device recorded as awaiting an
@@ -1443,22 +1475,34 @@ promise that nothing is deleted. So does a file this build renamed to that form 
   only because the pointer looked absent twice within one sync (the name lookup and the revision lookup both missing
   it): that sync left the generation, marked it as lost and, finding the pointer at last, repairs it, and the receive
   carries over a change another device sent there meanwhile.
+  - **Changes in no file any more.** The same replacement serves a sound generation that has lost a base or a segment to something
+    other than Keryx (a file deleted by hand, a fault of the storage) after the deltas it stood in for were deleted. The devices
+    that merged those changes hold them, but one joining later would never get them. So after its receive a device compares what it
+    has merged with what the listed deltas and the bases whose segments are all there hold (`DeltaSync.changesAreLost`), and
+    replaces the generation once changes have been missing from every listing for `KS_DELTA_GRACE_MS` (7 days) by the server's clock
+    (`ks_changes_lost_since`, dropped as soon as a listing shows them again), no listed base is of unknown coverage, and every file
+    that could hold them, asked for by name and by each revision known, is gone — a merged delta the listing stopped showing before a base held it included (`ks_unlisted_deltas`). A delta
+    whose name is known (in `sync_applied` or `ks_unlisted_deltas`) is judged by that name, one merged past a gap in the numbers, beyond the cursor, too: a listed delta
+    of the same device and number is another file, a clone's, and makes up for nothing, and a base whose vector alone reaches the
+    number holds the delta only if the copy it folded is not known to be, or possibly, another one (`BaseCoverage.holds`). Every device then sends all it holds into the
+    new generation. It does not judge while its own full send is unfinished, nor start on a network that forbids the full
+    send. Changes that only devices no longer syncing hold do not come back; see [known-issues.md](known-issues.md).
   - **No false start.** A marker is positive evidence, and a marker is never deleted, so a listing that lags only
     delays the repair to a later sync; a base missing from the listing is never taken as a sign of retirement, since
-    Drive's and OneDrive's lag cannot be told from it. A generation's files go only once it has a marker, so a
-    generation whose files are gone always shows one.
+    Drive's and OneDrive's lag cannot be told from it, and on its own never sets off a replacement (the item above asks for a week and
+    for lookups of the files themselves). Keryx deletes a generation's files only once it has a marker, so one whose files Keryx deleted always shows one.
   - **Concurrent repairs.** The pointer write is revision-checked, so of two devices repairing at once one wins; the
     other drops its `ks_retire_pending`, marks the generation it created as lost (as a reset that loses does), and its
     next attempt reads the winner's generation, which carries no marker, and joins it — so repairs never alternate.
     On Google Drive both writes can pass (the duplicate-pointer case above); everyone then reads the later pointer,
-    whose `"replaced"` does not name the earlier one's generation, so a device in that generation receives from it and
-    marks it before joining, as with two resets. Should no device that was in it ever sync again, every other device
+    whose `"replaced"` does not name the earlier one's generation, so a device in that generation receives from it before
+    joining, and retires it with its receipt marker after a send, as with two resets. Should no device that was in it ever sync again, every other device
     takes it up as an orphaned generation (below).
   - **Network.** The repair is a full send, so an automatic sync that may not make a bulk transfer stops before it
     ("Network Gate") and changes nothing in the cloud; and its receive stops, changing nothing, before a base download
     the network does not allow (the network can change between the two checks). A manual sync always repairs.
   - **30 days.** The repair writes the pointer, so the replaced generation — and every other generation the pointer no
-    longer names — is kept for 30 days from that write even if the repair's marker never arrives ("The cloud storage's
+    longer names — is kept for 30 days from that write, whatever marker it had before ("The cloud storage's
     clock" below).
   - A write that fails for another reason fails the sync; the next sync's step 1 drops the pending record (the pointer
     does not name the new generation) and the repair runs again.
@@ -1731,9 +1775,9 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
 2. A device not in the pointer's generation joins it first, leaving its own as for any pointer naming another
    generation (a receive before leaving it, when step 1 of "Sync Flow" calls for one).
 3. It receives what the generation holds — format-3 deltas and bases are validated, migrated (version 3 → 4) and
-   merged as any file — sending, folding and deleting nothing there. Unlike a self-repair's, this receive does not go
-   on past a transient failure (a failed listing, download or merge): the generation is sound, not retired, so the
-   sync fails with it, changing nothing in the cloud, and the next sync starts the move again from the pointer. Only
+   merged as any file — sending, folding and deleting nothing there. As in a self-repair, a transient
+   failure (a failed listing, download or merge) fails the sync, changing nothing in the cloud, and the next sync starts the move
+   again from the pointer; a file that cannot be downloaded holds it only until it counts as one that cannot be had. Only
    unusable cloud data (`CloudDataIncompatibleException`) is left to the receive afterwards, as for every receive
    before leaving ("The receive" under "Never pointed at again"), and a file of a newer transport schema fails the sync
    and asks for an update. Before that receive it runs the legacy watch ("Migration from the Pre-Delta Format"), which
@@ -1761,10 +1805,10 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    leaves it again records its own —, and so does the end of receiving from it, which comes only once its files may go
    (another marker already lets them); a disconnect drops it with every other `ks_` record, which only leaves the
    generation unmarked. A format-3 generation is never taken up as an orphaned generation, so once its receipt stops
-   counting only a device still receiving from it — the moving device, which goes on doing so until its files may go —
-   places a receipt naming the generation the pointer then names; until one does, its files stay — unless another marker already lets them go (an earlier build's
+   counting only a device still receiving from it — every device that was in it and left it after receiving, the moving one among them, goes on
+   doing so until its files may go — places a receipt naming the generation the pointer then names; until one does, its files stay — unless another marker already lets them go (an earlier build's
    retirement marker for it, which that build places by its own rules, say) (see "Delta sync: a
-   format-3 generation whose receipt stops counting is received only by the device that moved from it" in
+   format-3 generation whose receipt stops counting is received only by the devices that were in it" in
    [known-issues.md](known-issues.md)).
 5. Losing the pointer write (another device moved first) marks the generation just made as lost; the next attempt
    joins the winner's. On Google Drive both writes can pass unnoticed: the overwritten move's generation then holds its
@@ -1773,7 +1817,10 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    up as an orphaned generation ("Orphaned generations" under "Stale Generations and Archives") an hour later, so its
    changes reach every device even if neither of those devices syncs again.
 
-An earlier build reads the pointer only when it can find it. This build leaves no pointer revision where an earlier
+An earlier build reads the pointer only when it can find it. The released one, v0.30.0, knows no retirement markers: finding no
+pointer, a device on it that has sent into its generation creates a format-3 pointer naming that generation again, which this
+build moves from as above, receiving from it first. The rest of this section is about the unreleased builds between v0.30.0 and transport
+format 4, which do place markers. This build leaves no pointer revision where an earlier
 build looks for one (below), so an earlier build run again on a device that has moved to format 4 finds the pointer by
 name alone, and on Google Drive a name lookup can miss a pointer just written. It then takes the pointer as absent:
 it leaves the format-4 generation as "Never pointed at again" describes — but its receive before leaving lists none of
@@ -1786,7 +1833,9 @@ generation it left sees nothing to wait for, so it ends once the generation's fi
   at the next sync of a device of this build, which receives from the generation before replacing it, and every other
   device of this build in it receives from it before leaving it (`"replaced":null`). Where the earlier build's format-3
   pointer is read, it is moved from as above, and every device of this build in the format-4 generation receives from
-  that generation before leaving it, since the earlier build's pointer carries `"created":true`. Either way each device
+  that generation before leaving it if the earlier build's pointer carries `"created":true`. One without it, as
+  v0.30.0 writes, reads as a reset's, so a device leaves without receiving; the format-4 generation is then taken up as an
+  orphaned one ("Orphaned generations"). Either way each device
   of this build that leaves it retires it with its receipt marker once it has received from it and a send has carried
   that.
 - An earlier build's marker never lets a format-4 file go ("What" under "Stale Generations and Archives"), so until a
@@ -1885,7 +1934,7 @@ windows, both measured from the last change (a burst collapses into one sync):
 - **Reading-state changes** (read/unread, star, mark-all-read) arrive one by one while reading, so they call `scheduleDeferredSync()` and wait for `DEFERRED_SYNC_DEBOUNCE_MS` (5 minutes) of quiet instead. A structural change arriving meanwhile shortens the wait to the 5-second window, and carries the reading-state changes with it.
 - `SyncRepository.flushPendingSync()` syncs at once if anything is still pending, and is called when the app leaves the foreground: Android's `MainActivity.onStop` (not on a configuration change), the iOS scene entering the background (inside a background task), and the desktop window being hidden to the tray — Compose desktop and the native macOS app alike. Quitting the desktop app does not wait on the network for it; the next launch's startup sync sends what is pending. It first waits out a sync already in flight (which cleared the pending flag when it started), so the caller's background grace period covers that upload too. Before that, it waits — for at most `LOCAL_WRITES_FLUSH_WAIT_MS` (10 seconds) — for local writes still queued off the caller's thread (a read/unread or star change, a global-setting change, a feed-list action such as unsubscribing or moving a feed), counted in `PendingLocalWrites`: such a write schedules its sync only once it runs, so a change made just before leaving would otherwise find nothing pending yet.
 - On Android and iOS the flush goes through `flushOnLeavingForeground()`, which skips an exit the app caused itself: `BrowserOpener` marks its launch (`ExternalAppLaunch`) and the next exit consumes the mark, so reading an article in the browser does not write one delta per article. The mark is cleared whenever the app is back in front. The changes stay pending for the long window, the next sync, or the next real exit.
-- Any sync that runs first — a refresh cycle's, a manual one — picks the pending changes up too: an "unsynced changes" flag is cleared as a sync starts (its delta includes them) and restored on every exit but success — an error result, an exception or a cancellation (iOS cancels the refresh cycle's sync on backgrounding) — and a debounce window that expires with the flag already cleared does nothing.
+- Any sync that runs first — a refresh cycle's, a manual one — picks the pending changes up too: an "unsynced changes" flag is cleared as a sync starts (its delta includes them) and restored on every exit but success — an error result, an exception or a cancellation (iOS cancels the refresh cycle's sync on backgrounding) — and a debounce window that expires with the flag already cleared, and nothing left in the outbox, does nothing.
 - The refresh itself (`FeedRepository.refreshFeeds`, only ever run inside a `RefreshCycleRunner` cycle) schedules no sync. A refresh-then-sync cycle syncs right after it; the startup sync-then-refresh cycle has nothing after its refresh, so it schedules one short-window sync (`scheduleSync()`) for what the refresh wrote.
 - A read/unread or star call that changes nothing (re-opening an already-read article) writes nothing and schedules nothing: the single-row updates are guarded on the state changing, so `read_at` / `starred_at` are stamped only by a real change. Last-write-wins therefore never lets merely re-opening an article beat another device's later "mark unread" — the unread state stays.
 
@@ -1912,7 +1961,7 @@ An `AUTOMATIC` sync skipped by `autoSyncSuspended` never enters `trackSync` at a
 Suspension" below), so `syncPhase` stays `IDLE` for its entire (instant) duration — consistent with that skip
 not spinning the sync spinner either. There is no byte-level progress (no phase reports a fraction downloaded
 or uploaded) — `CloudStorage`'s `download`/`upload`/`create` take no progress callback, so a phase is the
-finest granularity available without changing that interface across all three providers.
+finest granularity available without changing that interface across every provider.
 
 ### Automatic-Sync Suspension
 
@@ -1925,13 +1974,13 @@ a gate: while `autoSyncSuspended` (a `StateFlow<Boolean>`)
 is true, an `AUTOMATIC` call skips the download/merge/upload cycle entirely and returns `Result.Ok(Unit)` without
 spinning the sync spinner or touching the notification center, so a known-unusable cloud DB is not re-downloaded
 and re-merged on every debounced write. `SyncTrigger.MANUAL` (the default, used by every UI-triggered sync — the
-toolbar/menu "sync now", "Refresh All", the initial connect-time sync in both `SettingsViewModel.connect()` and
+toolbar/menu "sync now", "Refresh All", the initial connect-time sync in both `CloudSyncController` and
 `SetupViewModel`) **always runs for real**, so a person who explicitly asked for a sync always gets a real attempt
 and the failure that explains why, never a silent no-op.
 
 The gate is set by `updateAutoSyncGate` (called from both `sync()` and `resetCloudData()`, right before `emitErrorNotification`): a result carrying `CloudDataIncompatibleException` sets it, any `Result.Ok` clears it. `SchemaVersionException` is deliberately excluded — it is equally permanent, but its fix is "update the app", and gating background syncing on it would hide the moment a newly-installed version starts working again. `scheduleSync()` also checks the gate before enqueueing a debounce signal, so a write burst does not even spin up the debounce wait while the cloud is known-unusable.
 
-`autoSyncSuspended` is deliberately **in-memory, not persisted**: a process restart is a free, honest retry (another device may have fixed the cloud data in the meantime), and the gate's entire purpose — not re-downloading/re-merging the same unusable file, and not re-raising the same notification, within one running process — needs nothing more durable than that. It clears on any successful sync (manual or automatic), on a successful `resetCloudData()`, and via `clearSyncFailureState()` — which also clears the mirrored failure-reason text — called when the connection that produced it is disconnected or switched (`SettingsViewModel.disconnect()`/`switchTo()`).
+`autoSyncSuspended` is deliberately **in-memory, not persisted**: a process restart is a free, honest retry (another device may have fixed the cloud data in the meantime), and the gate's entire purpose — not re-downloading/re-merging the same unusable file, and not re-raising the same notification, within one running process — needs nothing more durable than that. It clears on any successful sync (manual or automatic), on a successful `resetCloudData()`, and via `clearSyncFailureState()` — which also clears the mirrored failure-reason text — called when the connection that produced it is disconnected or switched (`CloudSyncController`).
 
 Nothing about the reset/notification UI is affected by the gate: the notification-center `ResetCloudData` button and the settings screen's reset button are unconditional (not gated), and `lastSyncError` is left untouched by a skipped `AUTOMATIC` call, so the cloud-sync tab keeps showing why sync is currently broken.
 
@@ -2102,7 +2151,10 @@ Merge SQL (`MergeSql`) key points:
 - **Explicitly specify columns**, and only columns present both in the transport schema and in a pre-delta database
   migrated to the current schema, so one statement set (`MergeSql.all`) serves deltas, bases and the migration. A
   transport file's merge (`MergeSql.transport`) runs three more statements first, which add its edge tables
-  (`folder_v2_edges`, `tag_v2_edges`) to `main.ks_v2_edge` and its `feed_edges` to `main.ks_feed_edge`; a pre-delta
+  (`folder_v2_edges`, `tag_v2_edges`) to `main.ks_v2_edge` and its `feed_edges` to `main.ks_feed_edge`, and one last, which records
+  where the file says bodies are (`recordBodyLocations`, into `main.ks_body_location`). A merge whose changes go on to devices that do not
+  receive the file (`MergeSql.transportPassedOn`: receiving afterwards) also queues the articles whose bodies it learns a
+  place of; a pre-delta
   database has no edge tables, and its rows' `v2_id` — set by the migration's re-key — carry the same tag/folder
   edges, while its feed URL collisions are observed by the feed identity step like any file's.
 - **Identity edges are recorded in every merge**: before anything else, the `(v2_id, id)` of every cloud tag or folder
@@ -2110,14 +2162,14 @@ Merge SQL (`MergeSql`) key points:
   `INSERT OR IGNORE` into `ks_v2_edge`. The identity step below reads them.
 - **A tie is decided by value, in every statement.** When both sides carry the same stamp, the group whose
   normalized values compare greater wins. Precisely (`SyncLww`), each version of a field group gets the rank row
-  value `(stamp IS NOT NULL, COALESCE(stamp, 0), c1 IS NOT NULL, COALESCE(c1, 0), c2 IS NOT NULL, COALESCE(c2, 0),
-  …)`, where `c1, c2, …` are every column of the group — its stamp column, then its values — and the two ranks are
+  value `(stamp IS NOT NULL, COALESCE(stamp, 0), v1 IS NOT NULL, COALESCE(v1, 0), v2 IS NOT NULL, COALESCE(v2, 0),
+  …)`, where `v1, v2, …` are the group's values in order, and the two ranks are
   compared with SQLite's row-value `>` (BINARY collation). A version replaces the other only when its rank is
   strictly greater. So a stamped version beats an unstamped one (NULL means "no such event"), the greater stamp wins,
   and at an equal stamp the values decide in column order: NULL lowest, then SQLite's own ordering (integers
   numerically and below text, text byte by byte). Every element is non-NULL, so the comparison is never NULL, and
   identical versions never replace each other. Every group has exactly one stamp; an article's
-  body group puts two elements in front of all of these (below). The pre-delta rule ("a tie goes to the cloud") converged only because the
+  body group puts one element, `body_kind`, in front of all of these (below). The pre-delta rule ("a tie goes to the cloud") converged only because the
   cloud held a single file; with deltas, devices merge files in different orders, and a side-based rule would let
   that order decide. A device's own write always stamps above what its row already holds (see "Design Philosophy"
   in [db-schema.md](db-schema.md)), so a tie only arises between writes made independently on two devices — in the
@@ -2507,7 +2559,7 @@ Apple SDK creates the table in `KeryxSdk.start` (best effort) and backfills it f
 
 OAuth 2.0 authorization-code-with-PKCE orchestration (PKCE generation, authorization URL building, opening that URL, state verification, code exchange) is consolidated in `OAuthConnectFlow` (`commonMain`, shared by every platform including the Apple app). Provider differences are only in **redirect reception method (`OAuthRedirectTransport`) and endpoints/scopes (`CloudAuthManager` implementation)**, so `DropboxAuthManager` / `GoogleDriveAuthManager` / `OneDriveAuthManager` implement `CloudAuthManager`. All request offline access (Dropbox: `token_access_type=offline`, Google: `access_type=offline` + `prompt=consent`, OneDrive: `offline_access` scope) to **obtain and save refresh tokens**. Opening the authorize URL itself goes through an injected `domain/AuthorizationLauncher` (default: `DefaultAuthorizationLauncher`, which opens the system browser) — see "OAuth authorization on Apple" below for how the Apple app supplies its own.
 
-**The one exception is Google Drive on Android, which does not go through this flow at all** — no `OAuthConnectFlow`, no `OAuthRedirectTransport`, and no refresh token. Play services' `AuthorizationClient` runs the whole consent interaction and hands the app a short-lived access token directly, re-issuing one on demand instead. Everything in this section up to "Token Storage" therefore describes desktop's three providers plus Android's Dropbox and OneDrive; see "Google Drive on Android" below for the remaining case.
+**The one exception is Google Drive on Android, which does not go through this flow at all** — no `OAuthConnectFlow`, no `OAuthRedirectTransport`, and no refresh token. Play services' `AuthorizationClient` runs the whole consent interaction and hands the app a short-lived access token directly, re-issuing one on demand instead. Everything in this section up to "Token Storage" therefore describes the three OAuth providers on desktop and the Apple app plus Android's Dropbox and OneDrive (Nextcloud has a sign-in of its own, "Nextcloud (Login Flow v2)"); see "Google Drive on Android" below for the remaining case.
 
 Redirect reception method is chosen per provider (see the `.claude/rules/cloud-oauth-transport.md` design rule — prefer the custom URI scheme when both work):
 
@@ -2708,7 +2760,7 @@ desktop's.
 
 ### OAuth authorization on Apple (`ASWebAuthenticationSession`)
 
-Every provider on the Apple app runs the same `OAuthConnectFlow` + `OAuthRedirectTransport` pairing
+Every OAuth provider on the Apple app runs the same `OAuthConnectFlow` + `OAuthRedirectTransport` pairing
 as desktop (custom URI scheme for all three: Dropbox/OneDrive on `keryx://`, Google Drive on its
 own reversed-client-id scheme). What differs is **how the authorize URL gets opened and how the
 redirect comes back** — the Apple app never registers a custom URI scheme with the OS and never
@@ -2771,7 +2823,8 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   are not followed. `metadata` is a Depth-0 `PROPFIND` for `getetag` (matched by local name, whatever
   the namespace prefix; 404 → absent), `download` a `GET` whose `ETag` is the revision, `upload` a
   `PUT` with the expected revision passed through verbatim as `If-Match`, and `list` a Depth-1 `PROPFIND` for
-  `getetag` and `getcontentlength`. The listing reads each resource's own status in the multistatus: a failed status
+  `getetag`, `getcontentlength` and `getlastmodified`. The last, against the response's `Date` header, tells a file's age by the
+  server's clock ("The cloud storage's clock"). The listing reads each resource's own status in the multistatus: a failed status
   for `/Keryx` itself or for a file Keryx writes (`isKeryxSyncFileName`: `ks-…`, the pointer, the stub, an archive)
   matching the prefix is a storage error (rather than an empty listing), a failed status — or a missing ETag or size —
   for any other member is ignored (it is one of the user's own files, which the sync's whole-folder listing matches
@@ -2795,8 +2848,9 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
   storage error, and the next sync tries again. The temporary file is deleted again whenever the move does not happen. One
   whose delete also fails stays in `/Keryx`; its name never matches the sync file pattern, so the listing
   ignores it. It is not cleaned up later, which is accepted.
-- **Rename.** `MOVE` with `Overwrite: F` and a full-URL `Destination`: a missing source (404) counts as
-  done, and an occupied destination (412) is a storage error.
+- **Rename.** `MOVE` with `Overwrite: F`, the source's revision as `If-Match` and a full-URL `Destination`: a missing source (404) counts
+  as done. After a 412 — an occupied destination, or a source that changed — the source is looked up again: gone, the rename is done;
+  still there, it is a conflict (`SyncConflictException`), which the migration's archiving answers with another name.
 - **Revocation.** The app password does not expire, so the provider's lifecycle is `Static`;
   disconnecting calls `DELETE /ocs/v2.php/core/apppassword` (with `OCS-APIREQUEST: true`), and the
   local credentials are cleared whether or not that succeeds. When the stored app password cannot be
@@ -2814,7 +2868,7 @@ Nextcloud is not reached through OAuth and has no app-only folder; everything ab
 
 ### Token Storage
 
-**Per-provider separate `TokenStorage` instances** are constructed in DI (`platformModule`) (do not share a single instance across providers; `SecurityCliTokenStorage`/`KeystoreTokenStorage` cache results per instance, so sharing would break). Keychain account name and fallback file name are derived from `CloudStorageType.id` (`"dropbox"`, `"google_drive"`, `"onedrive"`, `"nextcloud"`).
+**Per-provider separate `TokenStorage` instances** are constructed in DI (`platformModule`) (do not share a single instance across providers; each is built for one provider's account and fallback file, and `SecurityCliTokenStorage` caches its result per instance as well). Keychain account name and fallback file name are derived from `CloudStorageType.id` (`"dropbox"`, `"google_drive"`, `"onedrive"`, `"nextcloud"`).
 
 **Stored format.** Every store holds the provider's `CloudCredentials` (`data/cloud/CloudCredentials.kt`) as JSON through `CloudCredentialsSerializer`, which picks the shape from the keys (an `appPassword` key means `AppPasswordCredentials`, anything else `OAuthTokens`) and writes no class discriminator. `OAuthTokens` is therefore stored exactly as it was before `CloudCredentials` existed, and tokens saved by an older build keep loading. Do not switch to the default sealed-class serializer: it requires a `"type"` key, so every stored token would fail to decode and the user would silently find the provider disconnected.
 

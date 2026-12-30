@@ -485,7 +485,7 @@ and are numbered by the UI — one logical tag or folder split in two.
   rather than trusting a number written here, and on Apple (which uses the OS's own SQLite) confirm on a real device
   of the oldest supported OS before relying on it.
 
-The removal must be performed by a schema migration after version 3 (i.e., version 4 or later) and must follow this order:
+The removal must be performed by a schema migration after version 3 (the next version not used yet) and must follow this order:
 
 1. **Move any remaining row onto its canonical id before dropping anything**, by the same rule as the merge's identity
    step (`V2IdentitySql`: smallest row id of each identity in `ks_v2_edge`), moving `feed_tags.tag_id`, unsent
@@ -702,7 +702,9 @@ can open the store finds the account connected again.
 
 The cloud provider is shown as not connected, and automatic syncs are skipped, until the app is restarted with the
 store available. Connecting again works, but saves the new credentials to the plaintext file (with the usual
-warning), and a later start that can open the store reads the older ones in it first.
+warning), and a later start that can open the store reads the older ones in it first. If the user connected **another account** in
+between, the app then goes back to the earlier account without a word: this device's data is sent there, and nothing more is
+exchanged with the account chosen last. Disconnecting while the store can be opened, then connecting the wanted account, ends it.
 
 ### Diagnosis
 
@@ -723,7 +725,7 @@ where the backend itself cannot tell it from a missing entry (see "Token-store r
 
 Opening the store again on a later read instead of keeping the first failure, and a way to know that credentials were
 saved to it (a marker kept outside the store, say), so that only then does a store that cannot be opened count as a
-read failure.
+read failure — and that says where the latest credentials were saved, so that older ones are never read before them.
 
 ## OneDrive: a revision-checked upload to a removed file is undocumented
 
@@ -790,6 +792,9 @@ before it writes anything if it cannot ("Orphaned generations" under "Stale Gene
 - a reset by an **earlier build** (one without the `"replaced"` field), which writes a format-3 pointer over it and
   drops the `"discarded"` list the same way.
 
+On Google Drive a write can also land over a pointer its writer never read: "Google Drive: an upload can overwrite another device's
+upload unnoticed" above, which says what an interrupted move or repair can then bring back.
+
 The same holds for every pair that list carried: a generation an earlier reset discarded, whose marker this build's
 next write placed before carrying the pair on, is left with only that marker once the list is dropped — and a device
 whose listing lags behind the marker, or whose storage lost it, can then take it up as below.
@@ -848,10 +853,10 @@ does not pass through (`CoverageState.combine`, `finalize`; see "Bases and Garba
 bases of one lineage whose relation the fold cannot see: a head is known to lie on another's chain only when it is
 that base's head, one of its checkpoints, or the chain value of one of its `ks_seen` copies, and `ks_seen` keeps only
 the names the fold's listing showed. When the files that would show the relation are no longer listed (deleted
-already, or missing from that listing), the two are taken as forked, and the losing side's copies the winner does not
+already, or missing from that listing — one file missing from the listing of one fold is enough), the two are taken as forked, and the losing side's copies the winner does not
 hold are named as forks. A fork is never dropped from a later base's names, and the chain's copy beside it is named
 too while it is listed, so neither is implied by a vector; each goes only once another base whose chain passes
-through it implies it. Until then both stay in the cloud storage. A device joining from a base does not download
+through it implies it, which in practice means once the generation is replaced (by a reset, say). Until then both stay in the cloud storage. A device joining from a base does not download
 them: the base names them.
 
 ### Diagnosis
@@ -917,7 +922,9 @@ merges nothing (it cannot read that format's file names), marks it with its own 
 (`ks-<gen>-retired.json`), creates a format-3 generation of its own from its full state, and creates a pointer for it —
 on Google Drive possibly beside the format-4 one. Every device of this build then switches again: a self-repair of the
 marked generation, or a move from the format-3 pointer, each receiving from the format-4 generation before leaving it
-("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). The earlier build reads the format-4
+("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). v0.30.0, the released build, knows no
+markers: a device on it that misses the pointer creates one naming its own generation again instead ("Cloud sync: a
+retired generation can be made current again" below). The earlier build reads the format-4
 pointer at its next sync and stops — or, should both of its lookups miss it again, starts another format-3 generation.
 
 The earlier build's marker never lets a format-4 file go: only this build's form (`-v4`) does, and a device of this
@@ -950,6 +957,9 @@ Every device on a build of transport format 4 or later; an earlier build cannot 
 
 ### Symptom
 
+This holds for every generation a receipt retires, one a device left after receiving from it or moved from as much as an orphaned one,
+which the text below takes as its example.
+
 An orphaned generation is retired by a receipt marker naming the generation its taker sent it into ("Orphaned
 generations" under "Stale Generations and Archives" in [sync-architecture.md](sync-architecture.md)). Once that receipt
 is more than 30 days old, a sync deletes the orphaned generation's files; should a manual reset of the receipt's
@@ -975,14 +985,14 @@ which loses the same rows in the same case — as a reset loses any data held on
 A reset that never discards data forwarded into the generation it replaces (merging it into its own base first, say),
 or never deleting an orphaned generation's files.
 
-## Delta sync: a format-3 generation whose receipt stops counting is received only by the device that moved from it
+## Delta sync: a format-3 generation whose receipt stops counting is received only by the devices that were in it
 
 **Triage**: `Fixable with a redesign`, `Expires over time`
 
-**Status**: not fixed — this build deletes nothing on the receipt's account; what is at stake is carrying the generation's changes over should the
-moving device never sync again. New cases end once no earlier build writes format-3 generations any more
+**Status**: not fixed — this build deletes nothing on the receipt's account; what is at stake is carrying the generation's changes over should no
+device that was in it sync again. New cases end once no earlier build writes format-3 generations any more
 (`Expires over time`); a generation already left this way does not resolve by itself — it stays unreceived by the
-other devices until the device that moved from it syncs again (`Fixable with a redesign`, below).
+other devices until a device that was in it syncs again (`Fixable with a redesign`, below).
 
 ### Symptom
 
@@ -993,9 +1003,9 @@ receiving from it ("Never pointed at again" there — after a move that did not 
 position. Should a reset discard that generation — say the move's send went there
 after another device's reset had replaced it —, the receipt stops counting and lets none of the format-3 files go, but
 no other device takes a format-3 generation up as an orphaned one ("Orphaned generations" under "Stale Generations and
-Archives"): only the moving device, which goes on receiving from it until its files may go and joins the reset's
-generation with a full send, carries what it received from there and places a receipt naming the new generation. If
-that device never syncs again, the format-3 generation's files stay in the cloud storage — unless an earlier build's
+Archives"): only the devices that were in it — every one that left it after receiving, the
+moving one among them —, which go on receiving from it until its files may go and join the reset's generation with a full send,
+carry what they received from there and place a receipt naming the new generation. If none of them ever syncs again, the format-3 generation's files stay in the cloud storage — unless an earlier build's
 retirement marker lets them go, by that build's rules —, unreceived by any other device, with a change only they hold (sent there by an earlier build that has since stopped syncing too).
 
 ### Ruled out
@@ -1022,7 +1032,7 @@ keeps its clone and listing hole" above).
 
 Garbage collection deletes a delta only once a base implies it by its `ks_vector` (`BaseCoverage.impliesByVector`,
 see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)); a delta a base only names in
-`ks_covered` stays. Three kinds of delta files therefore stay in the cloud storage past the grace period:
+`ks_covered` stays. Four kinds of delta files therefore stay in the cloud storage past the grace period:
 
 - **Deltas the latest fold named.** A fold names the deltas still within the grace period; they go once a later fold
   drops their names and is itself `KS_DELTA_GRACE_MS` old by the server's clock; that fold happens only when new deltas
@@ -1036,6 +1046,10 @@ see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.m
   be read, a fold cannot extend the vector past it: that delta stays named, and so do the later deltas of its device,
   until the time can be read. A later delta is dropped all the same where the vector an input base brings already
   reaches past it (`TransportFiles.fold` carries an input base's vector over): that vector implies it.
+
+- **A delta made while its device's clock ran ahead, and the later deltas of its device.** A delta counts as old by the time in its
+  name as well as by the server's, so one dated a year ahead stays named for that year, and, the vector having no gaps, so do that
+  device's later deltas, also those made once the clock was put right. Nothing is lost. A reset of the sync data ends it.
 
 A device joining from a base does not download any of them: the base names them.
 
@@ -1083,8 +1097,13 @@ time from the server time of its listing, or from the folding device's clock whe
 folded on devices whose clocks are not behind the server the comparison is on one clock. A base an earlier build
 folded carries its device's clock, and a base this build folds on a device whose clock runs behind the server carries
 that clock too; either, folded under a clock running behind, cannot dominate an input base created later by another
-clock. Both stay, so garbage collection does not delete the input base, and every fold
-downloads it again as an input — until a later fold builds a base that dominates both.
+clock. Both stay, so garbage collection does not delete the
+input base, and every fold downloads it again as an input — until a later fold builds a base that dominates both.
+
+The first base of a generation is dated by its device's clock alone. Where that ran **ahead** when the device connected first or reset the
+sync data, no later base dominates the first until that date has come: it stays, with every file it names, and every fold downloads it
+again. A base dated by a clock running behind also has an earlier cutoff, so its vector implies fewer of the recent deltas, which
+stay named a little longer.
 
 ### Diagnosis
 
@@ -1101,8 +1120,27 @@ other implies, which needs a cutoff — so a creation time — at least as late.
 
 ### What a real fix would need
 
-Every device on a build that judges implication by the server's time too; bases could then be dated by the
+For a first base dated ahead: dating it, like a fold's, by the earlier of the device's clock and the server's; one already in the cloud
+goes with a reset. For the rest: every device on a build that judges implication by the server's time too; bases could then be dated by the
 listing's server time alone, and the remaining bases dated by a clock running behind are replaced by the next folds.
+
+## Sync: v0.30.0 and earlier can put a feed's old URL or title back
+
+**Triage**: `Expires over time`
+
+**Status**: not fixed on this side — it lives in v0.30.0 and earlier, and ends once every device is updated.
+
+Up to v0.30.0, renaming, moving, reordering, unsubscribing or resubscribing a feed also moved `feeds.updated_at`, the
+stamp of the feed's URL, site URL, title, description and favicon URL. When another device had stored a newer URL or
+title that the editing device had not received yet, the edit made the old values win on every device. A later refresh
+that meets the redirect or the changed title again repairs it, unless the old URL no longer redirects.
+
+Later builds move that stamp only when one of those values changes.
+
+### What a real fix would need
+
+Updating every device. Nothing on the receiving side can do it: what an earlier build has stamped cannot be told from a real
+content change.
 
 ## Delta sync: a row's search tokens are not replaced when its text changes
 
@@ -1129,8 +1167,8 @@ with exactly that title and indexes it anew, so no article stays unsearchable by
 
 ### What remains
 
-An article already indexed with a text whose body then changes — by a refresh, a merge or a newer body fetched — is found by its
-earlier text, not its new one, until the next daily rebuild.
+An article already indexed whose title or body then changes — by a refresh, a merge or a newer body fetched — is found by its
+earlier title and text, not its new ones, until the next daily rebuild.
 
 ### What a real fix would need
 
@@ -1890,7 +1928,7 @@ files but leaves it for a new one, retired by its receipt marker once a send has
 ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
 that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
-build older than the markers re-creates a deleted pointer and no device of this build has since made a sync that may
+build older than the markers (v0.30.0, the released one) re-creates a deleted pointer and no device of this build has since made a sync that may
 transfer in bulk. This closes once every device syncing to the folder is updated; such a build cannot be changed after
 the fact.
 
@@ -2055,7 +2093,8 @@ feed's new articles stop arriving, and subscribing to it again under its old id 
 Feed `a` moves from X to Y on device 1. Another feed is then served at X, and device 1 or a third device subscribes to it as
 `b`. Device 2 still holds `a@X`. When it merges a file with `b@X`, two ids hold one URL at once, which is exactly what makes a feed
 identity edge (`FeedIdentitySql.recordUrlEdges`; a fold does the same, `ReduceSql.feedUrlEdges`). That `a` had already left X
-is not known there yet. The edge set only grows, so the merge is never undone once the move arrives.
+is not known there yet. No edge is needed when a device that has not received the move subscribes to X itself, or did so under the id
+`a` was made with: a feed's id derives from its URL, so the new feed takes `a`'s own id at once. The edge set only grows, so the merge is never undone once the move arrives.
 
 ### Ruled out
 
@@ -2066,7 +2105,8 @@ is not known there yet. The edge set only grows, so the merge is never undone on
 ### What a real fix would need
 
 Synced evidence of when a feed held which URL (a stamped URL history per feed), so that a collision counts only when both
-held the URL at the same time — a transport format change and a redesign of feed identity discovery, as in
+held the URL at the same time — a transport format change and a redesign of feed identity discovery (and of how a feed's id is
+derived, for the case where both have the same one), as in
 "Sync: a feed identity collision no device observes leaves two feeds".
 
 ## Cloud sync: a very large feed list can make one sync file larger than a provider takes in one upload
@@ -2095,23 +2135,109 @@ it. Google Drive takes a file over 5 MB through a resumable upload session, so t
 Splitting the directory as well, into parts whose references are checked across files, and rows cut into pieces — or uploading in
 parts through the other providers' upload sessions too, while keeping the create-only guard a single request gives today.
 
+## Delta sync: a file that cannot be downloaded holds a generation for a day, and its old data for good
+
+**Triage**: `Not fixable (external)`
+
+**Status**: a storage refusing its own file is outside Keryx; the change in the file is lost only where the generation
+already had a retirement marker (below), or when the file is removed by hand.
+
+A device leaves a generation only once it has received its files ("Never pointed at again" in
+[sync-architecture.md](sync-architecture.md)). When the cloud storage lists a file but refuses its download every time:
+
+- in the generation in use, every sync that needs the file fails until the sync data is reset, or the file removed by hand. A
+  reset of it does not ask for the file, unless this device lacks an article's text and the file may tell where that is; it then has to be tried again
+  for about a day, as below;
+- while the generation is being left or repaired, every sync fails for about a day (3 syncs and 24 hours; a few days when
+  many files are refused and an article's text is looked for in them). Unsent changes stay
+  on the device meanwhile, and the other files are received;
+- afterwards the old generation's files, and body files nothing names, are not deleted while the refused file is there, since
+  its change may be in no other place. Resetting does not help: removing the file by hand does, and gives up its change;
+- a generation that already had a retirement marker of this version's form when it was repaired is deleted about 30 days after
+  the later of that marker and the repair, the refused file with it;
+- a refusal that reads as rejected credentials (HTTP 403) is not counted, since nothing tells the two apart: Keryx asks to
+  reconnect, and the generation is not left until the file is removed by hand.
+
+### What a real fix would need
+
+A storage that serves the file again, which ends all of it. Which change is in a file that cannot be read is unknown, so
+nothing better can be done in Keryx.
+
+## Delta sync: changes in a lost base come back only from a device that holds them
+
+**Triage**: `Fixable with a redesign`, `Not fixable (external)`
+
+**Status**: a base or segment deleted from the cloud storage by something other than Keryx (by hand, say), or lost by the storage.
+`Fixable with a redesign` covers the last item of the list only, the lost delta of a cloned database; the change in it can be missing from
+devices that join later, and from those that had not received it when it was lost. The rest is external.
+
+Once the deltas a base folded are deleted, the base and its segments are the only copy in the cloud. When one of them is lost, a device that
+merged it replaces the sync data after about a week ("Self-repair" in [sync-architecture.md](sync-architecture.md)), and every device
+sends what it holds. What this cannot bring back, or not at once:
+
+- a change held only by devices that never sync again is gone for every device that had not received it;
+- until the replacement, a device that joins, or was away for longer than the deltas stay, lacks those changes;
+- where every device syncs automatically on a metered network only, the replacement, a full send, waits for another network, a manual sync,
+  or the mobile-data setting "Always";
+- where two copies of a cloned database (a restored backup, say) each sent a change under the same number, and one of the two files is lost
+  after a base folded the other, a device that knows the folded one's name no more, and sees no base naming it, takes that base to hold the lost one.
+  It takes all of this: both copies sent at nearly the same time, each before it could see the other's file (else the later one notices the other
+  and takes a new sync identity first); the file was lost to something other than Keryx, before a base folded it; and no device that has the change
+  got to replace the sync data before the folded file, and then its name in the bases, were gone, being away or on a metered network only for
+  that long. Nothing tells the user, and the devices go on differing until the same item changes again.
+
+### Workaround
+
+Restoring the file from the storage's trash within the week, where the storage has one, ends all of it. For the last item, resetting the cloud
+sync data does too, as long as a device that has the change still syncs: every device then sends all it holds.
+
+### What a real fix would need
+
+A storage that keeps every file until Keryx deletes it. A change whose only copy is gone cannot be had back from anywhere else.
+For the last item, a device would have to take a delta for held only on evidence, not because a base's vector reaches its number: a base that
+names it, or one shown to have folded such a base (`BaseCoverage.dominates`). Lacking that for a week, it would join the same sync data anew, which sends
+only what the cloud does not have.
+
+## Sync: a failed automatic sync is not tried again by itself
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — nothing is lost: the changes stay on the device and go with the next sync, whatever starts it.
+
+### Symptom
+
+An automatic sync that fails for a passing reason, a dropped connection say, is not repeated on a timer. The next one comes with the next
+change, the next periodic refresh, leaving the app, or the next start. With the refresh interval set to "Manual" there is no periodic
+one, so on a desktop left running, the last changes can stay unsent, and those of other devices unreceived, until the user does something.
+
+### Workaround
+
+"Sync now", or a refresh interval other than "Manual".
+
+### What a real fix would need
+
+A retry scheduled after a transient failure, at growing intervals, that heeds the network gate and the suspension of automatic syncs.
+
 ## Delta sync: a body file gone from the cloud and from every device stops deletions
 
 **Triage**: `Fixable with a redesign`
 
-**Status**: open. Needs a body file that is deleted from the cloud storage by something other than Keryx (by hand, say), or damaged there,
-and a body in it that no device still syncing holds and no listed delta carries.
+**Status**: open. Needs a body file that is deleted from the cloud storage by something other than Keryx (by hand, say), or
+left there with another size, and a body in it that no device still syncing holds and no listed delta carries.
 
 ### Symptom
 
-The article shows its title without its text. From then on no sync file of that generation is deleted, so the cloud storage fills faster.
-Syncing goes on, and nothing else is lost.
+The article shows its title without its text. From then on no base and no delta of that generation is deleted (segments and body files no
+base names still are), so the cloud storage fills faster.
+Syncing goes on, and nothing else is lost. (A body file that is still there but damaged is marked, and stops deletions only until a
+folding device has made anew what it can: see "Bodies" in [sync-architecture.md](sync-architecture.md#bodies).)
 
 ### Diagnosis
 
 A base is a reason to delete older files only while every body file it names is listed ("Garbage collection" in
 [sync-architecture.md](sync-architecture.md#bases-and-garbage-collection)), since an older file could hold the only copy of a
-body. A device that has the bodies replaces the file, but here none has: Keryx cannot tell a body nobody has from one a device not
+body. A device that has the bodies replaces the file, when it is the one that folds, but
+here none has: Keryx cannot tell a body nobody has from one a device not
 syncing at the moment has.
 
 ### Workaround
@@ -2126,7 +2252,8 @@ A record in the cloud that a body is given up, which every fold honors and a dev
 
 **Triage**: `Accepted as spec`
 
-**Status**: open; it costs only cloud storage. Needs an article body larger than one body file (8 MiB compressed).
+**Status**: open; it costs only cloud storage. Needs an article body over 256 KiB, which is cut into pieces, that falls on
+the boundary of two body files (one over 8 MiB compressed always does).
 
 ### Symptom
 
@@ -2141,4 +2268,5 @@ moving all would fetch files that need no repack.
 
 ### What a real fix would need
 
-Places recorded per piece, so that pieces of different copies can be combined.
+Places recorded per piece, so that pieces of different copies can be combined. Starting a new body file before a body that would fit in
+one whole would avoid most cases, not one over 8 MiB.

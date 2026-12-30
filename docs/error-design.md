@@ -35,6 +35,12 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   feed without a favicon and without a "no favicon found" record, so the next refresh looks it up and
   stores it again; propagating it would cancel the whole refresh, including feeds fetched but not yet
   applied.
+- The steps of startup maintenance and of the periodic refresh loop (`runMaintenanceStep`: the refresh cycle's stages, the cache cleanup, the
+  update check, the index rebuild). A failure ends its own step alone and the next run does it again; propagating it would skip the
+  steps after it, or end the loop for the rest of the session.
+- Re-reading the articles of a failed read/star write (`HomeViewModel.revertFailedArticleWrite`, "Local Write Failures" below). The
+  failed write is reported already. A failure here drops the pins that write set, and the next change to `articles` brings the rest in
+  line; propagating it would end the app over the display alone.
 - The FTS search query (`ArticleRepository.search`): a failing index returns no hits rather than an error.
 - The "last synced" read for the Cloud Sync settings tab (`CloudSyncController`): UI state only.
 - Counting the articles whose text is not on this device, for the question asked before a disconnect or switch
@@ -92,7 +98,8 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The trailing receive's local work (`DeltaSync.receiveTrailingFrom`'s fetch and fold, through `trailingLocalStep`): a
   local failure while downloading, validating or folding a file of a generation this device left — not a DB access, but
   the same choice — is logged and taken as a transient failure, merging and recording nothing from there on, and the next
-  sync tries again. A failure partway through merging the files one by one (`mergeTrailingFetched`, after the merge of
+  sync tries again. (A file the cloud storage does not deliver is not a local failure: that file alone is left for the next sync.)
+  A failure partway through merging the files one by one (`mergeTrailingFetched`, after the merge of
   the whole fold found the data unusable) leaves the files already merged alone, and their record, committed. The
   generation is no longer current, and throwing would stop the current generation's send in every sync for as long as
   the local fault lasts. Removing its temporary files at the end (the downloads it unpacked and its fold file) is best
@@ -113,7 +120,7 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
   (`<name>.part`, also as soon as the download fails, `downloadAndValidateUnchecked`) and an unpacked file that was not
   valid (`downloadAndValidate`, and before it is downloaded again: `validCached`, `downloadAndValidateUnchecked`), and the downloads a batch of delta
   downloads that was cancelled leaves (`fetchDeltas`); the local copy of the pointer, once downloaded or written
-  (`downloadPointer`, `withPointerFile`); the unpacked copy a resumed send's saved file is checked through
+  (`downloadPointer`, `withPointerFile`), and that of a damaged body file's marker (`markUnusable`); the unpacked copy a resumed send's saved file is checked through
   (`pendingFileMatches`); a send's exported file (also one with no rows, committed without an upload) and a
   saved file that could not be written (`sendDeltas`, `recordAndUpload`); a first base's snapshot, segments and directory
   (`sendFirstBase`); body files downloaded or being built (`BodyFetcher`, `BodyUploader`); and a fold's files (`buildBase`). Not a DB access, but the same choice:
@@ -214,7 +221,7 @@ Main subclasses:
 
 - Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException`,
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
-  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, and `CloudDownloadNotSavedException`: a download this device could not write to its disk, both shown as any storage error), `CloudDataIncompatibleException`.
+  `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, and `CloudDownloadNotSavedException`: a download this device could not write, unpack or check, both shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,
   `SyncConflictException`, `SchemaVersionException(localVersion, cloudVersion)`.
 - `message` last: `UpdateException(stage, message)`, `NextcloudServerException(problem, message)` (a server address
@@ -259,7 +266,8 @@ Helper extensions: `isOk` / `isErr` / `valueOrNull` / `valueOrElse` (early-retur
     `data/cloud`). Rate-limit and transient retries are counted separately.
   - **A download that cannot be saved, every provider** (`data/cloud/CloudFileTransfer.kt`): a failure to open or write the destination file (a
     full disk, say) is an `IOException` as a dropped connection is, but becomes `CloudDownloadNotSavedException` where the file is written, and is not
-    retried within the operation. It is a `CloudStorageException` with no `ErrorKind` of its own; only an opened article's text tells it apart (`BodyProblem.LOCAL_FAULT`).
+    retried within the operation; so does a download this device then fails to unpack or check. It is a `CloudStorageException` with no `ErrorKind` of its own, told apart in two places: an opened
+    article's text (`BodyProblem.LOCAL_FAULT`), and the count of failed downloads, which must not take a sound file for one that cannot be had (`FailedDownloads`).
   - **How long a transfer may take, every provider** (`data/cloud/CloudFileTransfer.kt`): the 60 s request timeout holds
     for every request except those that carry the contents of a sync data file (a delta, a base, a pre-delta database),
     which can be hundreds of megabytes. Those may take up to `CLOUD_TRANSFER_TIMEOUT_MS` (1 h) as long as data keeps

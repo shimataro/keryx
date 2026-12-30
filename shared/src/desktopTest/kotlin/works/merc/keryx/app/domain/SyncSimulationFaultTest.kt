@@ -45,4 +45,14 @@ class SyncSimulationFaultTest {
     fun devicesConvergeWithClonesAndListingsThatMissFiles() {
         for (seed in listOf(11, 23, 37)) simulation.runSimulation(seed, operations = 400, clonesAndGaps = true)
     }
+
+    /**
+     * The same, on a storage that does not keep its word: bases and segments disappear, body files change without changing
+     * their size, and from the reset on one delta is listed but never delivered. The devices hold among them everything there
+     * was, so after some weeks of use every one of them has it.
+     */
+    @Test
+    fun devicesConvergeAlthoughTheStorageLosesDamagesAndRefusesFiles() {
+        for (seed in listOf(11, 23, 37)) simulation.runWithStorageFaults(seed)
+    }
 }

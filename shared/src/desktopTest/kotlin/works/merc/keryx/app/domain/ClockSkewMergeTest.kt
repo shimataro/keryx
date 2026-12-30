@@ -271,9 +271,9 @@ class ClockSkewMergeTest {
             db.insertFolder("d2", "Two", now = 100)
             db.insertFolder("d3", "Three", now = 100)
             db.insertFeed("f1", now = 100, folderId = "d1")
-            db.feedsQueries.updateFolder(folderId = "d2", updatedAt = 10_000L, folderUpdatedAt = 10_000L, id = "f1")
+            db.feedsQueries.updateFolder(folderId = "d2", folderUpdatedAt = 10_000L, id = "f1")
         },
-        write = { db, _ -> db.feedsQueries.updateFolder(folderId = "d3", updatedAt = 500L, folderUpdatedAt = 500L, id = "f1") },
+        write = { db, _ -> db.feedsQueries.updateFolder(folderId = "d3", folderUpdatedAt = 500L, id = "f1") },
         stamp = { db, _ -> db.feedsQueries.getById("f1").executeAsOne().folder_updated_at },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -286,9 +286,9 @@ class ClockSkewMergeTest {
     fun aSortOrderChangeOnASlowClockBeatsAFastClocksEarlierOne() = skewed(
         setup = { db, _ ->
             db.insertFeed("f1", now = 100)
-            db.feedsQueries.updateSortOrder(5L, 10_000L, 10_000L, "f1")
+            db.feedsQueries.updateSortOrder(5L, 10_000L, "f1")
         },
-        write = { db, _ -> db.feedsQueries.updateSortOrder(9L, 500L, 500L, "f1") },
+        write = { db, _ -> db.feedsQueries.updateSortOrder(9L, 500L, "f1") },
         stamp = { db, _ -> db.feedsQueries.getById("f1").executeAsOne().sort_order_updated_at },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -301,9 +301,9 @@ class ClockSkewMergeTest {
     fun aRenameOnASlowClockBeatsAFastClocksEarlierRename() = skewed(
         setup = { db, _ ->
             db.insertFeed("f1", now = 100)
-            db.feedsQueries.updateCustomTitle("From A", 10_000L, 10_000L, "f1")
+            db.feedsQueries.updateCustomTitle("From A", 10_000L, "f1")
         },
-        write = { db, _ -> db.feedsQueries.updateCustomTitle("From B", 500L, 500L, "f1") },
+        write = { db, _ -> db.feedsQueries.updateCustomTitle("From B", 500L, "f1") },
         stamp = { db, _ -> db.feedsQueries.getById("f1").executeAsOne().custom_title_updated_at },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -318,7 +318,7 @@ class ClockSkewMergeTest {
             db.insertFeed("f1", now = 100)
             db.feedsQueries.stampResubscribed(10_000L, "f1") // A re-subscribed at 10 000
         },
-        write = { db, _ -> db.feedsQueries.softDelete(500L, 500L, 500L, "f1") },
+        write = { db, _ -> db.feedsQueries.softDelete(500L, 500L, "f1") },
         stamp = { db, _ -> db.feedsQueries.getById("f1").executeAsOne().deleted_updated_at },
         verify = { db, _ ->
             val feed = db.feedsQueries.getById("f1").executeAsOne()
@@ -331,7 +331,7 @@ class ClockSkewMergeTest {
     fun aResubscribeOnASlowClockBeatsAFastClocksEarlierUnsubscribe() = skewed(
         setup = { db, _ ->
             db.insertFeed("f1", now = 100)
-            db.feedsQueries.softDelete(10_000L, 10_000L, 10_000L, "f1") // A unsubscribed at 10 000
+            db.feedsQueries.softDelete(10_000L, 10_000L, "f1") // A unsubscribed at 10 000
         },
         write = { db, _ ->
             db.insertFeed("f1", now = 500L) // the subscribe path: upsert clears deleted_at, then the stamp
@@ -571,8 +571,8 @@ class ClockSkewMergeTest {
         concurrentEdits(
             aSyncsFirst = aFirst,
             seed = { db, _, now -> db.insertFeed("f1", now = now) },
-            editA = { db, now -> db.feedsQueries.updateCustomTitle("From A", now, now, "f1") },
-            editB = { db, now -> db.feedsQueries.updateCustomTitle("From B", now, now, "f1") },
+            editA = { db, now -> db.feedsQueries.updateCustomTitle("From A", now, "f1") },
+            editB = { db, now -> db.feedsQueries.updateCustomTitle("From B", now, "f1") },
             read = { db -> db.feedsQueries.getById("f1").executeAsOneOrNull()?.custom_title },
             expected = "From A",
         )

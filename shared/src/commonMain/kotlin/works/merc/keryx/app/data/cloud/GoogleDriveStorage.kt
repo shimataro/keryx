@@ -68,18 +68,16 @@ private const val PROVIDER_NAME = "Google Drive"
  *
  * Drive has no native compare-and-set for content updates, so an [upload] with a
  * non-null `expectedRev` re-reads the current `rev` and fails with
- * [SyncConflictException] if it changed since the caller's [download]. That read is the name
- * query, which `files.list`'s listing lag can leave without a file written moments ago; when it
- * finds nothing, the file the expected `rev` names is read by its id instead (`files.get`, which
- * the lag does not affect), and the write goes to that file only if it still carries the name and
- * the expected `rev`. A revision-checked upload never creates a file: one that is gone is a
- * conflict, as it is for every provider. An overwrite
- * landing between that check and the write is not detected; the overwritten device
- * merges its changes into the cloud file again on its next sync, and those that survive the
- * ordinary merge rules return to the cloud. The overwrite itself loses them from the cloud
- * only if that device never syncs again. Closing the window
- * needs a server-side precondition Drive does not offer — see "Google Drive: an upload can
- * overwrite another device's upload unnoticed" in docs/known-issues.md.
+ * [SyncConflictException] if it changed since the caller's [download]. The file the expected `rev`
+ * names is read by its id (`files.get`), since the name query can lag behind a write (`files.list`'s
+ * listing lag); a file of a lower id the name query shows comes first, if a read by its id confirms it
+ * still carries the name (see [fileToReplace]). A revision-checked upload never creates a file: one that
+ * is gone or renamed is a conflict, as it is for every provider. An overwrite landing between that check
+ * and the write is not detected. Only the sync pointer and the pre-delta stub are ever replaced this way:
+ * a lost pointer write costs no data, since the generation it named is taken up later, but an older
+ * build's write of the stub can be lost. Closing the window needs a server-side precondition Drive does not
+ * offer — see "Google Drive: an upload can overwrite another device's upload unnoticed" in
+ * docs/known-issues.md.
  */
 class GoogleDriveStorage(
     private val client: HttpClient,

@@ -17,10 +17,12 @@ driver (`DatabaseMerger`, `DeltaExporter`) must always go through it.
   columns noted as device-local below (`articles.search_text`; a feed's fetch state lives in its own table). Every
   local change to a synced row is recorded in `sync_outbox` by a trigger, and sent as a delta — see
   [sync-architecture.md](sync-architecture.md).
-- Logical deletion uses `deleted_at` (NULL = alive). Sync timestamp is `updated_at`.
+- Logical deletion uses `deleted_at` (NULL = alive). A row's last-write-wins stamps are listed below.
 - **Last-write-wins stamps only move forward.** Every local write that sets a last-write-wins stamp writes
-  `MAX(now, previous + 1)` on its row, and a per-field stamp moves only when its own field actually changes. The
-  merge orders only differing stamps; an equal one falls to its value-based tie rule (see
+  `MAX(now, previous + 1)` on its row, and a per-field stamp moves only when its own field actually
+  changes — except those of the user's own edits of a feed (its name, folder, subscription, and the position of the feed moved), which move
+  with every edit, also to the value already there: naming a feed what it is already named wins over another device's earlier rename.
+  `feeds.updated_at` moves only with the feed's content (see `feeds` below). The merge orders only differing stamps; an equal one falls to its value-based tie rule (see
   [sync-architecture.md](sync-architecture.md)), which knows nothing of which write came later — so a write stamped
   at the row's current value (two writes in one millisecond, or one right after a merge brought that stamp in)
   could lose to the older value. In particular, a delete and the event that undoes it never share a stamp:
@@ -101,7 +103,7 @@ the sync bookkeeping tables / `articles_fts` (virtual).
 - `url` is the unique key for a subscription but not the primary key (so the same feed can be treated as the same entity even if the URL changes).
 - `id` is deterministically generated from (redirect-resolved) `url` as **UUIDv5** at subscription time (`IdGenerator.feedId`). The same feed gets the same id on all devices, so sync merge (`feeds` matched by `id`) can converge independently subscribed feeds, and article ids (derived from `feed_id`) also match. Re-subscribing to an existing URL reuses the existing id. A new subscription takes a random id (`IdGenerator.newId`) instead when the derived id is taken (`feeds.isIdTaken`): held by another URL's row (a feed a permanent redirect has since moved, which an upsert would otherwise rewrite) or mapped away by `ks_id_remap`, so no row ever carries an id a write would resolve onto another feed. The choice is made from the subscribe transaction's own reads.
 - **A feed's id can move.** A permanent redirect keeps the id, so a feed subscribed anew at a moved feed's URL holds that URL under another id. Two feed ids that held one URL are an identity edge (`ks_feed_edge`), and a sync merge — or a refresh whose same-host permanent redirect lands on another feed's URL — moves every feed of the identity onto its canonical id (the smallest id), together with its articles, tag links, fetch state and raw folder assignment, records the move in `ks_id_remap` (kind `feed`) and deletes the old row (see "Identities of feeds and articles" in [sync-architecture.md](sync-architecture.md)). Writes that resolve a feed id ("Ids can move" above): `feeds.sq`: `softDelete`, `stampResubscribed`, `reviveAfterMerge`, `updateCustomTitle`, `updateFaviconUrlIfMissing`, `updateContent`, `updateUrl`, `recordRedirectEdge`, `updateFolder`, `updateSortOrder`, `updateFolderAndSortOrder`; `feed_fetch_state.sq`: `upsertValidators`, `incrementErrorCount`, `resetErrorCount`, `markGone`; `feed_tags.sq`: `upsert`; `articles.sq`: `insert`, `insertIfAbsent`, `markAllReadByFeed` (and the list query `watchByFeed`). `feeds.resolveId` (`FeedRepository.resolveFeedId`) is the same resolution as a read, for a saved feed filter restored before the published re-key map has loaded and a refresh of a row rendered before the move. `feeds.getByIdResolved` (a refresh by id) and `feeds.groupForMove` (`moveFeed`'s destination group) resolve and read the row in one statement, so a merge committing in between cannot hand back an id whose row it has just deleted. `feeds.reviveAfterMerge` revives a redirect-merged feed that came out deleted while the user still had either feed, as a stamped re-subscribe.
-- `updated_at` is the content group's stamp. The capture trigger does not watch it, so on an existing row it moves only together with a captured change: `upsert` when a column it writes changes, `updateUrl` only when the URL changes (and no other feed holds it), `updateContent` (a refresh's content write) only when site URL, title or description changes. A stamp moved without being sent would beat a peer's later content change here and lose to it there.
+- `updated_at` is the content group's stamp: the URL, site URL, title, description and favicon URL, and nothing else. A rename, move, reorder, unsubscribe or resubscribe moves its own stamp alone; moving this one too would let the URL or title this device happens to hold beat a newer one another device stored meanwhile. The capture trigger does not watch it, so on an existing row it moves only together with a captured change: `upsert` when one of those columns changes, `updateUrl` only when the URL changes (and no other feed holds it), `updateContent` (a refresh's content write) only when site URL, title or description changes. A stamp moved without being sent would beat a peer's later content change here and lose to it there.
 - Logical deletion via `deleted_at`. Re-subscribing resets it to NULL.
 - `folder_id` is the folder a feed belongs to (1 feed = max 1 folder). This is an independent classification axis from tags (`feed_tags`, many-to-many). `feeds.upsert` (for subscription/refresh) does not touch this column at all; folder assignment changes are only made via `feeds.updateFolder` / `updateFolderAndSortOrder` (so they are not overwritten by subscription/refresh).
 - **`folder_id` / `folder_updated_at` are a cache.** The source of truth is the feed's raw assignment in
@@ -294,22 +296,26 @@ outcome is known, so a creation whose response was lost is still found, or else 
 again under the reservation — see step 1 of "Sync Flow" in [sync-architecture.md](sync-architecture.md)), `ks_received_server_at`
 (the server's time of the listing this device last completed a receive from, as `<generation>|<device id>|<millis>`; it replaces the device-clock `ks_received_at` of earlier builds), `ks_left_out` (JSON: rows sends left out because their feed or tag was not here), `ks_reset_since` (when the first try of the reset under way was made), `ks_catch_up_queued` (the generation and device id, `<generation>|<device id>`, under which the edges of `ks_feed_edge` were queued once, for what an earlier build left unsent — see "Sending" in [sync-architecture.md](sync-architecture.md)), `ks_bases` (JSON: what this device knows of its generation's bases),
 `ks_unreferenced` (JSON: the bases listed that are not known to be gone, and the segments and body files no base names with the server's time each was first seen so),
-`ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost body files whose bodies this
-device has put into others; for these three see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)), `ks_body_places_read` (the listed bases and segments whose body
+`ks_rewritten_rows` (how many rows the segments held after this device last wrote them anew), `ks_lost_body_files` (the lost or damaged body files whose bodies this
+device has put into others), `ks_lost_bodies_searched` (JSON: the deltas and bases looked through for them, and those that could not be; for these four see "Bases and Garbage Collection" in [sync-architecture.md](sync-architecture.md)), `ks_body_places_read` (the listed bases and segments whose body
 places were read again, comma-separated), `ks_unusable_body_files` (JSON: the body files a sync does not download again for now; for both see "Bodies" there),
 `ks_body_places_in` (the generations left for new ones no pointer is known to name yet, comma-separated; see "Bases and Garbage Collection" there),
 `ks_own_listed` (JSON: for each of this device's own delta names in `sync_applied`, the latest server modification
 time a listing showed it with, or `null` once one showed it without a time — see step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
+`ks_failed_downloads` (JSON: the files of a generation being left, or already left, whose download failed; see "Never pointed
+at again" in [sync-architecture.md](sync-architecture.md)),
+`ks_changes_lost_since` (the server's time since which changes this device has merged are in no listed file of its generation) and
+`ks_unlisted_deltas` (the merged deltas the listing shows no more though no whole base known here holds them, comma-separated; for both see "Self-repair" there),
 `ks_own_written` (the exact name, hash included, of every file this device uploaded in its current generation, one per
 line: step 2's clone detection never counts a listed file of one of these names; cleared by a join — see step 2 of
 "Sync Flow" and step 6 of "Receiving" in [sync-architecture.md](sync-architecture.md)),
-`ks_retire_pending` (`<old>|<new>`: a reset's or a self-repair's generation, to be marked retired once its pointer
+`ks_retire_pending` (`<old>|<new>`: the generation a reset, a self-repair or a move replaced, to be retired once its pointer
 write is known to have won — for a reset that found no pointer and created it, only once the next sync reads the
 pointer naming `<new>`; a reset over a pointer it could not read records its own generation as `<old>`; a self-repair leaves `<old>` after receiving from it, yet records it here rather than in
-`ks_retire_lost`; a move from transport format 3, and a self-repair of a generation awaiting this device's receipt, add a
+`ks_retire_lost`; a move from transport format 3, and a self-repair, add a
 third field, `received`, as it is retired by a receipt marker placed after its receive instead), `ks_retire_confirmed` (comma-separated `<old>|<new>` pairs whose pointer write is known to
 have won and whose retirement marker is still to be placed), `ks_retire_after_receive` (comma-separated `<old>|<new>`
-pairs: a move from transport format 3, or a self-repair of a generation awaiting this device's receipt, whose pointer write
+pairs: a move from transport format 3, or a self-repair, whose pointer write
 is known to have won, `<old>` retired by this device's receipt
 marker rather than a retirement marker, placed after a send once this device's `ks_trailing_receive` shows every listed
 file of `<old>` seen, none awaiting an update and no other unseen copy recorded; removed once that receipt is placed, and
@@ -446,7 +452,7 @@ the previous settings, or no file if there was none.
 | `fontSizeScale` | number | 1.0 |
 | `refreshIntervalMinutes` | int | 30 |
 | `startMinimized` | boolean | false |
-| `cloudStorageType` | string\|null (`"dropbox"` / `"google_drive"` / `"onedrive"` / null=local only. `CloudStorageType.id`) | null |
+| `cloudStorageType` | string\|null (`"dropbox"` / `"google_drive"` / `"onedrive"` / `"nextcloud"` / null=local only. `CloudStorageType.id`) | null |
 | `notificationEnabled` | boolean | true |
 | `lastCacheCleanupAt` | int\|null | null |
 | `lastFtsRebuiltAt` | int\|null | null (24h gate for FTS full rebuild. Updated by daily heal) |

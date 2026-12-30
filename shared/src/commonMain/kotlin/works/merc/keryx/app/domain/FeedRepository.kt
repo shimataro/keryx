@@ -423,14 +423,14 @@ class FeedRepository(
      */
     fun unsubscribeFeed(id: String) {
         val now = clock.nowMillis()
-        feeds.softDelete(now, now, now, id)
+        feeds.softDelete(now, now, id)
         syncScheduler.scheduleSync()
     }
 
     fun renameFeed(id: String, customTitle: String?) {
         val name = customTitle?.takeIf { it.isNotBlank() }
         val now = clock.nowMillis()
-        feeds.updateCustomTitle(name, now, now, id)
+        feeds.updateCustomTitle(name, now, id)
         syncScheduler.scheduleSync()
     }
 
@@ -505,7 +505,7 @@ class FeedRepository(
                 val sortOrderOf = current.associate { it.id to it.sort_order }
                 val newOrder = reorderIds(current.map { it.id }, movedId, resolvedTargetId)
                 applyReorderUpdates(newOrder, sortOrderOf, movedId, now, feeds) { index ->
-                    feeds.updateFolderAndSortOrder(folderId = folderId, sortOrder = index.toLong(), updatedAt = now, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = movedId)
+                    feeds.updateFolderAndSortOrder(folderId = folderId, sortOrder = index.toLong(), folderUpdatedAt = now, sortOrderUpdatedAt = now, id = movedId)
                 }
             }
         }
@@ -529,7 +529,7 @@ class FeedRepository(
         val startOrder = feeds.nextSortOrderInGroup(null).executeAsOne()
         db.transaction {
             feedsInFolder.forEachIndexed { index, feed ->
-                feeds.updateFolderAndSortOrder(folderId = null, sortOrder = startOrder + index, updatedAt = now, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = feed.id)
+                feeds.updateFolderAndSortOrder(folderId = null, sortOrder = startOrder + index, folderUpdatedAt = now, sortOrderUpdatedAt = now, id = feed.id)
             }
         }
     }
@@ -640,7 +640,7 @@ class FeedRepository(
             // Files a brand-new feed into the folder selected in the feed list at add time. A
             // re-subscribed feed (current != null) keeps its prior folder instead — upsert never
             // touches folder_id, so there's nothing to do for that case.
-            if (current == null && folderId != null) feeds.updateFolder(folderId = folderId, updatedAt = now, folderUpdatedAt = now, id = feedId)
+            if (current == null && folderId != null) feeds.updateFolder(folderId = folderId, folderUpdatedAt = now, id = feedId)
             // Subscribing (a new row, or one that was soft-deleted) is a subscription-state change: stamp
             // its last-wins timestamp, so it beats an earlier unsubscribe of the same feed — one this device
             // has seen, or one another device made and has not synced yet. Adding a feed that is already
@@ -650,7 +650,7 @@ class FeedRepository(
                 // upsert moved it to the end of its old group; stamp that sort order too, or the merge's
                 // per-field last-write-wins (mergeFeedSortOrder) would never carry the new position to
                 // another device.
-                feeds.updateSortOrder(sortOrder, now, now, feedId)
+                feeds.updateSortOrder(sortOrder, now, feedId)
             }
 
             // The articles follow the feed values, in this same transaction: one that kept another
@@ -1355,7 +1355,7 @@ private inline fun applyReorderUpdates(
             newFeedSortOrder = index.toLong()
             onFeedId(index)
         } else if (previousSortOrderOf[id] != index.toLong()) {
-            feedsQueries.updateSortOrder(index.toLong(), now, now, id)
+            feedsQueries.updateSortOrder(index.toLong(), now, id)
         }
     }
     return newFeedSortOrder

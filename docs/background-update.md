@@ -12,12 +12,14 @@
 
 ## Desktop Implementation (`desktopMain/main.kt` + `StartupTasks.kt`)
 
-`main()` launches an app-scope coroutine that runs `backgroundUpdateLoop` (`StartupTasks.kt`), looping
-at `refreshIntervalMinutes` intervals. The sketch below is abridged — per-cycle error handling and the
-separately-scheduled update check are omitted. `backgroundUpdateLoop` itself is desktop-only (a plain
-coroutine loop; Android's equivalent is a `WorkManager` `PeriodicWorkRequest`, see the Platform
-Strategy table above and "Android Implementation" below), but what it runs each cycle is
-platform-independent commonMain code, so the Android worker calls the same implementations instead of
+`main()` launches an app-scope coroutine that runs `backgroundUpdateLoop`
+(`domain/BackgroundRefreshLoop.kt` in `:shared`), looping at `refreshIntervalMinutes` intervals. The
+sketch below is abridged — per-cycle error handling and the separately-scheduled update check are
+omitted. The Apple app runs the same loop, through
+`KeryxSdk.startMaintenance()`; Android does not (its equivalent is a `WorkManager`
+`PeriodicWorkRequest`, see the Platform Strategy table above and "Android Implementation" below), but
+what the loop runs each cycle is platform-independent commonMain code, so the Android worker calls the
+same implementations instead of
 duplicating them: `domain/RefreshCycleRunner.kt`'s `RefreshCycleRunner.run` (the refresh → new-article
 notification → sync cycle — also what the manual refresh and pull-to-refresh go through, via its
 `runIfIdle`; a manual refresh that finds an automatic cycle already running starts nothing but joins
@@ -122,9 +124,7 @@ matters for a hand-edited or migrated `local_settings.json`.
 `doWork()` rather than constructor-injected) runs exactly the same sequence desktop's
 `backgroundUpdateLoop` runs each cycle: `RefreshCycleRunner.run` (the feed refresh and its
 new-article notification, then — if `CloudSession.isConnected()` — `SyncRepository.sync(SyncTrigger.AUTOMATIC)`), then `checkForUpdateAndNotify` if `shouldCheckForUpdate` says it is due, then `maybeRebuildFtsIndex`.
-On Android, `CloudSession` carries Dropbox and OneDrive plus — only where Play services is available —
-Google Drive (see [sync-architecture.md](sync-architecture.md)'s "Google Drive on Android"), so `sync()`
-is a genuine no-op when the user hasn't connected any of them, or — even when connected — while
+`sync()` is a genuine no-op when no cloud provider is connected, or — even when connected — while
 `autoSyncSuspended` is true (a prior `CloudDataIncompatibleException` gates further
 `SyncTrigger.AUTOMATIC` attempts until a reset or a successful manual sync; see
 `SyncRepository.sync`'s own KDoc). A caught exception (an unexpected failure, not `sync()`'s own
@@ -560,7 +560,7 @@ between two checks.
 
 ## Feed Update Efficiency
 
-`FeedFetcher` sends `If-None-Match` (ETag) / `If-Modified-Since` (Last-Modified), and returns empty on 304 (no new articles). Updated ETag / Last-Modified values are saved in the `feeds` table.
+`FeedFetcher` sends `If-None-Match` (ETag) / `If-Modified-Since` (Last-Modified), and returns empty on 304 (no new articles). Updated ETag / Last-Modified values are saved in the device-local `feed_fetch_state` table, which is not synced.
 
 A 304 answer is flagged as `FetchedFeed.notModified`, and `FeedRepository` then leaves the stored
 validators alone, so the next poll sends the same conditional headers again. It keeps none, so that the next poll sends no
@@ -587,9 +587,8 @@ previous in-app update install — then calls `runStartupMaintenance` for the re
 same `runStartupMaintenance` call in a `MaintenanceGate` (once per process, never alongside the worker: it waits for a running one) instead (see
 its own KDoc for why):
 
-1. If a cloud provider is connected, initial sync (`SyncRepository.sync(SyncTrigger.AUTOMATIC)`) —
-   Dropbox / OneDrive / Google Drive on desktop; on Android the same three, with Google Drive
-   only where Play services is available. Startup doesn't bypass the `SyncTrigger.AUTOMATIC` gate
+1. If a cloud provider is connected, initial sync (`SyncRepository.sync(SyncTrigger.AUTOMATIC)`) with
+   the connected provider. Startup doesn't bypass the `SyncTrigger.AUTOMATIC` gate
    described above either: while `autoSyncSuspended` is true, this call downloads, merges and
    uploads nothing.
 2. Feed refresh and its new-article notification. Steps 1 and 2 run as one `RefreshCycleRunner.run`

@@ -22,8 +22,7 @@ data class LwwGroup(val stamp: String, val values: List<String>, val leading: St
  * ( [leading,]  stamp IS NOT NULL, COALESCE(stamp, 0),  c1 IS NOT NULL, COALESCE(c1, 0),  … )
  * ```
  *
- * (the bracketed prefix only for a group with a [LwwGroup.leading] column), where `c1, …` are the stamp column itself,
- * then the values — compared lexicographically with
+ * (the bracketed prefix only for a group with a [LwwGroup.leading] column), where `c1, …` are the values in order — compared lexicographically with
  * SQLite's row-value `>` (BINARY collation; NULL-free by construction, so the comparison is always
  * true or false, never NULL). A version replaces another
  * only when its rank is strictly greater. So:

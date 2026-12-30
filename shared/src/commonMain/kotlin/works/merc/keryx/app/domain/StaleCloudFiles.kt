@@ -86,7 +86,7 @@ object StaleCloudFiles {
     }
 
     /**
-     * The listed name of the marker `ks-<gen>-<new>-v4-retired.json` a reset or self-repair places for [generation],
+     * The listed name of the marker `ks-<gen>-<new>-v4-retired.json` a reset places for [generation],
      * the one it replaced by [replacedBy]. Naming the replacement gives every reset of a generation a marker of its own,
      * dated by that reset — a generation made current again with its marker left in place and then replaced
      * once more is kept for the full grace period from the later reset ([deletable] goes by the newest marker).
