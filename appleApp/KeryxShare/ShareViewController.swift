@@ -49,9 +49,12 @@ final class ShareViewController: ShareBaseViewController {
         }
     }
 
-    /// Leaves `text` in the inbox; `.failed` when there was nothing to leave or it could not be written.
+    /// Leaves `text` in the inbox; `.noLink` when it holds no http(s) URL the app could open, `.failed`
+    /// when there was nothing to leave or it could not be written.
     private static func store(_ text: String?) -> ShareModel.Outcome {
-        guard let text, !text.isEmpty, let inbox = SharedLinkInbox.appGroup() else { return .failed }
+        guard let text, !text.isEmpty else { return .failed }
+        guard SharedItem.mayHoldLink(text) else { return .noLink }
+        guard let inbox = SharedLinkInbox.appGroup() else { return .failed }
         do {
             try inbox.write(text: text)
             return .sent
@@ -68,6 +71,14 @@ final class ShareViewController: ShareBaseViewController {
 /// What the share sheet handed over, as text: a URL's absolute string, or else the shared text (which
 /// the app searches for a URL).
 enum SharedItem {
+    /// Whether `text` can hold a link the app opens: the app takes the first `http://` or `https://`
+    /// URL in it (`:shared`'s `extractSharedFeedUrl`, the same first test), so text with neither is
+    /// not sent at all. The app still drops a share in which it then finds no URL after all.
+    static func mayHoldLink(_ text: String) -> Bool {
+        text.range(of: "https://", options: .caseInsensitive) != nil
+            || text.range(of: "http://", options: .caseInsensitive) != nil
+    }
+
     @MainActor
     static func text(from providers: [NSItemProvider]) async -> String? {
         if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }),
@@ -100,7 +111,7 @@ enum SharedItem {
 @MainActor
 @Observable
 final class ShareModel {
-    enum Outcome { case sent, failed }
+    enum Outcome { case sent, noLink, failed }
     /// `nil` while the shared item is still being read and stored.
     var outcome: Outcome?
 }
@@ -116,6 +127,8 @@ struct ShareView: View {
                 ProgressView()
             case .sent:
                 Label(L("apple_share_sent"), systemImage: "checkmark.circle")
+            case .noLink:
+                Label(L("apple_share_no_link"), systemImage: "exclamationmark.triangle")
             case .failed:
                 Label(L("apple_share_failed"), systemImage: "exclamationmark.triangle")
             }

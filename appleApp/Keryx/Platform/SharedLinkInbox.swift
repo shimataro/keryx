@@ -146,10 +146,13 @@ struct SharedLinkInbox {
 
     // MARK: App
 
-    /// Claims every share waiting and returns the latest one not delivered yet, or `nil` when there is
-    /// none. Calling it again before `markDelivered` returns the same share (or a newer one, standing
-    /// for the older too), so a caller may keep only the latest claim it has.
-    func claimLatest() -> Claim? {
+    /// Claims every share waiting and returns the latest one not delivered yet that `holdsLink` accepts,
+    /// or `nil` when there is none. Calling it again before `markDelivered` returns the same share (or a
+    /// newer one, standing for the older too), so a caller may keep only the latest claim it has.
+    ///
+    /// A share `holdsLink` rejects (text with no URL in it) could never be shown, so it is got rid of at
+    /// once rather than left in the container, and never replaces an older share that holds a link.
+    func claimLatest(holdsLink: (String) -> Bool) -> Claim? {
         claimWaitingFiles()
         removeAbandonedTemporaries()
         let delivered = deliveredNames
@@ -164,6 +167,11 @@ struct SharedLinkInbox {
             guard let data = try? Data(contentsOf: url),
                   let entry = try? JSONDecoder().decode(Entry.self, from: data) else {
                 Self.logger.error("Dropping an unreadable shared link file")
+                discard(name)
+                continue
+            }
+            guard holdsLink(entry.text) else {
+                Self.logger.info("Dropping a share with no link in it")
                 discard(name)
                 continue
             }

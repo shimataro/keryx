@@ -24,6 +24,11 @@ struct SharedLinkInboxTests {
         return inbox
     }
 
+    /// Stands in for the app's `extractSharedFeedUrl`, which the inbox is handed: here every share
+    /// holds a link but the ones written as `noLink`.
+    private static let noLink = "no link, just some words"
+    private static func holdsLink(_ text: String) -> Bool { text != noLink }
+
     private func claimedFiles() -> [String] {
         let dir = inbox().claimedDirectory
         return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
@@ -37,7 +42,7 @@ struct SharedLinkInboxTests {
     @Test
     func nothingSharedClaimsNothing() {
         defer { cleanUp() }
-        #expect(inbox().claimLatest() == nil)
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil)
     }
 
     @Test
@@ -45,12 +50,12 @@ struct SharedLinkInboxTests {
         defer { cleanUp() }
         try inbox().write(text: "https://example.com/post")
 
-        let claim = try #require(inbox().claimLatest())
+        let claim = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
         #expect(claim.text == "https://example.com/post")
         #expect(claim.fileNames.count == 1)
 
         inbox().markDelivered(claim)
-        #expect(inbox().claimLatest() == nil)
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil)
         #expect(claimedFiles().isEmpty)
         #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
     }
@@ -61,12 +66,12 @@ struct SharedLinkInboxTests {
         try inbox(at: 1_000).write(text: "older")
         try inbox(at: 2_000).write(text: "newer")
 
-        let claim = try #require(inbox().claimLatest())
+        let claim = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
         #expect(claim.text == "newer")
         #expect(claim.fileNames.count == 2)
 
         inbox().markDelivered(claim)
-        #expect(inbox().claimLatest() == nil, "the older share is not shown after the newer one")
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil, "the older share is not shown after the newer one")
     }
 
     @Test
@@ -75,7 +80,7 @@ struct SharedLinkInboxTests {
         try inbox(at: 2_000).write(text: "first")
         try inbox(at: 1_000).write(text: "second")
 
-        let claim = try #require(inbox().claimLatest())
+        let claim = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
         #expect(claim.text == "second")
     }
 
@@ -85,8 +90,8 @@ struct SharedLinkInboxTests {
         try inbox(at: 1_000).write(text: "a")
         try inbox(at: 1_000).write(text: "b")
 
-        let first = try #require(inbox().claimLatest())
-        let second = try #require(inbox().claimLatest())
+        let first = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
+        let second = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
         #expect(first == second, "the same share is picked whichever claim asks")
         #expect(first.text == "b")
     }
@@ -101,29 +106,29 @@ struct SharedLinkInboxTests {
 
         try box.write(text: "third")
 
-        #expect(try #require(box.claimLatest()).text == "third")
+        #expect(try #require(box.claimLatest(holdsLink: Self.holdsLink)).text == "third")
     }
 
     @Test
     func theSequenceCarriesOnOnceEverythingWasDelivered() throws {
         defer { cleanUp() }
         try inbox(at: 2_000).write(text: "first")
-        inbox().markDelivered(try #require(inbox().claimLatest()))
+        inbox().markDelivered(try #require(inbox().claimLatest(holdsLink: Self.holdsLink)))
 
         try inbox(at: 1_000).write(text: "second")
         try inbox(at: 1_000).write(text: "third")
 
-        #expect(try #require(inbox().claimLatest()).text == "third")
+        #expect(try #require(inbox().claimLatest(holdsLink: Self.holdsLink)).text == "third")
     }
 
     @Test
     func aClaimNotDeliveredIsClaimedAgainByTheNextLaunch() throws {
         defer { cleanUp() }
         try inbox().write(text: "https://example.com/post")
-        _ = try #require(inbox().claimLatest())
+        _ = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
 
         // The app ended before Home took the share: a new process claims it again from Claimed/.
-        let again = try #require(inbox().claimLatest())
+        let again = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
         #expect(again.text == "https://example.com/post")
     }
 
@@ -140,7 +145,7 @@ struct SharedLinkInboxTests {
             try? inbox(at: 2_000).write(text: "second")
         }
 
-        let claim = try #require(claimer.claimLatest())
+        let claim = try #require(claimer.claimLatest(holdsLink: Self.holdsLink))
         claimer.beforeClaim = nil
         inbox().markDelivered(claim)
 
@@ -148,10 +153,10 @@ struct SharedLinkInboxTests {
         #expect(claim.text == "first", "written after Inbox/ was listed, the second waits for the next claim")
         #expect(claim.fileNames.count == 1)
 
-        let next = try #require(inbox().claimLatest(), "the share written meanwhile is not lost")
+        let next = try #require(inbox().claimLatest(holdsLink: Self.holdsLink), "the share written meanwhile is not lost")
         #expect(next.text == "second")
         inbox().markDelivered(next)
-        #expect(inbox().claimLatest() == nil, "each share is delivered once")
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil, "each share is delivered once")
     }
 
     @Test
@@ -185,7 +190,7 @@ struct SharedLinkInboxTests {
         try box.write(text: "https://example.com/post")
         try Data("not json".utf8).write(to: box.inboxDirectory.appendingPathComponent("broken.json"))
 
-        let claim = try #require(box.claimLatest())
+        let claim = try #require(box.claimLatest(holdsLink: Self.holdsLink))
         #expect(claim.text == "https://example.com/post")
         #expect(!claimedFiles().contains("broken.json"))
     }
@@ -197,14 +202,37 @@ struct SharedLinkInboxTests {
         var failing = inbox()
         failing.removeItem = { _ in throw CocoaError(.fileWriteNoPermission) }
 
-        let claim = try #require(failing.claimLatest())
+        let claim = try #require(failing.claimLatest(holdsLink: Self.holdsLink))
         failing.markDelivered(claim)
         #expect(claimedFiles().count == 1, "the deletion failed")
 
-        #expect(failing.claimLatest() == nil, "a delivered share is not shown again")
-        #expect(inbox().claimLatest() == nil, "the next claim deletes it instead")
+        #expect(failing.claimLatest(holdsLink: Self.holdsLink) == nil, "a delivered share is not shown again")
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil, "the next claim deletes it instead")
         #expect(claimedFiles().isEmpty)
         #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
+
+    @Test
+    func aShareWithNoLinkIsGotRidOfAtOnce() throws {
+        defer { cleanUp() }
+        try inbox().write(text: Self.noLink)
+
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil)
+        #expect(claimedFiles().isEmpty, "nothing is left in the container")
+        #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
+
+    @Test
+    func aLaterShareWithNoLinkDoesNotReplaceOneWithALink() throws {
+        defer { cleanUp() }
+        try inbox(at: 1_000).write(text: "https://example.com/post")
+        try inbox(at: 2_000).write(text: Self.noLink)
+
+        let claim = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
+        #expect(claim.text == "https://example.com/post")
+        #expect(claim.fileNames.count == 1)
+        inbox().markDelivered(claim)
+        #expect(claimedFiles().isEmpty)
     }
 
     @Test
@@ -214,6 +242,6 @@ struct SharedLinkInboxTests {
         try FileManager.default.createDirectory(at: box.inboxDirectory, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: box.inboxDirectory.appendingPathComponent(".half-written"))
 
-        #expect(box.claimLatest() == nil)
+        #expect(box.claimLatest(holdsLink: Self.holdsLink) == nil)
     }
 }

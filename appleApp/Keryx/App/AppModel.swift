@@ -177,7 +177,8 @@ final class AppModel {
     /// have arrived — never from a background launch, which shows no Home to take it. A claim replaces
     /// one still waiting: it stands for the older shares too.
     func takeSharedLinks() {
-        guard let claim = sharedLinkInbox?.claimLatest() else { return }
+        guard let claim = sharedLinkInbox?.claimLatest(holdsLink: { SharedFeedUrlKt.extractSharedFeedUrl(text: $0) != nil })
+        else { return }
         pendingSharedLink = claim
         if sharedLinkDelivery == nil {
             sharedLinkDelivery = Task { await deliverSharedLink() }

@@ -455,8 +455,9 @@
          result, relative time) reuses the matching Compose <plurals> resource directly instead
          of a fixed-wording key like this one. -->
     <string name="apple_add_feed_partial_result">%1$d succeeded, %2$d failed</string>
-    <string name="apple_share_sent">Sent to Keryx. Open Keryx to add the feed.</string>
-    <string name="apple_share_failed">Couldn\'t send this to Keryx. Copy the link, then paste it into Add feed in Keryx.</string>
+    <string name="apple_share_sent">Sent to Keryx. Open Keryx to see it in “Add feed”.</string>
+    <string name="apple_share_no_link">There’s no link in this to send. Share the page’s URL instead.</string>
+    <string name="apple_share_failed">Couldn’t send this to Keryx. Copy the link, then paste it into “Add feed” in Keryx.</string>
 
     <!-- Apple (SwiftUI) app only — the button that closes the iOS Settings sheet. macOS reaches
          Settings as a window of its own, and Compose's dialog closes through its own controls. -->
