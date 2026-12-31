@@ -379,7 +379,19 @@ private struct TagRowLabel: View {
     /// The row's echo highlight, resolved by `FeedListView`.
     let highlight: SidebarRowHighlight
 
-    @State private var showingColorPicker = false
+    /// Whether this tag's color picker is open — held in `dialogs`, so the Add feed sheet waits for it.
+    private var showingColorPicker: Binding<Bool> {
+        Binding(
+            get: { dialogs.colorPickerTagId == tag.id },
+            set: { open in
+                if open {
+                    dialogs.colorPickerTagId = tag.id
+                } else if dialogs.colorPickerTagId == tag.id {
+                    dialogs.colorPickerTagId = nil
+                }
+            }
+        )
+    }
 
     var body: some View {
         // A feed hovering the row for attachment is highlighted by the outline itself
@@ -390,12 +402,12 @@ private struct TagRowLabel: View {
             unread: .tag(tag.id),
             highlight: highlight,
             editor: editor,
-            onIconTap: { showingColorPicker = true },
-            iconPopoverPresented: $showingColorPicker
+            onIconTap: { showingColorPicker.wrappedValue = true },
+            iconPopoverPresented: showingColorPicker
         ) {
             TagColorPicker(selectedHex: tag.color) { hex in
                 home.viewModel.setTagColor(id: tag.id, color: hex)
-                showingColorPicker = false
+                showingColorPicker.wrappedValue = false
             }
         }
         .equatable()
@@ -407,7 +419,7 @@ private struct TagRowLabel: View {
             // runs on a right-click/Control-click via `.selectsOnContextMenu` above, not as a side
             // effect of this builder (see `ContextMenuSelectionTracker`'s own doc for why).
             Button(L("home_edit_tag_menu")) { dialogs.startRename(selection.instance) }
-            Button(L("home_change_tag_color_menu")) { showingColorPicker = true }
+            Button(L("home_change_tag_color_menu")) { showingColorPicker.wrappedValue = true }
             Button(L("home_delete_tag_menu"), role: .destructive) { dialogs.deletingTag = tag }
         }
         .tag(selection.key)

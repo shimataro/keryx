@@ -224,5 +224,24 @@ struct SidebarDialogStateTests {
         #expect(!state.isPresentingOtherThanAddFeed, "macOS renames in place")
         #endif
     }
+
+    @Test
+    func theNotificationCenterAndTheTagColorPickerHoldBackALinkForTheAddFeedSheet() {
+        let state = SidebarDialogState()
+
+        state.isShowingNotifications = true
+        #expect(state.isPresentingOtherThanAddFeed, "the notification center's popover or sheet")
+        state.isShowingNotifications = false
+
+        state.notificationInfoMessage = "explanation"
+        #expect(state.isPresentingOtherThanAddFeed, "a notification's explanation alert")
+        state.notificationInfoMessage = nil
+
+        state.colorPickerTagId = "t1"
+        #expect(state.isPresentingOtherThanAddFeed, "a tag's color picker popover")
+        state.colorPickerTagId = nil
+
+        #expect(!state.isPresentingOtherThanAddFeed)
+    }
 }
 

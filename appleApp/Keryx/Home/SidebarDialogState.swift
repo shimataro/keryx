@@ -47,6 +47,15 @@ final class SidebarDialogState {
     /// The feed a feed-row's "Assign tags ▸ New tag…" menu item was chosen for — the created tag is
     /// attached to this feed on confirm (`FeedListDialogs.kt`'s own `creatingTagForFeedId`).
     var creatingTagForFeed: Feeds?
+    /// Whether the notification center's list is open (`NotificationCenterRow`: a popover, or a sheet
+    /// at a compact width).
+    var isShowingNotifications = false
+    /// The explanation a notification's "show info" action opened in an alert, if one is up.
+    var notificationInfoMessage: String?
+    /// The reset-cloud-data notification whose confirmation alert is up, if one is.
+    var confirmingCloudReset: AppNotification?
+    /// The tag whose color picker popover is open, if any (`FeedListView+SourceList`).
+    var colorPickerTagId: String?
     /// Opens the Add feed sheet — every route goes through here. A plain open (`initialUrl` empty: the
     /// menu, a button, ⌘N) of a sheet already open keeps what has been typed; one with a URL starts the
     /// sheet afresh with it.
@@ -64,6 +73,8 @@ final class SidebarDialogState {
         var presenting = isAddingFolder || isAddingTag
             || deletingFolder != nil || deletingTag != nil || unsubscribingFeed != nil
             || creatingFolderForFeed != nil || creatingTagForFeed != nil
+            || isShowingNotifications || notificationInfoMessage != nil || confirmingCloudReset != nil
+            || colorPickerTagId != nil
         #if os(iOS)
         presenting = presenting || renamingRowKey != nil
         #endif

@@ -66,7 +66,8 @@ struct FeedListView: View {
                     notifications: notifications,
                     settingsNavigation: settingsNavigation,
                     focusedPane: focusedPane,
-                    onShowFeed: onOpenArticleList
+                    onShowFeed: onOpenArticleList,
+                    dialogs: dialogs
                 )
             }
             .background(.bar)
