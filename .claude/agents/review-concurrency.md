@@ -35,13 +35,15 @@ timing) is itself a finding.
 
 ## Checklist — concurrency
 
-- **Mutex coverage.** Production mutexes today: `FtsManager.indexWriteMutex`,
-  `FeedRepository.subscribePlacementMutex`, `SyncRepository.mutex`, `OpmlImporter.mutex`,
-  `CloudSession.credentialLifecycleMutex`, `UpdateRepository`'s `mutex` / `checkMutex` /
-  `notificationMutex`, `ReleaseFeedSource.cacheMutex`, `AppStartup.lock`, and Android's process-wide
-  `maintenanceGate` (`AndroidStartupTasks.kt`, a `MaintenanceGate`). Does a new
-  path that mutates the same state take the same lock? `indexMissing()` and `rebuildIndex()` must
-  stay mutually exclusive.
+- **Mutex coverage.** List the current locks with `grep -rn "Mutex(" shared/src composeApp/src`
+  rather than from memory. Does a new path that mutates the same state take the same lock? The ones
+  easiest to get wrong: `FtsManager.indexWriteMutex` keeps `indexMissing()` and `rebuildIndex()`
+  mutually exclusive; `SyncRepository` has three with different jobs (`mutex` for the sync itself,
+  `connectionMutex`, `deferralMutex`), and `CloudSession.credentialLifecycleMutex` guards the
+  tokens; `FeedRepository.feedPlacementMutex` guards where a feed is placed; Android's startup
+  maintenance and its `FeedRefreshWorker` exclude each other through the process-wide
+  `maintenanceGate` (`AndroidStartupTasks.kt`, a `MaintenanceGate`). Taking two of them in a
+  different order than existing code does is a finding.
 - **The desktop SQLite driver runs each statement on any of several kept connections**
   (`SqliteConnectionPool`; one per thread at a time). Anything relying on connection-scoped
   state (`ATTACH`, a transaction spanning calls, a temp table, a `PRAGMA`) is broken unless it runs
@@ -53,7 +55,7 @@ timing) is itself a finding.
   serially in feed order. Concurrent writers contend; flag a change that parallelizes writes.
 - **The UI thread must not block.** No DB read that can hit a write lock (and burn the whole
   `busy_timeout`) on `Dispatchers.Main`; no `runBlocking` outside the few sanctioned spots
-  (`main.kt`, `IconBadge.kt`).
+  (`main.kt`, `IconBadge.kt`, `DatabaseTooNewDialog.kt`).
 - **AWT/Swing EDT vs Compose.** Tray, native menus, file dialogs, WebView, and the D-Bus objects run
   on or interact with the EDT while Compose uses `Dispatchers.Main.immediate`. Flag state touched
   from both without a defined owner.

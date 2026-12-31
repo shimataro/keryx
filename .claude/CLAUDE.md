@@ -27,7 +27,8 @@ before doing that kind of work; don't work from memory:
 
 - `docs/db-schema.md` — **read before changing `.sq` / `.sqm` files, queries, migrations,
   `local_settings.json`, or the FTS index.**
-
+- `docs/best-effort-accesses.md` — **read before changing or reviewing code that logs a failed DB access
+  and carries on instead of throwing.** A new one is added to its list.
 - `docs/sync-architecture.md` — **read before changing sync, merge SQL, or cloud storage.**
   `.claude/rules/sync-merge.md` auto-loads on those files and points back here.
 - `docs/app-architecture.md` — read before changing architecture, directory structure,
@@ -143,27 +144,9 @@ numbered report. Shared conventions: `.claude/etc/review/common.md`.
   on those numbers. Its templates are written in English; emit the report in the session's reply
   language per "Working language" above.
 
-A follow-up may name a number, a severity, or a perspective. Accept the obvious variants in whatever
-language it arrives in — severity（重要度 / 重大度）, High（高）, #1 / "the first one"（1 番）,
-"only the security ones"（セキュリティのものだけ）. Four cases have a fixed answer:
-
-| Case | Rule |
-| --- | --- |
-| "all the High ones"（High を全部） vs the Needs-confirmation section | Low-confidence findings sit in Needs confirmation whatever their severity and are **not** included; pull them in only by number or by an explicit request for them |
-| Two reports in the conversation | Resolve against the **most recent**, and say which finding you are starting on |
-| The report has left the context | Do not guess a number — say so and offer to re-run the review |
-| Nothing matches the instruction | Say so rather than picking the nearest finding |
-
-Before fixing a `Medium`- or `Low`-confidence finding — however it was selected (by number, by an
-explicit request, or in bulk) — confirm it yourself per `.claude/etc/temporary-instrumentation.md`.
-Confirm every selected Medium/Low finding before starting any fix or delegation, so no probe has to
-go into a file a fix already changed; then hand `implementer` the recorded evidence, and delegate
-nothing for a finding the evidence disproved.
-Delegate heavy implementation to `implementer` and tests to `test-writer`. Finish with a table of
-number / finding / outcome (fixed, or not addressed with the reason — a finding the evidence
-disproved is "not addressed: disproved by evidence", and one it could neither confirm nor refute is
-"not addressed: could not be confirmed", each with what was observed or checked), and if a fix could
-affect another perspective, offer to re-run just that one.
+**Before acting on a follow-up to a report** ("fix #1", "all the High ones"), read
+`.claude/etc/review/follow-up.md`: how to resolve what the user named, which findings to confirm
+before fixing, and how to report the outcome.
 
 **Exception — direct dispatch.** The `refactor` and `perf-tune` skills call specific `review-*`
 specialists directly instead of going through `reviewer`: each already knows exactly which
@@ -175,53 +158,17 @@ perspective) at the point they define it — see each skill's own constraint-rev
 
 Layered: UI (Compose) → ViewModel (androidx.lifecycle + Koin) → Repository → DataSource (SQLDelight / Ktor)
 
-```text
-shared/src/                      # UI-framework-free (also consumed by the Apple native app)
-├── commonMain/kotlin/works/merc/keryx/app/
-│   ├── core/       # Constants, error types, Result, date parsing, Clock
-│   ├── data/       # DataSource (SQLDelight / FeedFetcher / CloudStorage / OPML)
-│   ├── domain/     # Repositories + sync (CloudSession, SyncRepository, MergeSql)
-│   ├── platform/   # non-Compose expect declarations (AppDirs, DatabaseMerger, Gzip, …)
-│   ├── presentation/ # UI-framework-free screen state (HomeViewModel, feed-list rules)
-│   └── di/         # sharedModule + updateModule, HttpClientFactory
-├── commonMain/sqldelight/       # .sq schema + queries
-├── jvmCommonMain/, desktopMain/, androidMain/   # actuals for the expects above
-├── appleMain/                   # Apple actuals + sdk/KeryxSdk.kt (the framework's Swift-facing API)
-├── macosMain/, iosMain/         # AppKit / UIKit differences within the Apple actuals
-├── commonTest/                  # pure + MockEngine (Ktor) tests (also run on Kotlin/Native)
-├── desktopTest/                 # SQLDelight (in-memory / file) DB tests
-├── appleTest/, macosTest/       # Apple-actual tests (Keychain: macosTest)
-└── androidDeviceTest/           # instrumented tests (run on CI's emulator)
-composeApp/src/                  # Compose UI for desktop + Android (depends on :shared)
-├── commonMain/kotlin/works/merc/keryx/app/
-│   ├── ui/         # Compose screens + Compose-side ViewModels + theme + i18n
-│   ├── platform/   # Compose-typed expect declarations (NativeMenu, BackHandler, …)
-│   └── di/         # appModule + expect platformModule
-├── commonMain/composeResources/ # values/ (English, default) + values-ja/ strings.xml (i18n), drawable (tray icons)
-├── desktopMain/kotlin/…/        # main.kt, tray, app menu, token storages, update installer
-├── androidMain/kotlin/…/        # Android startup, WorkManager refresh, Keystore token storage, OAuth/share/OPML intents
-├── commonTest/, desktopTest/    # UI + ViewModel tests
-└── androidDeviceTest/           # instrumented tests (not yet run on CI)
-androidApp/src/                  # Android application: manifest, MainActivity, KeryxApplication; flavors github / play / fdroid
-                                 #   (gms/ is the source dir github + play share to reach androidGms)
-androidGms/src/                  # Google Play services code (Google Drive on Android); github + play flavors only, never fdroid
-testing/src/                     # test-only helpers (DbTestSupport, fakes) for both modules
-appleApp/                        # SwiftUI app (macOS + iOS), consumes :shared as KeryxShared.xcframework
-├── project.yml                  # XcodeGen source of truth — Keryx.xcodeproj is generated, never committed
-├── Scripts/                     # build-shared.sh (prebuild: assembles the XCFramework + string catalog),
-│                                #   verify-store-requirements.sh
-├── Config/                      # Shared.xcconfig (includes ../Local.xcconfig)
-├── Local.xcconfig               # gitignored, for the real signing team (copy Local.xcconfig.example)
-├── Keryx/
-│   ├── App/        # KeryxApp, AppModel (owns KeryxSdk), StartupGate, startup waiting/failure views
-│   ├── Bridge/     # StateFlow -> @Observable adapters
-│   ├── Home/       # SwiftUI screens (feed list, article list, reader)
-│   ├── Settings/, Setup/  # settings tabs, first-run setup
-│   ├── Platform/   # L()/LF() string lookup, OAuth session, background refresh, badges, VoiceOver
-│   ├── Update/     # Sparkle updater (macOS)
-│   └── Resources/  # assets, app icon, PrivacyInfo.xcprivacy
-└── KeryxTests/                  # Swift Testing, standalone (non-hosted) bundle
-```
+| Directory | Contents |
+| --- | --- |
+| `shared/` | Everything UI-framework-free, also consumed by the Apple app: `core/`, `data/`, `domain/`, `platform/` (non-Compose `expect`s), `presentation/` (screen state every UI shares), `di/`, the SQLDelight schema. Apple `actual`s and the Swift-facing `sdk/KeryxSdk.kt` are in `appleMain/` |
+| `composeApp/` | The Compose UI for desktop and Android: `ui/`, Compose-typed `platform/` `expect`s, `di/`, `composeResources/` (strings, icons) |
+| `androidApp/` | The Android application; flavors `github` / `play` / `fdroid` |
+| `androidGms/` | Google Play services code (Google Drive on Android); never in `fdroid` |
+| `testing/` | Test-only helpers for both modules |
+| `appleApp/` | The SwiftUI app (macOS + iOS). `project.yml` is the source of truth; `Keryx.xcodeproj` is generated, never committed |
+
+Source sets, packages and key classes → "Directory Structure" in `docs/app-architecture.md`; the
+`appleApp/` layout → its "The `appleApp/` Xcode project"; which tests run where → `docs/testing.md`.
 
 The package root is `works.merc.keryx.app` (reverse-DNS of `keryx.merc.works`).
 
@@ -233,9 +180,9 @@ The package root is `works.merc.keryx.app` (reverse-DNS of `keryx.merc.works`).
    device — transport files are built from the synced tables only — so nothing
    drops it and concurrent searches never hit `no such table`.
    Full mechanism (daily rebuild heal, `ensureIndexed`, `busy_timeout`) →
-   `.claude/rules/fts-index.md` (auto-loads when you *read* a file matching its
-   `paths:` — FTS / sync / driver code. Editing without reading first does not
-   trigger it, so read the rule yourself if in doubt).
+   `.claude/rules/fts-index.md` (auto-loads when the Read, Edit or Write tool touches a
+   file matching its `paths:` — FTS / sync / driver code. Changing one through a shell
+   command such as `sed -i` does not trigger it, so read the rule yourself then).
 2. **The ATTACH-DATABASE merge runs through `platform/DatabaseMerger`, NOT the
    SQLDelight driver** (the desktop driver runs each statement on any of several
    kept connections, so the next merge statement might not see an `ATTACH`).

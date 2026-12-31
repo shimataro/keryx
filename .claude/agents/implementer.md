@@ -27,7 +27,10 @@ you finished.
   then build. SQLDelight generates data classes with snake_case property names
   (e.g. `feed.site_url`) and query accessors like `db.feed_tagsQueries`.
 - Before adding or modifying Compose UI under `ui/` or SwiftUI under `appleApp/`, read
-  `.claude/skills/ui-guidelines/SKILL.md` and follow it.
+  `.claude/skills/ui-guidelines/SKILL.md` and the `references/` files its "Where the rest is" table names for the change,
+  and follow them.
+- Before writing or changing code that logs a failed DB access (or cleanup) and carries on instead of
+  throwing, read `docs/best-effort-accesses.md`. A new one meets its criterion and is added there.
 
 ## Post-implementation checklist
 
@@ -40,17 +43,10 @@ you finished.
 4. `./gradlew :shared:desktopTest :composeApp:desktopTest` passes; existing tests under
    `commonTest/` and `desktopTest/` are not broken. Watch `SyncMergerTest` and
    `SchemaTest` especially when touching the DB or merge SQL.
-5. On a Mac, when the change touches `shared/src/apple*` / `macos*` / `ios*`, `:shared`
-   `commonMain`/`commonTest` code that also compiles for Kotlin/Native, `testing/src/commonMain`
-   (fakes `:shared`'s `commonTest` uses on the Apple targets), the build scripts configuring them
-   (`shared/build.gradle.kts`, `testing/build.gradle.kts`, `gradle/libs.versions.toml`), or
-   `appleApp/`:
-   `./gradlew :shared:macosArm64Test :shared:iosSimulatorArm64Test` passes, and for `appleApp/`
-   also `(./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog && cd appleApp && xcodegen generate && xcodebuild -scheme Keryx -destination 'platform=macOS' test)`
-   — always regenerating first, since the gitignored `.xcodeproj` lists every source file and a
-   stale one misses an added, removed or renamed file and can still pass; the subshell keeps later
-   commands at the repo root, and the Gradle step creates the XCFramework and String Catalog
-   that a fresh checkout lacks (`docs/build.md`).
+5. On a Mac, when the change touches code the Apple targets compile (`:shared` common or Apple
+   source sets, `testing/src/commonMain`, their build scripts) or `appleApp/`: the commands
+   `.claude/etc/per-item-commit.md` §2 names for it pass. Read that section for the exact paths and
+   commands; nothing in items 3–4 compiles the Apple code.
 6. The marker check in `.claude/etc/temporary-instrumentation.md` §3 prints nothing — no
    temporary instrumentation remains.
 7. When the change alters what a Compose or SwiftUI screen looks like and the app can be

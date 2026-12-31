@@ -1,12 +1,18 @@
 ---
 name: update-dependencies
 description: Use to update dependencies, the JDK/Gradle toolchain, and frameworks to their latest stable / LTS versions in the Keryx app, then verify the build and sync version numbers in the docs. Handles the Maven Central stale-index gotcha and the Kotlin↔Compose↔lifecycle coupling. Invoke explicitly with /update-dependencies, or when asked to "bump versions", "update to latest stable", "update dependencies".
+model: opus
+effort: medium
 ---
 
 Bump Keryx's dependencies / runtime / build tooling to the **latest stable (or LTS)**
 versions, verify with a full build, then sync the version numbers documented in
 `.claude/CLAUDE.md`. Do NOT adopt Beta / alpha / RC / `-Beta` / `-dev` builds — those
 are out of scope for "latest stable".
+
+> **Does not work in Plan Mode.** It edits the build files and runs the build. Leave Plan Mode
+> first (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do nothing: say
+> that it needs Plan Mode off, and stop.
 
 ## Where versions live
 

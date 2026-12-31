@@ -10,6 +10,11 @@ evaluation, planning, fixes, commits, and the final output — belongs to the di
 
 ## Usage
 
+> **Does not work in Plan Mode.** The skills it dispatches to write plan files, edit code and
+> commit. Leave Plan Mode first (Shift+Tab), then run it. If Plan Mode is active when this skill
+> starts, do nothing: say that it needs Plan Mode off, and stop. This does not apply to the Plan
+> Mode the skill enters itself later to present its plan.
+
 ```text
 /evaluate <github-url> [<github-url> ...]
 ```
@@ -17,6 +22,8 @@ evaluation, planning, fixes, commits, and the final output — belongs to the di
 ## Steps
 
 ### Step 1 — Validate presence of argument(s)
+
+First, if Plan Mode is active, stop as "Usage" says and dispatch nothing.
 
 If no URL was passed, ask the user for one, then continue at Step 2 with it:
 

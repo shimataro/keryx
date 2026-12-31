@@ -16,7 +16,8 @@ that is edited or added needs a `docs/foo.<lang>.md` for each locale in that set
 is missing, and update every one.
 
 This applies in every direction and to every file in the set (`README`, `setup`,
-`external-spec`, `build`, `app-architecture`, `error-design`, `db-schema`,
+`external-spec`, `build`, `app-architecture`, `error-design`,
+`best-effort-accesses`, `db-schema`,
 `sync-architecture`, `background-update`, `testing`, `known-issues`), including
 `docs/README.md`'s index table when a document is added or renamed. Adding a documentation locale
 means adding its translation of every file in the set, `docs/README.md` included.
