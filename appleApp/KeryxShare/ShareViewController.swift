@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -59,9 +60,12 @@ final class ShareViewController: ShareBaseViewController {
             try inbox.write(text: text)
             return .sent
         } catch {
+            logger.error("Could not leave the share in the inbox: \(error.localizedDescription, privacy: .public)")
             return .failed
         }
     }
+
+    private static let logger = Logger(subsystem: "works.merc.keryx", category: "ShareExtension")
 
     private func finish() {
         extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
@@ -120,23 +124,32 @@ struct ShareView: View {
     let model: ShareModel
     let onDone: () -> Void
 
+    private static func message(for outcome: ShareModel.Outcome) -> String {
+        switch outcome {
+        case .sent: L("apple_share_sent")
+        case .noLink: L("apple_share_no_link")
+        case .failed: L("apple_share_failed")
+        }
+    }
+
     var body: some View {
         VStack(spacing: 16) {
-            switch model.outcome {
-            case nil:
+            if let outcome = model.outcome {
+                Label(Self.message(for: outcome), systemImage: outcome == .sent ? "checkmark.circle" : "exclamationmark.triangle")
+            } else {
                 ProgressView()
-            case .sent:
-                Label(L("apple_share_sent"), systemImage: "checkmark.circle")
-            case .noLink:
-                Label(L("apple_share_no_link"), systemImage: "exclamationmark.triangle")
-            case .failed:
-                Label(L("apple_share_failed"), systemImage: "exclamationmark.triangle")
             }
             Button(L("apple_settings_done"), action: onDone)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.outcome == nil)
         }
         .multilineTextAlignment(.center)
+        // The result appears on its own, away from where VoiceOver is: read it out, as Mail and
+        // Notes' share sheets say what happened.
+        .onChange(of: model.outcome) { _, outcome in
+            guard let outcome else { return }
+            AccessibilityNotification.Announcement(Self.message(for: outcome)).post()
+        }
         .padding(24)
         #if os(macOS)
         .frame(width: 320)
