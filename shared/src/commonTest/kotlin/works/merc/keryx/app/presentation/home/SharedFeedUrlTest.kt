@@ -205,6 +205,8 @@ class SharedFeedUrlTest {
         assertEquals("example.com/feed.xml?x=1#top", feedSchemeUrl("feed://example.com/feed.xml?x=1#top"))
         assertEquals("example.com:8080/rss", feedSchemeUrl("feed://example.com:8080/rss"))
         assertEquals("user:pass@example.com/rss", feedSchemeUrl("feed://user:pass@example.com/rss"))
+        assertEquals("example.com/rss//x", feedSchemeUrl("feed://example.com/rss//x"), "// further along the path")
+        assertEquals("example.com?a=//b", feedSchemeUrl("feed://example.com?a=//b"), "// in the query")
     }
 
     @Test
@@ -240,6 +242,10 @@ class SharedFeedUrlTest {
         assertNull(feedSchemeUrl("feeds://file:///etc/passwd"), "another scheme where the host belongs")
         assertNull(feedSchemeUrl("feed://ftp://example.com/rss"), "another scheme where the host belongs")
         assertNull(feedSchemeUrl("feed://file:/etc/passwd"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feed://file///etc/hosts"), "another scheme, its colon dropped")
+        assertNull(feedSchemeUrl("feeds://file///x"), "another scheme, its colon dropped")
+        assertNull(feedSchemeUrl("feed://ftp//h/x"), "another scheme, its colon dropped")
+        assertNull(feedSchemeUrl("feed://example.com:8080//rss"), "a path starting with an empty segment")
         assertNull(feedSchemeUrl("feed://example.com/a b"), "whitespace inside")
         assertNull(feedSchemeUrl("feed:example.com/rss"), "neither // nor an inner scheme")
         assertNull(feedSchemeUrl("feedx://example.com/rss"))

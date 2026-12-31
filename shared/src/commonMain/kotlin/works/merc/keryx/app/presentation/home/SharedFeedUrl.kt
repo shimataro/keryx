@@ -101,7 +101,10 @@ private fun trimmedEnd(text: String, from: Int, runEnd: Int): Int {
  * - `feeds://host/path` yields `https://host/path`.
  *
  * The scheme is matched case-insensitively. A link with no host, with whitespace in it, or wrapping
- * any other scheme — `feed:file:///…` or `feed://file:///…` alike — yields `null`. The result only pre-fills the dialog; nothing is fetched or
+ * any other scheme — `feed:file:///…` or `feed://file:///…` alike — yields `null`. So does one whose host is
+ * followed by `//`: that is another scheme's URL with its colon dropped (`feed://file///…`, which a
+ * component that took `file:` for a host with an empty port can hand over), and no feed's path starts
+ * with an empty segment. The result only pre-fills the dialog; nothing is fetched or
  * subscribed until the user confirms it there.
  */
 fun feedSchemeUrl(uri: String?): String? {
@@ -124,6 +127,8 @@ fun feedSchemeUrl(uri: String?): String? {
     // feed://file:///…: another scheme's URL where a host belongs. Returned bare, the preview would keep
     // its scheme (only a URL without one is given https), so it is refused here like `feed:file:…`.
     if (!hasHost(hostAndPath) || INNER_SCHEME.containsMatchIn(hostAndPath)) return null
+    // feed://file///…: the same, its inner scheme's colon dropped on the way here.
+    if (hostAndPath.substring(authorityEnd(hostAndPath)).startsWith("//")) return null
     return if (secure) "https://$hostAndPath" else hostAndPath
 }
 
@@ -133,6 +138,10 @@ fun feedSchemeUrl(uri: String?): String? {
  * information is not followed by `/`.
  */
 private val INNER_SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.\\-]*:/")
+
+/** Where the authority (host and port) at the start of [hostAndPath] ends: its first `/`, `?` or `#`. */
+private fun authorityEnd(hostAndPath: String): Int =
+    hostAndPath.indexOfFirst { it in "/?#" }.let { if (it < 0) hostAndPath.length else it }
 
 /** Whether [hostAndPath] (what follows `scheme://`) starts with a host rather than ending the authority. */
 private fun hasHost(hostAndPath: String): Boolean = hostAndPath.isNotEmpty() && hostAndPath[0] !in "/?#:@"
