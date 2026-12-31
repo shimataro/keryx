@@ -21,6 +21,11 @@ effort: medium
 were fixed, descriptions that no longer match the code, changelog narrative, and deferred defects
 that a later architecture change has made fixable. This skill finds and resolves all four.
 
+> **Does not work in Plan Mode.** It edits docs and commits. Leave Plan Mode first (Shift+Tab),
+> then run it. If Plan Mode is active when this skill starts, do nothing: say that it needs Plan
+> Mode off, and stop. This does not apply to the Plan Mode the skill enters itself later to
+> present its plan.
+
 ## Translations
 
 Never assume the translations are Japanese only. The locale set is **whatever
@@ -33,8 +38,7 @@ This is `.claude/rules/docs-translation.md`.
 
 ## Step 0 — Guard
 
-1. If Plan Mode is active, stop: Step 3 edits and commits. Tell the user to leave Plan Mode and
-   re-run.
+1. If Plan Mode is active, stop, as the note above says.
 2. Run `git status --porcelain`. If it prints anything, warn and stop (`Working tree not clean`) —
    this clean state is the baseline of `.claude/etc/per-item-commit.md` §1. Also record, at that
    same point, `git branch --show-current` as the run's branch and `git rev-parse HEAD` as the

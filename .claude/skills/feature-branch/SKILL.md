@@ -8,6 +8,10 @@ Commits type and a short summary from the changes itself — they are never pass
 only (optional) argument is the base branch the changes are measured against. On a version branch it
 creates a new feature branch; on an unpushed feature branch it offers to rename it.
 
+> **Does not work in Plan Mode.** It creates or renames a branch. Leave Plan Mode first
+> (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do nothing: say that it
+> needs Plan Mode off, and stop.
+
 ## Step 1 — Check the current branch
 
 ```bash

@@ -37,6 +37,11 @@ context: fork
 > and left out of the approval by default. An agreed target is never silently widened back to the
 > default.
 
+> **Does not work in Plan Mode.** It runs builds and measurements, edits code and commits. Leave
+> Plan Mode first (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do
+> nothing: say that it needs Plan Mode off, and stop. The forked run inherits Plan Mode, so it
+> makes this check itself.
+
 Make Keryx faster **without ever trading away durability, security, or observable
 behavior**. Every change must be justified by a measurement taken before it, and
 confirmed by the same measurement after it. This is the deliberate optimization
@@ -289,6 +294,8 @@ the reader showing an article's header before its body. Remaining headroom:
 ## Steps
 
 ### Step 1 — Establish a green baseline (fork)
+
+First, if Plan Mode is active, return one line saying this skill needs Plan Mode off, and stop.
 
 Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would

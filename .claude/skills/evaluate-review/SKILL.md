@@ -42,6 +42,11 @@ not yet answered by the user (its pending comments) and no review bodies.
 
 ## Usage
 
+> **Does not work in Plan Mode.** It writes a plan file, edits code and commits. Leave Plan Mode
+> first (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do nothing: say
+> that it needs Plan Mode off, and stop. The forked run inherits Plan Mode, so it makes this check
+> itself. This does not apply to the Plan Mode the skill enters itself later to present its plan.
+
 ```text
 /evaluate-review <github-pr-feedback-url> [<github-pr-feedback-url> ...]
 /evaluate-review --continue-unaligned <github-pr-feedback-url> [<github-pr-feedback-url> ...]
@@ -112,6 +117,8 @@ the end of Step 8) if more than one URL was given.
 ## Steps
 
 ### Step 1 — Arguments
+
+First, if Plan Mode is active, return one line saying this skill needs Plan Mode off, and stop.
 
 With no URL, ask the user for one. With several, the fork runs each URL through Steps 2–8.5 as
 its own independent pass, **one at a time, in the order given**. The main conversation then

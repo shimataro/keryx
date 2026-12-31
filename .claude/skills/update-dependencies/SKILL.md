@@ -10,6 +10,10 @@ versions, verify with a full build, then sync the version numbers documented in
 `.claude/CLAUDE.md`. Do NOT adopt Beta / alpha / RC / `-Beta` / `-dev` builds — those
 are out of scope for "latest stable".
 
+> **Does not work in Plan Mode.** It edits the build files and runs the build. Leave Plan Mode
+> first (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do nothing: say
+> that it needs Plan Mode off, and stop.
+
 ## Where versions live
 
 - **`gradle/libs.versions.toml`** — the version catalog (`[versions]`). The main target.

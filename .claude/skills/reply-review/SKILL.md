@@ -13,6 +13,10 @@ to, never resolved: resolving is left to the reviewer.
 
 ## Usage
 
+> **Does not work in Plan Mode.** It saves fetched threads to files and posts replies to GitHub.
+> Leave Plan Mode first (Shift+Tab), then run it. If Plan Mode is active when this skill starts,
+> do nothing: say that it needs Plan Mode off, and stop.
+
 ```text
 /reply-review <github-pr-url>
 ```

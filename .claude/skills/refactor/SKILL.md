@@ -44,6 +44,10 @@ left for the user to commit. This is *refactoring*, not redesign and
 not optimization — if a change alters what the program does, it does not belong
 here.
 
+> **Does not work in Plan Mode.** It runs builds, edits code and commits. Leave Plan Mode first
+> (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do nothing: say that it
+> needs Plan Mode off, and stop. The forked run inherits Plan Mode, so it makes this check itself.
+
 ## Scope
 
 - Argument (`$ARGUMENTS`) is an optional path to narrow the sweep (e.g.
@@ -176,6 +180,8 @@ divider policy, article card style, flat native-feel components, dialog rules).
 ## Steps
 
 ### Step 1 — Establish a green baseline (fork)
+
+First, if Plan Mode is active, return one line saying this skill needs Plan Mode off, and stop.
 
 Check `git status --porcelain` before anything else: if it prints anything,
 warn and stop — proceeding would

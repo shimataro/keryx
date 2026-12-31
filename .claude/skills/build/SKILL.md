@@ -5,6 +5,10 @@ description: Use to verify changes in the Keryx KMP app by running the full buil
 
 Run Keryx KMP's standard build flow in sequence.
 
+> **Does not work in Plan Mode.** It runs the build and writes its outputs. Leave Plan Mode first
+> (Shift+Tab), then run it. If Plan Mode is active when this skill starts, do nothing: say that it
+> needs Plan Mode off, and stop.
+
 ## Steps
 
 1. If any `.sq` file changed, regenerate the SQLDelight interface explicitly first:
