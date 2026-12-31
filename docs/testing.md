@@ -1708,7 +1708,9 @@ device/emulator:
 - Subscribe to an unreachable feed URL, then refresh: the Snackbar's action lands on **that feed's
   article list**, not back on the feed list.
 - With an article open, raise an alert: the Snackbar draws above the reader's `WebView`.
-- The Snackbar does not collide with the navigation bar, with both 3-button and gesture navigation.
+- The Snackbar does not collide with the navigation bar, with both 3-button and gesture navigation,
+  on API 26–29 as well as on a current version. With the search field focused it sits just above the
+  on-screen keyboard, and every key still works.
 - Raise an alert while the settings dialog is open (or the notification shade is pulled down):
   nothing is announced then, and the Snackbar appears once it is closed. If it is instead announced
   and lost underneath, `LocalWindowInfo.isWindowFocused` does not go false for a Compose `Dialog`

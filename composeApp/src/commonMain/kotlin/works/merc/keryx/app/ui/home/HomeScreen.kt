@@ -4,11 +4,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Scaffold
@@ -38,6 +34,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -597,23 +594,7 @@ fun HomeScreen() {
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
 
-    // A plain Scaffold(snackbarHost = ...) composes the SnackbarHost in the same layer as every
-    // other pane content — including the article reader's native WebView, which (like desktop's
-    // heavyweight AWT WebView — see app-architecture.md's "Article Reader") always composites
-    // above ordinary Compose content in the same window. A Popup instead renders through its own
-    // separate window-level layer, the same mechanism KeryxAnchoredPanel/NotificationCenterRow already
-    // rely on to draw above regular content, so the snackbar stays visible with an article open.
-    if (snackbarHostState != null) {
-        Popup(
-            alignment = Alignment.BottomCenter,
-            properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
-        ) {
-            SnackbarHost(
-                snackbarHostState,
-                modifier = Modifier.navigationBarsPadding().padding(bottom = 24.dp),
-            )
-        }
-    }
+    if (snackbarHostState != null) HomeSnackbarPopup(snackbarHostState)
     ForegroundAlertSnackbar(notifVm, snackbarHostState, windowFocused)
 
     if (showAddFeed) {
@@ -676,6 +657,37 @@ internal fun PendingNotificationActionHost(
                 onConfirm = { notifVm.clearPendingAction() },
             )
         is AppNotificationAction.OpenUrl, is AppNotificationAction.ShowSettingsTab -> Unit
+    }
+}
+
+/** The gap between Home's snackbar and whatever sits below it: the window's edge, a system bar or the keyboard. */
+private val SNACKBAR_BOTTOM_GAP = 24.dp
+
+/**
+ * Home's snackbar, above the navigation bar and the on-screen keyboard.
+ *
+ * A plain `Scaffold(snackbarHost = ...)` composes the [SnackbarHost] in the same layer as every
+ * other pane content — including the article reader's native WebView, which (like desktop's
+ * heavyweight AWT WebView — see app-architecture.md's "Article Reader") always composites above
+ * ordinary Compose content in the same window. A [Popup] instead renders through its own separate
+ * window-level layer, so the snackbar stays visible with an article open.
+ *
+ * The bottom inset is read here, in the main window, rather than inside the popup: a popup's window
+ * is not reliably given the insets (on API 26 they are zero there). It moves the popup by `offset`
+ * rather than padding its content, since the popup takes every touch within its bounds and a padded
+ * one would cover the keyboard. Its own composable, so the keyboard's animation recomposes only this.
+ */
+@Composable
+private fun HomeSnackbarPopup(hostState: SnackbarHostState) {
+    val density = LocalDensity.current
+    val bottomInsetPx = WindowInsets.safeDrawing.getBottom(density)
+    val gapPx = with(density) { SNACKBAR_BOTTOM_GAP.roundToPx() }
+    Popup(
+        alignment = Alignment.BottomCenter,
+        offset = IntOffset(0, -(bottomInsetPx + gapPx)),
+        properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
+    ) {
+        SnackbarHost(hostState)
     }
 }
 
