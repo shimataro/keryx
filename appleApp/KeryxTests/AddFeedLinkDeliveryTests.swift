@@ -39,10 +39,10 @@ private final class Harness {
         await waitForHanded(count: count)
     }
 
-    /// Lets any delivery task already started run to its end, so a link that should not be handed
-    /// would have been by the time the test looks.
-    func drainMainActor() async {
-        for _ in 0..<20 { await Task.yield() }
+    /// Waits for any delivery task already started to finish, so a link that should not be handed
+    /// would have been by the time the test looks. Returns at once when none is running.
+    func waitUntilIdle() async {
+        await delivery.slot.task?.value
     }
 
     func waitForHanded(count: Int) async {
@@ -159,7 +159,7 @@ struct AddFeedLinkDeliveryTests {
         // The next activation claims the same undelivered share again.
         harness.delivery.leftFront()
         harness.delivery.offer(.share(share))
-        await harness.drainMainActor()
+        await harness.waitUntilIdle()
 
         #expect(harness.handed == [.share(share), .feedLink(feedLink)], "the feed link stays the latest")
         harness.delivery.linkTaken()
@@ -192,7 +192,7 @@ struct AddFeedLinkDeliveryTests {
         harness.delivery.offer(.feedLink(Harness.linkNamingNoFeed))
 
         await harness.start(thenWaitForHandedCount: 1)
-        await harness.drainMainActor()
+        await harness.waitUntilIdle()
 
         #expect(harness.handed == [.share(share)])
         #expect(harness.delivered.isEmpty, "nothing set aside")
@@ -208,7 +208,7 @@ struct AddFeedLinkDeliveryTests {
         harness.delivery.offer(.feedLink(Harness.linkNamingNoFeed))
         harness.delivery.offer(.share(share))
         await harness.waitForHanded(count: 1)
-        await harness.drainMainActor()
+        await harness.waitUntilIdle()
 
         #expect(harness.handed == [.share(share)], "the share is handed, not set aside")
         #expect(harness.delivered.isEmpty)
@@ -220,7 +220,7 @@ struct AddFeedLinkDeliveryTests {
         await harness.start(thenWaitForHandedCount: 0)
 
         harness.delivery.offer(.feedLink(Harness.linkNamingNoFeed))
-        await harness.drainMainActor()
+        await harness.waitUntilIdle()
         #expect(harness.handed.isEmpty)
 
         harness.delivery.offer(.feedLink(feedLink))
@@ -243,7 +243,7 @@ struct AddFeedLinkDeliveryTests {
 
         // The older share's read failed before; it reads now.
         harness.delivery.offer(.share(older))
-        await harness.drainMainActor()
+        await harness.waitUntilIdle()
 
         #expect(harness.handed == [.share(newer)], "the newer share stays in the SDK")
         #expect(harness.delivered.isEmpty)
@@ -260,7 +260,7 @@ struct AddFeedLinkDeliveryTests {
         harness.delivery.offer(.share(older))
 
         await harness.start(thenWaitForHandedCount: 1)
-        await harness.drainMainActor()
+        await harness.waitUntilIdle()
 
         #expect(harness.handed == [.share(newer)])
         harness.delivery.linkTaken()

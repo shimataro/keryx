@@ -11,7 +11,8 @@ final class DeliveryAfterStart<Value> {
     /// Waits for the start; `false` when it failed.
     private let started: () async -> Bool
     private let deliver: (Value) -> Void
-    private var task: Task<Void, Never>?
+    /// The task waiting for the start, `nil` when none is. Readable so tests can await its end.
+    private(set) var task: Task<Void, Never>?
 
     /// The value waiting for the start. Set to `nil` to drop it.
     var waiting: Value?

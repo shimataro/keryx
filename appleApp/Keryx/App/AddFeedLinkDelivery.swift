@@ -34,7 +34,8 @@ final class AddFeedLinkDelivery {
 
     private let markDelivered: (SharedLinkInbox.Claim) -> Void
     private let holdsFeedLink: (String) -> Bool
-    private var slot: DeliveryAfterStart<Link>!
+    /// Readable so tests can await a hand-over already under way (`slot.task`).
+    private(set) var slot: DeliveryAfterStart<Link>!
     /// Counts the times the app has left the front.
     private var timesLeftFront = 0
     /// `timesLeftFront` when the latest `feed:` link arrived.
