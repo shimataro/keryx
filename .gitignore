@@ -14,6 +14,7 @@
 /appleApp/Local.xcconfig
 /appleApp/Generated-Info.plist
 /appleApp/Generated-Info-MacAppStore.plist
+/appleApp/KeryxShare/Generated-Info.plist
 /appleApp/build/
 xcuserdata/
 DerivedData/

@@ -25,31 +25,49 @@ import works.merc.keryx.app.core.Result
  * with `followRedirects = false` and `expectSuccess = false` so this class can
  * handle status codes explicitly.
  *
- * Follows all redirect codes and guards against redirect loops ([MAX_REDIRECTS]).
+ * Follows all redirect codes and guards against redirect loops ([MAX_REDIRECTS]). Requests only
+ * `http://` and `https://` URLs, a redirect's target included.
  */
 class FeedFetcher(
     private val client: HttpClient,
     private val readTimeoutSeconds: () -> Int = { READ_TIMEOUT_SECONDS_DEFAULT },
 ) {
+    private companion object {
+        /** An `<html` tag or an HTML doctype — a page may leave its `<html>` start tag out; a feed never starts with an HTML doctype. */
+        val HTML_MARKER = Regex("<!doctype\\s+html\\b|<html[\\s>]", RegexOption.IGNORE_CASE)
+
+        /** How much of a body is looked at for an `<html` tag or an HTML doctype: a page's opens within its first few lines. */
+        const val HTML_SNIFF_LENGTH = 4096
+    }
+
     private val permanentRedirects = setOf(301, 308)
     private val temporaryRedirects = setOf(302, 303, 307)
 
+    /**
+     * Fetches [url] as a feed.
+     *
+     * @param requestTimeoutMillis How long each request may take; `null` for the read timeout setting.
+     * @param timeoutRetries How many more times a request that timed out is tried.
+     */
     suspend fun fetch(
         url: String,
         etag: String? = null,
         lastModified: String? = null,
+        requestTimeoutMillis: Long? = null,
+        timeoutRetries: Int = FEED_TIMEOUT_RETRY_COUNT,
     ): Result<FetchedFeed> {
+        val timeoutMillis = requestTimeoutMillis ?: (readTimeoutSeconds() * MILLIS_PER_SECOND)
         var attempt = 0
         while (true) {
             try {
-                return doFetch(url, etag, lastModified, redirectCount = 0, permanentTarget = null)
+                return doFetch(url, etag, lastModified, redirectCount = 0, permanentTarget = null, timeoutMillis)
             } catch (e: CancellationException) {
                 // Coroutine cancellation is not a fetch failure — rethrow so a cancelled refresh
                 // never becomes a bogus FeedFetchException/FeedTimeoutException (and never retries).
                 throw e
             } catch (e: Throwable) {
                 if (isTimeout(e)) {
-                    if (attempt < FEED_TIMEOUT_RETRY_COUNT) {
+                    if (attempt < timeoutRetries) {
                         attempt++
                         continue
                     }
@@ -71,6 +89,7 @@ class FeedFetcher(
      * @param lastModified The previously received last-modified value, if available.
      * @param redirectCount The number of redirects already followed.
      * @param permanentTarget The permanent redirect destination to preserve across requests.
+     * @param timeoutMillis How long each request may take.
      * @return The parsed feed, a not-modified result, or an error describing the failed fetch.
      */
     private suspend fun doFetch(
@@ -79,16 +98,22 @@ class FeedFetcher(
         lastModified: String?,
         redirectCount: Int,
         permanentTarget: String?,
+        timeoutMillis: Long,
     ): Result<FetchedFeed> {
         if (redirectCount > MAX_REDIRECTS) {
             return Result.Err(FeedFetchException("Too many redirects"))
+        }
+        // The URL can come from anyone — a link shared to Keryx, a feed's own redirect — and only an
+        // http(s) one is a feed's address: anything else (file:, ftp:, a custom scheme) is never requested.
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            return Result.Err(FeedFetchException("Unsupported URL scheme"))
         }
 
         val response = try {
             client.get(url) {
                 etag?.let { header("If-None-Match", it) }
                 lastModified?.let { header("If-Modified-Since", it) }
-                timeout { requestTimeoutMillis = readTimeoutSeconds() * MILLIS_PER_SECOND }
+                timeout { requestTimeoutMillis = timeoutMillis }
             }
         } catch (e: CancellationException) {
             throw e
@@ -109,12 +134,12 @@ class FeedFetcher(
             in permanentRedirects -> {
                 val target = resolveLocation(response.headers["location"], url)
                     ?: return Result.Err(FeedFetchException("$status without Location header"))
-                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = target)
+                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = target, timeoutMillis)
             }
             in temporaryRedirects -> {
                 val target = resolveLocation(response.headers["location"], url)
                     ?: return Result.Err(FeedFetchException("$status without Location header"))
-                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = permanentTarget)
+                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = permanentTarget, timeoutMillis)
             }
             410 -> return Result.Err(FeedNotFoundException("Feed is gone", isGone = true))
             404 -> return Result.Err(FeedNotFoundException("Feed not found"))
@@ -130,7 +155,7 @@ class FeedFetcher(
                 return if (candidates.isNotEmpty()) {
                     Result.Err(FeedDiscoveryException(candidates))
                 } else {
-                    Result.Err(FeedParseException("Unknown feed format"))
+                    Result.Err(FeedParseException("Unknown feed format", notAFeed = isHtmlPage(body), pageUrl = url))
                 }
             }
 
@@ -147,6 +172,12 @@ class FeedFetcher(
         val loc = location?.takeIf { it.isNotBlank() } ?: return null
         return UrlResolver.resolve(base, loc) ?: loc
     }
+
+    /**
+     * Whether [body] is an HTML page — an `<html` tag or an HTML doctype near its start — rather than a feed that could not
+     * be read ([FeedParseException.notAFeed]).
+     */
+    private fun isHtmlPage(body: String): Boolean = HTML_MARKER.containsMatchIn(body.take(HTML_SNIFF_LENGTH))
 
     /** The request got no response at all — see [FeedFetchException.noResponse]. */
     private class NoResponseException(cause: Throwable) : Exception(cause)

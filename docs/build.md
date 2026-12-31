@@ -340,6 +340,11 @@ signing (`CODE_SIGN_IDENTITY=-`) cannot produce a runnable sandboxed build, even
 3. `appleApp/Config/Shared.xcconfig` `#include?`s this file, so XcodeGen/Xcode picks it up on the
    next `xcodegen generate` with no other change.
 
+The share extension (`KeryxShare`, `works.merc.keryx.share`) is signed too, with a development profile
+of its own that carries the App Group `group.works.merc.keryx`. Xcode's automatic signing makes it the
+first time the project is built in Xcode; from the command line, the first build needs
+`-allowProvisioningUpdates` to let `xcodebuild` make it.
+
 Without a `Local.xcconfig`, `Shared.xcconfig`'s ad-hoc defaults apply, which compile and link but
 cannot codesign a sandboxed binary. CI skips signing entirely instead (below); neither yields a
 binary you can launch.
@@ -404,7 +409,8 @@ iOS / Mac App Store builds live in [`distribution/app-store/`](../distribution/a
 They are drafts to copy by hand; no build reads them.
 
 CI guards the build settings those materials rely on: `appleApp/Scripts/verify-store-requirements.sh <Keryx.app>`
-fails when the built app lacks the privacy manifest's required-reason declarations, the ATS exception
+fails when the built app, or the share extension embedded in it (each bundle has a privacy manifest of its own), lacks the
+privacy manifest's required-reason declarations, the ATS exception
 (`NSAllowsArbitraryLoads`, with `NSAllowsArbitraryLoadsInWebContent` absent), `ITSAppUsesNonExemptEncryption = NO`, or
 (iOS) the four iPad orientations. The `apple-release-toolchain` job runs it on the iOS Simulator build and on the macOS Release
 archive. With `--mac-app-store` it also fails on Sparkle's Info.plist keys or an embedded `Sparkle.framework`; the job
@@ -1245,12 +1251,21 @@ an error and the job fails before building anything, so `deploy-pages` (which wa
 does not run either: a release never goes out without its macOS package, and never with an unsigned
 one.
 
+**One-time setup.** In developer.apple.com → Identifiers, register the share extension's App ID,
+`works.merc.keryx.share`, next to the app's `works.merc.keryx`, and enable the App Group
+`group.works.merc.keryx` on both. Then create, with the Developer ID Application certificate, a
+**Developer ID** provisioning profile for each of the two App IDs (each includes the App Group), and
+set the secrets below. A release from a commit that has the share extension needs all of this: without
+the extension's App ID, profile and `APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION`, the job fails before
+building (the App Store's two extension profiles are set up under "Publishing to the App Store").
+
 | Secret | Content |
 | --- | --- |
 | `APPLE_DEVELOPER_ID_CERT_P12` | The **Developer ID Application** certificate with its private key, exported as `.p12` and base64-encoded (`base64 -i certificate.p12`) |
 | `APPLE_DEVELOPER_ID_CERT_PASSWORD` | The password the `.p12` was exported with |
 | `APPLE_TEAM_ID` | The 10-character Team ID |
 | `APPLE_PROVISIONING_PROFILE` | The **Developer ID provisioning profile** for `works.merc.keryx`, base64-encoded. The `keychain-access-groups` entitlement is restricted: without a profile that authorizes it the signed app is refused at launch |
+| `APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION` | The Developer ID provisioning profile for the share extension, `works.merc.keryx.share`, base64-encoded. Both App IDs must have the App Group `group.works.merc.keryx` enabled, and both profiles must include it |
 | `APPLE_NOTARY_KEY` | The text of an App Store Connect API key (`AuthKey_<id>.p8`) used by `notarytool`. Lost line breaks (and stray spaces or CRLFs) are restored; a value that is not a private key fails the job at once (the log shows its shape, never its content) |
 | `APPLE_NOTARY_KEY_ID` / `APPLE_NOTARY_ISSUER_ID` | That key's ID and its issuer ID |
 | `SPARKLE_PRIVATE_KEY` | The release EdDSA private key, as exported by Sparkle's `generate_keys -x`. Its public half is `SPARKLE_PUBLIC_ED_KEY` in `appleApp/Config/Shared.xcconfig` |
@@ -1262,10 +1277,10 @@ secrets the other builds use.
 Once configured, the job (scripts under `.github/scripts/`, which can also be run by hand apart from
 the credentials):
 
-1. Imports the certificate into a throwaway keychain, and writes the profile and the notarization key
-   into the runner's temp directory (all removed at the end). The script also installs the profile
-   into Xcode's provisioning-profile directory (as `<uuid>.provisionprofile`) and removes it
-   afterwards, unless the same profile was already there. The notarization key is rebuilt from its
+1. Imports the certificate into a throwaway keychain, and writes the app and share extension profiles
+   and the notarization key into the runner's temp directory (all removed at the end). The script also
+   installs each profile into Xcode's provisioning-profile directory (as `<uuid>.provisionprofile`) and
+   removes it afterwards, unless the same profile was already there. The notarization key is rebuilt from its
    base64 body (`prepare-api-key.sh`) and checked to parse as a private key.
 2. Runs `package-macos-swiftui.sh`. It first asks Apple's notary service for the submission history —
    a read-only call that fails within seconds if the key, its key id or the issuer id is wrong, rather
@@ -1331,8 +1346,8 @@ fails the job — which is why it is best completed in a rehearsal first.
 - The `.p12` must hold both the certificate and its **private key**. Imported into a throwaway
   keychain, it must show up in `security find-identity -v -p codesigning <keychain>` to be usable
   for signing.
-- The certificate inside the provisioning profile must be the one in the `.p12` (compare their
-  SHA-1).
+- The certificate inside each provisioning profile (the app's and the share extension's) must be the
+  one in the `.p12` (compare their SHA-1).
 - Prefer a short ASCII alphanumeric `.p12` password (a few dozen characters at most): very long
   passwords have been seen to fail, for no identified reason. If the certificate will not import or
   sign, re-export it with a shorter password before suspecting anything else.
@@ -1545,8 +1560,8 @@ from `ref`):
    target, so a tag from before the Mac App Store build is refused before anything is built. The
    build job then checks out exactly that commit.
 2. Checks that every secret below is set (`check-release-config.sh`), imports the certificate into a
-   throwaway keychain, and writes the profile and the API key into the runner's temp directory (all
-   removed at the end).
+   throwaway keychain, and writes the app and share extension profiles and the API key into the
+   runner's temp directory (all removed at the end).
 3. `app-store-connect.sh next-build-number` picks the build number: one more than the highest build
    App Store Connect already has for that platform, across all its versions (a workflow run number
    would restart per workflow). Not just that version's: a macOS build must have a higher build
@@ -1594,11 +1609,13 @@ attached build.
    cannot be exported.
 3. developer.apple.com → Profiles: create an iOS **App Store Connect** distribution profile for
    `works.merc.keryx` with that certificate (e.g. "Keryx iOS App Store"; the scripts accept letters,
-   digits, spaces, `.`, `_` and `-` in its name) and download the `.mobileprovision`.
+   digits, spaces, `.`, `_` and `-` in its name) and download the `.mobileprovision`. Create one for the
+   share extension's App ID, `works.merc.keryx.share`, the same way. Both App IDs must have the App Group
+   `group.works.merc.keryx` enabled (see the Developer ID "One-time setup" above).
 4. For the Mac App Store, also create a **Mac Installer Distribution** certificate the same way and
    export it as `.p12`, and create a **Mac App Store Connect** distribution profile for
    `works.merc.keryx` with the Apple Distribution certificate (the same naming rule applies; download
-   the `.provisionprofile`). The Apple Distribution certificate and the API key are shared with iOS.
+   the `.provisionprofile`), and one more for `works.merc.keryx.share`. The Apple Distribution certificate and the API key are shared with iOS.
    macOS must have been added to the app in App Store Connect first; once it has, it cannot be removed
    on its own, since the app becomes a universal purchase.
 5. Set the repository secrets:
@@ -1609,6 +1626,7 @@ attached build.
 | `APPLE_DISTRIBUTION_CERT_PASSWORD` | The password the `.p12` was exported with |
 | `APPLE_APP_STORE_PROVISIONING_PROFILE` | The iOS App Store Connect profile, base64-encoded |
 | `APPLE_MAC_APP_STORE_PROVISIONING_PROFILE` | The Mac App Store Connect profile, base64-encoded (`macos` only) |
+| `APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION` / `APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION` | The same two profiles for the share extension, `works.merc.keryx.share` (the latter `macos` only). As for the Developer ID build, both App IDs carry the App Group `group.works.merc.keryx` |
 | `APPLE_MAC_INSTALLER_CERT_P12` | The Mac Installer Distribution certificate with its private key, as `.p12`, base64-encoded (`macos` only) |
 | `APPLE_MAC_INSTALLER_CERT_PASSWORD` | The password that `.p12` was exported with (`macos` only) |
 | `APP_STORE_CONNECT_KEY` | The text of the App Manager key's `AuthKey_<id>.p8` (line breaks are restored, as for `APPLE_NOTARY_KEY`) |

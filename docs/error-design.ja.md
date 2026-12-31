@@ -96,11 +96,14 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 主なサブクラス:
 
-- 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException`、
+- 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException(notAFeed, pageUrl)`（`notAFeed`:
+  応答が壊れたフィードではなく HTML のページ。`pageUrl`: リダイレクト後のその応答の URL で、追加プレビューはそのサイトを探す）、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
   `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`SendTooLargeException`（`domain/DeltaSync.kt`）: 端末が受け付けるより大きい送信ファイル、`CloudDownloadNotSavedException`: この端末で書き込み、展開、検査ができなかったダウンロード。後の 3 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、
-  `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`。
+  `SyncConflictException`、`SchemaVersionException(localVersion, cloudVersion)`、`NoFeedOnSiteException`（フィードの追加画面の
+  プレビューに、フィードへのリンクのない Web ページが渡され、そのサイトでもフィードが見つからなかった。`ErrorKind.NO_FEED_ON_SITE`
+  で、`FEED_PARSE` の「フィードの形式を解析できませんでした」ではなく、見つからなかったことと、フィードの URL がわかれば直接入力することを伝える）。
 - `message` が後に来るもの: `UpdateException(stage, message)`、`NextcloudServerException(problem, message)`（サインイン前に
   拒否されたサーバーのアドレス。`NextcloudServerProblem` ごとに専用の `ErrorKind`——`NEXTCLOUD_HTTPS_REQUIRED`・
   `NEXTCLOUD_NOT_FOUND`・`NEXTCLOUD_UNREACHABLE`——があり、サーバーのダイアログに表示する）。
@@ -320,6 +323,7 @@ Repository は通知の `text` をデータ（`NotificationText.FeedGone(title)`
 | --- | --- | --- |
 | `FeedTimeoutException` / `FeedFetchException` | ✅\* | ✅\*\*\* |
 | `FeedParseException` | ❌ | ✅\*\*\* |
+| `NoFeedOnSiteException`（フィードの追加画面のプレビューだけ） | ❌ | ❌（フィードの追加画面に表示） |
 | `CloudStorageException` | ✅\*\* | ✅ |
 | `SendTooLargeException` / `CloudDownloadTooLargeException`（端末が受け付けるより大きい同期ファイル） | ❌（同じように失敗するため。通常の同期は引き続き試みる） | ✅ |
 | `CloudStorageFullException`（クラウドストレージの空き容量不足） | ✅\*\*（空きができるまで失敗し続ける。その間も、未送信の変更は outbox に残り失われない） | ✅ |

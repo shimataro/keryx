@@ -50,7 +50,7 @@ struct HomeCommands: Commands {
         // launch out of the menu bar, and items added later do not bring it back.
         CommandGroup(replacing: .newItem) {
             let addItemsEnabled = state?.addItemsEnabled ?? false
-            Button(L("menu_file_add_feed")) { model.sidebarDialogs.isAddingFeed = true }
+            Button(L("menu_file_add_feed")) { model.sidebarDialogs.openAddFeed() }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!addItemsEnabled)
             Button(L("menu_file_add_folder")) { model.sidebarDialogs.isAddingFolder = true }

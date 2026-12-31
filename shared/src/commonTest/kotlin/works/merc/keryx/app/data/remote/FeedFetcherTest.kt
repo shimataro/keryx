@@ -46,6 +46,37 @@ class FeedFetcherTest {
     }
 
     @Test
+    fun aUrlOtherThanHttpOrHttpsIsNeverRequested() = runBlocking {
+        val requested = mutableListOf<String>()
+        val f = fetcherWith { request ->
+            requested += request.url.toString()
+            respond(RSS, HttpStatusCode.OK)
+        }
+
+        for (url in listOf("file:///etc/passwd", "ftp://ex.com/feed", "javascript:alert(1)")) {
+            val r = f.fetch(url)
+            assertIs<Result.Err>(r, url)
+            assertIs<FeedFetchException>(r.exception, url)
+        }
+        assertEquals(emptyList(), requested)
+    }
+
+    @Test
+    fun aRedirectToAUrlOtherThanHttpOrHttpsIsNotFollowed() = runBlocking {
+        val requested = mutableListOf<String>()
+        val f = fetcherWith { request ->
+            requested += request.url.toString()
+            respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "file:///etc/passwd"))
+        }
+
+        val r = f.fetch("https://ex.com/feed")
+
+        assertIs<Result.Err>(r)
+        assertIs<FeedFetchException>(r.exception)
+        assertEquals(listOf("https://ex.com/feed"), requested)
+    }
+
+    @Test
     fun fetchesAndParsesRss() = runBlocking {
         val f = fetcherWith { respond(RSS, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, "etag-1")) }
         val r = f.fetch("https://ex.com/feed")
@@ -217,6 +248,46 @@ class FeedFetcherTest {
         assertIs<Result.Err>(r)
         assertIs<FeedParseException>(r.exception)
         Unit
+    }
+
+    @Test
+    fun onlyAnHtmlPageIsFlaggedAsNotAFeed() = runBlocking {
+        val bodies = mapOf(
+            "/page" to "<!DOCTYPE html>\n<HTML lang=\"en\"><body>no feed here</body></html>",
+            // HTML lets a page leave its <html> start tag out: the doctype alone says it is a page.
+            "/no-html-tag" to "<!doctype html><head><title>Site</title></head><body>No feed</body>",
+            "/no-html-tag-upper" to "<!DOCTYPE HTML>\n<head><title>Site</title></head><body>No feed</body>",
+            "/broken" to "<?xml version=\"1.0\"?><catalog><item>not a feed format</item></catalog>",
+            "/text" to "just some text",
+        )
+        val f = fetcherWith { request -> respond(bodies.getValue(request.url.encodedPath), HttpStatusCode.OK) }
+
+        val notAFeed = bodies.keys.associateWith { path ->
+            val r = f.fetch("https://ex.com$path")
+            assertIs<Result.Err>(r, path)
+            assertIs<FeedParseException>(r.exception, path).notAFeed
+        }
+
+        assertEquals(
+            mapOf("/page" to true, "/no-html-tag" to true, "/no-html-tag-upper" to true, "/broken" to false, "/text" to false),
+            notAFeed,
+        )
+    }
+
+    @Test
+    fun aPageThatIsNoFeedNamesTheUrlItWasFetchedFromAfterRedirects() = runBlocking {
+        val f = fetcherWith { request ->
+            if (request.url.host == "short.example") {
+                respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://site.example/post"))
+            } else {
+                respond("<html><body>no feed here</body></html>", HttpStatusCode.OK)
+            }
+        }
+
+        val r = f.fetch("https://short.example/x")
+
+        assertIs<Result.Err>(r)
+        assertEquals("https://site.example/post", assertIs<FeedParseException>(r.exception).pageUrl)
     }
 
     @Test

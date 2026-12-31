@@ -79,6 +79,26 @@ class SharedFeedUrlTest {
     }
 
     @Test
+    fun aUrlSharedOnItsOwnKeepsPunctuationAtItsEnd() {
+        assertEquals("https://example.com/news/wow!", extractSharedFeedUrl("https://example.com/news/wow!"))
+        assertEquals("https://example.com/feed.", extractSharedFeedUrl("https://example.com/feed."))
+        assertEquals("https://example.com/feed?", extractSharedFeedUrl("https://example.com/feed?"))
+        assertEquals("https://example.com/a)", extractSharedFeedUrl("https://example.com/a)"))
+        assertEquals("https://example.com/feed。", extractSharedFeedUrl("https://example.com/feed。"))
+        assertEquals("https://example.com/news/wow!", extractSharedFeedUrl(" \n https://example.com/news/wow!\n\t"))
+        assertEquals("https://Example.com/Wow!", extractSharedFeedUrl("HTTPS://Example.com/Wow!"))
+    }
+
+    @Test
+    fun aUrlWithAnythingButWhitespaceAroundItIsNotOnItsOwn() {
+        assertEquals("https://example.com/news/wow", extractSharedFeedUrl("Wow https://example.com/news/wow!"))
+        assertEquals("https://example.com/news/wow", extractSharedFeedUrl("https://example.com/news/wow! Wow"))
+        assertEquals("https://example.com/feed", extractSharedFeedUrl("<https://example.com/feed.>"))
+        assertEquals("https://example.com/feed", extractSharedFeedUrl("`https://example.com/feed.`"))
+        assertNull(extractSharedFeedUrl("https://."))
+    }
+
+    @Test
     fun angleBracketsAndQuotesEndTheUrl() {
         assertEquals("https://example.com/feed", extractSharedFeedUrl("<https://example.com/feed>"))
         assertEquals("https://example.com/feed", extractSharedFeedUrl("href=\"https://example.com/feed\" title"))
@@ -132,17 +152,23 @@ class SharedFeedUrlTest {
     fun aHugeRunOfTrailingBracketsIsTrimmedWithoutStalling() {
         assertEquals(
             "https://example.com/feed",
-            extractSharedFeedUrl("https://example.com/feed" + ")".repeat(huge)),
+            extractSharedFeedUrl("see https://example.com/feed" + ")".repeat(huge)),
         )
         assertEquals(
             "https://example.com/(a)",
-            extractSharedFeedUrl("https://example.com/(a" + ")".repeat(huge)),
+            extractSharedFeedUrl("see https://example.com/(a" + ")".repeat(huge)),
         )
     }
 
     @Test
     fun aHugeRunOfTrailingPunctuationIsTrimmedWithoutStalling() {
-        assertEquals("https://example.com/feed", extractSharedFeedUrl("https://example.com/feed" + ".".repeat(huge)))
+        assertEquals("https://example.com/feed", extractSharedFeedUrl("see https://example.com/feed" + ".".repeat(huge)))
+    }
+
+    @Test
+    fun aHugeUrlOnItsOwnIsKeptWholeWithoutStalling() {
+        val url = "https://example.com/feed" + ")".repeat(huge)
+        assertEquals(url, extractSharedFeedUrl(url))
     }
 
     @Test
@@ -162,5 +188,77 @@ class SharedFeedUrlTest {
     fun aHugeInputWithOnlyOneKindOfSchemeStillParses() {
         assertNull(extractSharedFeedUrl("x".repeat(huge)))
         assertEquals("http://a.example/", extractSharedFeedUrl("http://a.example/ " + "ftp://x ".repeat(huge / 8)))
+    }
+
+    // feedSchemeUrl: a feed:/feeds: link the app was opened with.
+
+    @Test
+    fun aFeedLinkWrappingAnHttpUrlYieldsThatUrl() {
+        assertEquals("https://example.com/feed.xml", feedSchemeUrl("feed:https://example.com/feed.xml"))
+        assertEquals("http://example.com/rss", feedSchemeUrl("feed:http://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("feeds:https://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("feed://https://example.com/rss"))
+    }
+
+    @Test
+    fun aFeedLinkNamingOnlyAHostLeavesTheSchemeToThePreview() {
+        assertEquals("example.com/feed.xml?x=1#top", feedSchemeUrl("feed://example.com/feed.xml?x=1#top"))
+        assertEquals("example.com:8080/rss", feedSchemeUrl("feed://example.com:8080/rss"))
+        assertEquals("user:pass@example.com/rss", feedSchemeUrl("feed://user:pass@example.com/rss"))
+        assertEquals("example.com/rss//x", feedSchemeUrl("feed://example.com/rss//x"), "// further along the path")
+        assertEquals("example.com?a=//b", feedSchemeUrl("feed://example.com?a=//b"), "// in the query")
+        assertEquals("[::1]:8080/rss", feedSchemeUrl("feed://[::1]:8080/rss"), "an IPv6 literal with a port")
+        assertEquals("[::1]/rss", feedSchemeUrl("feed://[::1]/rss"), "an IPv6 literal")
+        assertEquals("user:pass@example.com:8080/rss", feedSchemeUrl("feed://user:pass@example.com:8080/rss"))
+    }
+
+    @Test
+    fun aFeedsLinkNamingOnlyAHostIsHttps() {
+        assertEquals("https://example.com/rss", feedSchemeUrl("feeds://example.com/rss"))
+    }
+
+    @Test
+    fun theFeedSchemeIsMatchedCaseInsensitively() {
+        assertEquals("example.com/rss", feedSchemeUrl("FEED://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("Feeds://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("feed:HTTPS://example.com/rss"))
+    }
+
+    @Test
+    fun surroundingWhitespaceOfAFeedLinkIsIgnored() {
+        assertEquals("example.com/rss", feedSchemeUrl("  feed://example.com/rss\n"))
+    }
+
+    @Test
+    fun aFeedLinkWithoutAUsableHttpUrlYieldsNull() {
+        assertNull(feedSchemeUrl(null))
+        assertNull(feedSchemeUrl(""))
+        assertNull(feedSchemeUrl("https://example.com/rss"), "not a feed: link")
+        assertNull(feedSchemeUrl("feed:"))
+        assertNull(feedSchemeUrl("feed://"))
+        assertNull(feedSchemeUrl("feed:///rss"), "no host")
+        assertNull(feedSchemeUrl("feed:https://"), "no host inside")
+        assertNull(feedSchemeUrl("feed:https:///rss"), "no host inside")
+        assertNull(feedSchemeUrl("feed:javascript:alert(1)"), "another scheme inside")
+        assertNull(feedSchemeUrl("feed:file:///etc/passwd"), "another scheme inside")
+        assertNull(feedSchemeUrl("feed://file:///etc/passwd"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feeds://file:///etc/passwd"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feed://ftp://example.com/rss"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feed://file:/etc/passwd"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feed://file///etc/hosts"), "another scheme, its colon dropped")
+        assertNull(feedSchemeUrl("feeds://file///x"), "another scheme, its colon dropped")
+        assertNull(feedSchemeUrl("feed://ftp//h/x"), "another scheme, its colon dropped")
+        assertNull(feedSchemeUrl("feed://example.com:8080//rss"), "a path starting with an empty segment")
+        assertNull(feedSchemeUrl("feed://example.com/a b"), "whitespace inside")
+        assertNull(feedSchemeUrl("feed://javascript:alert(1)"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feeds://javascript:alert(1)"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feed://data:text/html,x"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feed://about:blank"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feed://example.com:/rss"), "an empty port")
+        assertNull(feedSchemeUrl("feed://[::1]:x/rss"), "a port that is not digits")
+        assertNull(feedSchemeUrl("feed://[::1/rss"), "an unclosed IPv6 literal")
+        assertNull(feedSchemeUrl("feed://user@/rss"), "user information with no host")
+        assertNull(feedSchemeUrl("feed:example.com/rss"), "neither // nor an inner scheme")
+        assertNull(feedSchemeUrl("feedx://example.com/rss"))
     }
 }

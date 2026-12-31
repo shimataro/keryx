@@ -435,6 +435,7 @@
     <string name="error_feed_timeout">Fetching the feed timed out</string>
     <string name="error_feed_fetch">Failed to fetch the feed</string>
     <string name="error_feed_parse">Couldn’t parse the feed format</string>
+    <string name="error_no_feed_on_site">No feed found on this site. If you know the feed’s URL, enter it directly.</string>
     <string name="error_cloud_auth">Cloud storage authentication failed</string>
     <string name="error_cloud_storage">Sync failed. Please try again later</string>
     <string name="error_cloud_storage_full">Your cloud storage is full. Free up space there, then sync again. If you can make room for another copy of the sync data, “Reset sync data” also removes what is no longer needed, usually after two months or more</string>
@@ -455,6 +456,9 @@
          result, relative time) reuses the matching Compose <plurals> resource directly instead
          of a fixed-wording key like this one. -->
     <string name="apple_add_feed_partial_result">%1$d succeeded, %2$d failed</string>
+    <string name="apple_share_sent">Sent to Keryx. Open Keryx to see it in “Add feed”.</string>
+    <string name="apple_share_no_link">There’s no link in this to send. Share the page’s URL instead.</string>
+    <string name="apple_share_failed">Couldn’t send this to Keryx. Copy the link, then paste it into “Add feed” in Keryx.</string>
 
     <!-- Apple (SwiftUI) app only — the button that closes the iOS Settings sheet. macOS reaches
          Settings as a window of its own, and Compose's dialog closes through its own controls. -->

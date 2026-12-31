@@ -22,6 +22,7 @@ import works.merc.keryx.app.resources.error_nextcloud_not_found
 import works.merc.keryx.app.resources.error_nextcloud_unreachable
 import works.merc.keryx.app.resources.error_schema_version
 import works.merc.keryx.app.resources.error_sync_conflict
+import works.merc.keryx.app.resources.error_no_feed_on_site
 import works.merc.keryx.app.resources.error_update
 
 /** Maps a [KeryxException] to a localized, user-facing message. */
@@ -37,6 +38,7 @@ internal fun errorMessageResource(kind: ErrorKind): StringResource = when (kind)
     ErrorKind.FEED_TIMEOUT -> Res.string.error_feed_timeout
     ErrorKind.FEED_FETCH -> Res.string.error_feed_fetch
     ErrorKind.FEED_PARSE -> Res.string.error_feed_parse
+    ErrorKind.NO_FEED_ON_SITE -> Res.string.error_no_feed_on_site
     ErrorKind.FEED_GONE -> Res.string.error_feed_gone
     ErrorKind.FEED_NOT_FOUND -> Res.string.error_feed_not_found
     ErrorKind.CLOUD_AUTH -> Res.string.error_cloud_auth

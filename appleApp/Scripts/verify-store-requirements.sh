@@ -64,22 +64,29 @@ has_api_reason() {
     return 1
 }
 
-# Privacy manifest: no tracking, and every required-reason API category the binary uses declared
-# with the reason Keryx uses it for (ITMS-91053).
-if [ ! -f "$manifest" ]; then
-    fail "$platform: PrivacyInfo.xcprivacy is missing from the bundle ($manifest)"
-else
+# Privacy manifest: no tracking, and every required-reason API category the bundle's binary uses
+# declared with the reason Keryx uses it for (ITMS-91053). Reads the expected "category reason" lines
+# from stdin.
+check_manifest() {
+    local manifest="$1" bundle="$2" category reason
+    if [ ! -f "$manifest" ]; then
+        fail "$platform: PrivacyInfo.xcprivacy is missing from the $bundle ($manifest)"
+        cat >/dev/null
+        return
+    fi
     [ "$(read_raw "$manifest" NSPrivacyTracking)" = "false" ] ||
-        fail "$platform: NSPrivacyTracking must be false"
+        fail "$platform: the $bundle's NSPrivacyTracking must be false"
     while read -r category reason; do
         has_api_reason "$manifest" "$category" "$reason" ||
-            fail "$platform: PrivacyInfo.xcprivacy does not declare $category with reason $reason"
-    done <<'EXPECTED'
+            fail "$platform: the $bundle's PrivacyInfo.xcprivacy does not declare $category with reason $reason"
+    done
+}
+
+check_manifest "$manifest" app <<'EXPECTED'
 NSPrivacyAccessedAPICategoryUserDefaults CA92.1
 NSPrivacyAccessedAPICategoryFileTimestamp C617.1
 NSPrivacyAccessedAPICategoryDiskSpace E174.1
 EXPECTED
-fi
 
 # ATS: feeds the user subscribes to may be plain http://. These three keys must stay absent, since
 # the presence of any one makes the OS ignore NSAllowsArbitraryLoads (iOS 10 / macOS 10.12 and later).
@@ -106,6 +113,38 @@ if [ "$platform" = "iOS" ]; then
     done
     [ -n "$(read_json "$info" "UISupportedInterfaceOrientations~iphone")" ] ||
         fail "iOS: UISupportedInterfaceOrientations~iphone is missing"
+fi
+
+# The share extension: embedded, with a privacy manifest of its own, and versioned with the app, which
+# App Store Connect requires of every bundle an upload carries (ITMS-90473).
+if [ "$platform" = "macOS" ]; then
+    appex="$app/Contents/PlugIns/KeryxShare.appex"
+    appex_info="$appex/Contents/Info.plist"
+else
+    appex="$app/PlugIns/KeryxShare.appex"
+    appex_info="$appex/Info.plist"
+fi
+if [ ! -f "$appex_info" ]; then
+    fail "$platform: the share extension is not embedded ($appex)"
+else
+    if [ "$platform" = "macOS" ]; then
+        appex_manifest="$appex/Contents/Resources/PrivacyInfo.xcprivacy"
+    else
+        appex_manifest="$appex/PrivacyInfo.xcprivacy"
+    fi
+    # Its own binary compiles SharedLinkInbox.swift.
+    check_manifest "$appex_manifest" "share extension" <<'EXPECTED'
+NSPrivacyAccessedAPICategoryUserDefaults CA92.1
+NSPrivacyAccessedAPICategoryFileTimestamp C617.1
+EXPECTED
+    [ "$(read_raw "$appex_info" CFBundleIdentifier)" = "works.merc.keryx.share" ] ||
+        fail "$platform: the share extension's bundle identifier must be works.merc.keryx.share"
+    [ "$(read_raw "$appex_info" NSExtension.NSExtensionPointIdentifier)" = "com.apple.share-services" ] ||
+        fail "$platform: the share extension must be a com.apple.share-services extension"
+    for key in CFBundleShortVersionString CFBundleVersion; do
+        [ "$(read_raw "$appex_info" "$key")" = "$(read_raw "$info" "$key")" ] ||
+            fail "$platform: the share extension's $key differs from the app's"
+    done
 fi
 
 if [ "$mac_app_store" = "true" ]; then

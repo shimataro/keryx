@@ -207,4 +207,37 @@ class FeedParserTest {
     fun returnsNullForNonFeedHtml() {
         assertNull(FeedParser.detectAndParse("<html><body>hi</body></html>"))
     }
+
+    @Test
+    fun anHtmlElementWhoseNameMerelyStartsWithAFeedRootIsNotAFeed() {
+        assertNull(FeedParser.detectAndParse("<html><body><feedback-form></feedback-form></body></html>"))
+        assertNull(FeedParser.detectAndParse("<html><body><rss-widget></rss-widget></body></html>"))
+        assertNull(FeedParser.detectAndParse("<html><body><feeds>x</feeds><rssfeed/></body></html>"))
+    }
+
+    @Test
+    fun aFeedRootIsRecognizedWhateverEndsItsName() {
+        val item = "<entry><title>A</title><id>a</id></entry>"
+        assertEquals("T", FeedParser.detectAndParse("<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>T</title>$item</feed>")?.title)
+        assertEquals("T", FeedParser.detectAndParse("<feed><title>T</title>$item</feed>")?.title)
+        assertEquals("T", FeedParser.detectAndParse("<feed\n><title>T</title>$item</feed>")?.title)
+        val channel = "<channel><title>C</title><item><title>I</title><link>https://x.com/1</link></item></channel>"
+        assertEquals("C", FeedParser.detectAndParse("<rss version=\"2.0\">$channel</rss>")?.title)
+        assertEquals("C", FeedParser.detectAndParse("<rss>$channel</rss>")?.title)
+        assertEquals(
+            "C",
+            FeedParser.detectAndParse(
+                "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns=\"http://purl.org/rss/1.0/\">$channel</rdf:RDF>",
+            )?.title,
+        )
+    }
+
+    @Test
+    fun aFeedRootStartingJustInsideTheSniffWindowIsStillRecognized() {
+        val padding = "<!--" + "x".repeat(512 - 4 - 3 - 2) + "-->"
+        val xml = padding + "<rss><channel><title>C</title></channel></rss>"
+        assertEquals(510, xml.indexOf("<rss"))
+        assertEquals("C", FeedParser.detectAndParse(xml)?.title)
+        assertNull(FeedParser.detectAndParse("<!--" + "x".repeat(512) + "--><rss><channel/></rss>"), "past the window")
+    }
 }

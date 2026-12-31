@@ -2,7 +2,9 @@ package works.merc.keryx.app.data.remote
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class UrlResolverTest {
     @Test
@@ -86,5 +88,14 @@ class UrlResolverTest {
         assertEquals("https://example.com/feed", UrlResolver.withDefaultScheme("example.com/feed"))
         assertEquals("https://example.com/feed", UrlResolver.withDefaultScheme("  example.com/feed  "))
         assertEquals("http://example.com/feed", UrlResolver.withDefaultScheme("http://example.com/feed"))
+    }
+
+    @Test
+    fun isTopPageIsOnlyTheQuerylessRoot() {
+        assertTrue(UrlResolver.isTopPage("https://ex.com"))
+        assertTrue(UrlResolver.isTopPage("https://ex.com/"))
+        assertFalse(UrlResolver.isTopPage("https://ex.com/?p=42"), "a query can select an article")
+        assertFalse(UrlResolver.isTopPage("https://ex.com/post"))
+        assertFalse(UrlResolver.isTopPage(""))
     }
 }

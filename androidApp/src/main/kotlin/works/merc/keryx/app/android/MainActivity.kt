@@ -14,13 +14,14 @@ import works.merc.keryx.app.App
 import works.merc.keryx.app.dispatchOAuthCallbackIfPresent
 import works.merc.keryx.app.domain.AppForeground
 import works.merc.keryx.app.domain.SyncRepository
+import works.merc.keryx.app.handleAddFeedLinkIfPresent
 import works.merc.keryx.app.handleOpmlOpenIfPresent
-import works.merc.keryx.app.handleSharedLinkIfPresent
 import works.merc.keryx.app.platform.AndroidAuthorizationHost
 import works.merc.keryx.app.platform.AndroidFilePickerHost
 import works.merc.keryx.app.platform.ExternalAppLaunch
-import works.merc.keryx.app.runAndroidStartupTasks
+import works.merc.keryx.app.presentation.home.IncomingLinkRoute
 import works.merc.keryx.app.presentation.startup.STARTUP_INDICATOR_DELAY_MS
+import works.merc.keryx.app.runAndroidStartupTasks
 
 /**
  * Android's single [ComponentActivity], equivalent to desktop's `Window { App() }` in `main.kt`.
@@ -132,27 +133,31 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Forwards this Activity's current intent to [dispatchOAuthCallbackIfPresent] and
-     * [handleOpmlOpenIfPresent] (the two `ACTION_VIEW` cases `AndroidManifest.xml` declares
-     * intent-filters for), then clears the intent's data if either claimed it; and to
-     * [handleSharedLinkIfPresent] (the `ACTION_SEND` share filter), clearing the action and the
-     * shared text if it claimed the intent. The clear matters
+     * Forwards this Activity's current intent to [handleAddFeedLinkIfPresent] (the `ACTION_SEND` share
+     * filter and the `feed:` / `feeds:` `ACTION_VIEW` filter), clearing the shared text and action or the
+     * link it took; anything else goes to [dispatchOAuthCallbackIfPresent] and [handleOpmlOpenIfPresent]
+     * (the other `ACTION_VIEW` cases `AndroidManifest.xml` declares intent-filters for), and the intent's
+     * data is cleared if one claimed it. The clear matters
      * because a screen rotation recreates the Activity with the *same* [getIntent] object (no new
      * [onNewIntent] call) — without clearing the data, a rotation right after handling one of
      * these would resubmit it. For the OAuth case that's harmless but pointless (nothing is still
      * listening for that `state` by then); for the OPML case it would re-import the same file and
      * duplicate real data, so this clearing is required rather than just a courtesy. For a shared
-     * link it would reopen the Add feed dialog over whatever the user had moved on to.
+     * link or a feed: link it would reopen the Add feed dialog over whatever the user had moved on to.
      */
     private fun dispatchIncomingViewIntent(koin: Koin) {
         val current = intent ?: return
-        if (handleSharedLinkIfPresent(koin, current)) {
-            current.action = null
-            current.removeExtra(Intent.EXTRA_TEXT)
-            return
+        when (handleAddFeedLinkIfPresent(koin, current)) {
+            IncomingLinkRoute.SHARE, IncomingLinkRoute.REPLAYED_SHARE -> {
+                current.action = null
+                current.removeExtra(Intent.EXTRA_TEXT)
+            }
+            IncomingLinkRoute.FEED_LINK, IncomingLinkRoute.REPLAYED_FEED_LINK -> current.data = null
+            IncomingLinkRoute.OTHER -> {
+                val handled = dispatchOAuthCallbackIfPresent(koin, current.data?.toString()) ||
+                    handleOpmlOpenIfPresent(koin, current)
+                if (handled) current.data = null
+            }
         }
-        val handled = dispatchOAuthCallbackIfPresent(koin, current.data?.toString()) ||
-            handleOpmlOpenIfPresent(koin, current)
-        if (handled) current.data = null
     }
 }

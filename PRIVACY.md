@@ -51,6 +51,11 @@ folder inside the app's container), which the OS may clear under storage pressur
 directory above; see "Data retention & deletion" below for how to remove it
 yourself.
 
+On iOS, iPadOS and macOS, a page or link you share to Keryx from another app waits, as the shared text, in a
+folder that only Keryx and its share extension can reach (their App Group container; on macOS
+`~/Library/Group Containers/group.works.merc.keryx`) until Keryx next opens it in the "Add feed" dialog; it is
+then deleted.
+
 Keryx itself does not upload a copy of this data anywhere unless you opt into cloud sync (below).
 Ordinary requests to the feeds you subscribe to are separate; see "Network requests this app
 makes" below.
@@ -184,6 +189,10 @@ developer:
   the background (at roughly the interval you set in Settings, if the system allows it); new-article
   notifications are created on the device itself and no push-notification service is involved.
 - **Each feed's own site/favicon** — to display a small site icon next to the feed.
+- **The address you enter in "Add feed"** — to preview the feed before you subscribe. When that address is
+  neither a feed nor a page linking to one, also the same site's top page and its usual feed addresses
+  (such as `/feed` and `/rss`), to find the site's feed. A link shared to Keryx or a `feed:` link only fills
+  in the address; nothing is fetched until you preview it.
 - **GitHub** (`api.github.com` for an unauthenticated, anonymous release check; `github.com` and
   `*.githubusercontent.com` when you actually download an update) — so the app can tell you when an
   update is available, and fetch it if you choose to install it. No account information, telemetry, or
@@ -230,8 +239,10 @@ contacted.
   favicon cache and the article reader's WebView data), or simply uninstall the app.
   On Android, since these files live in app-private storage you cannot reach
   directly, use uninstall, or Android Settings → Apps → Keryx → Storage → Clear
-  storage (this also clears the app's cache). On iOS and iPadOS, delete the app (this
-  removes its container and cache); because iOS may keep Keychain items after an app is
+  storage (this also clears the app's cache). On macOS, also delete
+  `~/Library/Group Containers/group.works.merc.keryx`, where links shared to Keryx wait (see "Data stored on your
+  device"); deleting the app does not remove it. On iOS and iPadOS, delete the app (this
+  removes its container, its App Group container and cache); because iOS may keep Keychain items after an app is
   deleted, disconnect cloud sync in Settings first: Keryx then attempts to remove the stored
   tokens and, for Dropbox and Google Drive, to revoke them. Keryx cannot confirm that either
   step worked (an expired token, for one, cannot be revoked), so to be certain, also remove

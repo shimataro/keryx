@@ -167,4 +167,124 @@ struct SidebarDialogStateTests {
         state.endRename()
         #expect(state.renamingTarget == nil)
     }
+
+    // MARK: Add feed
+
+    @Test
+    func aPlainOpenOfTheOpenAddFeedSheetKeepsWhatWasTyped() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        #expect(state.isAddingFeed)
+        let token = state.addFeedOpenToken
+
+        state.openAddFeed()
+
+        #expect(state.addFeedOpenToken == token, "the sheet is not rebuilt, so its input stays")
+        #expect(state.addFeedInitialUrl == "")
+    }
+
+    @Test
+    func aLinkHandedInRebuildsTheSheetWithIt() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        let token = state.addFeedOpenToken
+
+        state.openAddFeed(initialUrl: "https://example.com/feed")
+
+        #expect(state.isAddingFeed)
+        #expect(state.addFeedInitialUrl == "https://example.com/feed")
+        #expect(state.addFeedOpenToken != token, "an open sheet starts afresh with the new link")
+    }
+
+    @Test
+    func aPlainOpenAfterALinkStartsEmpty() {
+        let state = SidebarDialogState()
+        state.openAddFeed(initialUrl: "https://example.com/feed")
+        state.isAddingFeed = false
+
+        state.openAddFeed()
+
+        #expect(state.addFeedInitialUrl == "")
+    }
+
+    @Test
+    func aLateSubmitOfASheetALinkReplacedLeavesTheNewSheetOpen() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        let first = state.addFeedOpenToken
+
+        state.openAddFeed(initialUrl: "https://example.com/feed")
+        state.closeAddFeed(openedAs: first)
+
+        #expect(state.isAddingFeed, "the older sheet's submit closes nothing")
+        state.closeAddFeed(openedAs: state.addFeedOpenToken)
+        #expect(!state.isAddingFeed, "the sheet on screen closes on its own submit")
+    }
+
+    @Test
+    func aLateSubmitOfACancelledSheetLeavesAPlainReopenOpen() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        let first = state.addFeedOpenToken
+        state.isAddingFeed = false
+
+        state.openAddFeed()
+
+        #expect(state.addFeedOpenToken != first, "a new presentation has a token of its own")
+        state.closeAddFeed(openedAs: first)
+        #expect(state.isAddingFeed)
+    }
+
+    @Test
+    func onlyOtherSheetsHoldBackALinkForTheAddFeedSheet() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        #expect(!state.isPresentingOtherThanAddFeed, "the Add feed sheet itself takes the link")
+
+        state.isAddingFolder = true
+        #expect(state.isPresentingOtherThanAddFeed)
+        state.isAddingFolder = false
+
+        state.startRename(FeedListRowSelectionTag(tagId: "t1"))
+        #if os(iOS)
+        #expect(state.isPresentingOtherThanAddFeed, "iOS renames in a sheet")
+        #else
+        #expect(!state.isPresentingOtherThanAddFeed, "macOS renames in place")
+        #endif
+    }
+
+    @Test
+    func theNotificationCenterAndTheTagColorPickerHoldBackALinkForTheAddFeedSheet() {
+        let state = SidebarDialogState()
+
+        state.isShowingNotifications = true
+        #expect(state.isPresentingOtherThanAddFeed, "the notification center's popover or sheet")
+        state.isShowingNotifications = false
+
+        state.notificationInfoMessage = "explanation"
+        #expect(state.isPresentingOtherThanAddFeed, "a notification's explanation alert")
+        state.notificationInfoMessage = nil
+
+        state.colorPickerTagId = "t1"
+        #expect(state.isPresentingOtherThanAddFeed, "a tag's color picker popover")
+        state.colorPickerTagId = nil
+
+        #expect(!state.isPresentingOtherThanAddFeed)
+    }
+
+    @Test
+    func theTagColorPickerClosesWhenItsTagIsGone() {
+        let state = SidebarDialogState()
+        state.colorPickerTagId = "t1"
+
+        state.closeColorPickerIfTagGone(tagIds: ["t1", "t2"])
+        #expect(state.colorPickerTagId == "t1", "its tag is still shown")
+
+        state.closeColorPickerIfTagGone(tagIds: ["t2"])
+        #expect(state.colorPickerTagId == nil, "deleted or re-keyed")
+        #expect(!state.isPresentingOtherThanAddFeed, "no longer holds a link back")
+
+        state.closeColorPickerIfTagGone(tagIds: [])
+        #expect(state.colorPickerTagId == nil, "nothing to close stays nothing")
+    }
 }

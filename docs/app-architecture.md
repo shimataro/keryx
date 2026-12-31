@@ -335,7 +335,7 @@ Examples in the code today:
 | Copy article URL (Compose) | `ui/home/ArticleUrlCopier.kt`'s `ArticleUrlCopier.copy` — clipboard, the reader's ✓ pulse and Android's snackbar | The reader's copy button, ⌘/Ctrl+Shift+C, the menu bar and the article row's context menu |
 | Share an article (Compose, Android) | `ui/home/ArticleSharer.kt`'s `ArticleSharer` — `canShare` / `share`, both on `:shared`'s `canShareArticleUrl`, the latter calling the `platform/ShareSheet` expect (Android: `Intent.createChooser` around `ACTION_SEND`). `rememberArticleSharer` returns `null` where `platformSupportsShare` is `false` (desktop), which leaves every route out | The reader's share button and the article row's long-press menu |
 | Swipe an article row | `presentation/home/ArticleSwipeActions.kt`'s `articleSwipeLeadingAction` / `articleSwipeTrailingAction` (which action each edge shows) and `HomeViewModel.performSwipeAction` (which runs it through `setRead` / `setStarred`) | iOS's `.swipeActions` and macOS's table row actions (both through `ArticleSwipeActionStyle`), and Android's `articleRowSwipe` with its TalkBack custom actions |
-| Pre-fill Add feed from outside the app | `ui/navigation/AddFeedRequests.kt` (`request`; latched until Home shows, released by `HomeScreen` alone) | A link shared to Keryx from another Android app (`AndroidSharedLink.kt`, URL picked by `:shared`'s `extractSharedFeedUrl`) |
+| Pre-fill Add feed from outside the app | `:shared`'s `presentation/home/AddFeedRequests.kt` (`requestFromSharedText` / `requestFromFeedLink`; latched until Home shows, each request with an id of its own so the same URL asked for again still reopens the dialog, released by Home alone — Compose's `AddFeedRequestOpener` in `HomeScreen`, SwiftUI's `AddFeedRequestPresenter`, which also waits while another sheet, popover or alert is up), `presentation/home/SharedFeedUrl.kt` (`extractSharedFeedUrl` picks the URL out of shared text, `feedSchemeUrl` out of a `feed:`/`feeds:` link) and `presentation/home/IncomingLink.kt` (`isFeedLinkScheme`, and `incomingLinkRoute`, which tells Android's `MainActivity` whether an intent is a share, a `feed:` link, a replay from the recents list, or something else such as an OPML file) | A link shared to Keryx from another Android app and a `feed:` link opened on Android (`AndroidSharedLink.kt`); on Apple, a link shared through the `KeryxShare` extension (left in `SharedLinkInbox`, handed over by `AppModel.takeSharedLinks` through `KeryxSdk.requestAddFeedFromSharedText`) and a `feed:` link from `onOpenURL` (`KeryxSdk.requestAddFeedFromFeedUrl`) |
 
 **Adding a route to an existing action** means calling its existing handler/predicate. If no shared
 one exists yet — the action's logic still sits inside one route — extract it first, move the other
@@ -2107,7 +2107,8 @@ repo. One target, `Keryx`, covers iOS and the Developer ID macOS build
 `KeryxMacAppStore` is the same macOS app without Sparkle (see "Distribution and coexistence"
 above). Both are built from `project.yml`'s `KeryxApp` target template and add only what is theirs
 alone, so a setting that must not reach the App Store build, such as a `[sdk=macosx*]` entitlements
-override, stays out of the template.
+override, stays out of the template. Both embed `KeryxShare`, the share extension (iOS and macOS, see
+"Links sent to Keryx" below).
 
 ```text
 appleApp/
@@ -2122,6 +2123,7 @@ appleApp/
     Platform/                 L()/LF() string lookup, OAuth session, background refresh, badges, VoiceOver
     Update/                   the Sparkle updater (macOS)
     Resources/                assets, app icon, PrivacyInfo.xcprivacy
+  KeryxShare/                 the share extension: ShareViewController, its entitlements and PrivacyInfo.xcprivacy
   KeryxTests/                 Swift Testing, a standalone (non-hosted) bundle
 ```
 
@@ -2151,6 +2153,34 @@ appleApp/
   cleanly without touching the committed config. CI has no team available, so it builds with
   `CODE_SIGNING_ALLOWED=NO` instead — this compiles and links but never codesigns, so it verifies
   the build only, not a runnable sandboxed app (see `docs/testing.md`).
+- **Links sent to Keryx.** `KeryxShare` (`works.merc.keryx.share`, a `com.apple.share-services`
+  extension) takes a shared web URL, or else shared text, and leaves it as it is in an inbox in the App
+  Group container (`group.works.merc.keryx`, which app and extension both carry):
+  `Keryx/Platform/SharedLinkInbox.swift`, the one file the extension shares with the app besides the
+  `L()` lookup. It links no `KeryxShared` (an extension's memory limit has no room for it) and parses
+  nothing: the app's `:shared` code picks the URL out, as for Android's share. Each share is one file,
+  written under a hidden name and renamed into `Inbox/`. The app claims files by renaming them into
+  `Claimed/`, so a share written while it reads is taken whole or left for the next claim, never lost or
+  taken twice; it shows the latest — by a sequence number each share takes under an exclusive `flock` in
+  the container, not by the clock, which can be set back — and the older ones go with it. The claimed names are recorded as delivered in the app's `UserDefaults` only once Home's
+  `AddFeedRequestPresenter` takes the link, so one claimed before the app ended is claimed again; a
+  delivered file whose deletion fails is never shown again, and its deletion is retried at the next
+  claim. The highest sequence delivered is kept as a mark (`SharedLinks/delivered-sequence` in the container, which a
+  share whose sequence file is lost numbers itself after, and a copy in the app's `UserDefaults`): a share at or below it
+  — an older one whose read failed before a newer one was delivered, say — is deleted as it is claimed rather than shown
+  after the newer one, and a delivered file is deleted only once the container's mark covers it. A share that holds no link (`extractSharedFeedUrl` finds none) is deleted as it is claimed and never
+  replaces one that does; the extension already declines text with no `http(s)://` in it, saying so. The app claims
+  whenever it comes to the front (iOS's `scenePhase == .active`, macOS's
+  `didBecomeActiveNotification`), never on a background launch. A `feed:`/`feeds:` link arrives through
+  `onOpenURL` (`CFBundleURLTypes` in the `KeryxApp` template). Both go through one slot,
+  `App/AddFeedLinkDelivery.swift` (on `App/DeliveryAfterStart.swift`, which waits for the app to start and
+  delivers the latest value once): the newer link replaces the older, except that a share claimed in the same
+  front period (counted by `AppModel.leftFront`) never replaces a `feed:` link, whichever arrived first. A `feed:` link that names no feed (`feedSchemeUrl` finds none) is dropped before the slot, so it never sets a share aside. The "Add feed" sheet hangs on `HomeView`,
+  not the sidebar, so it opens at a compact width with the reader showing; every route opens it through
+  `SidebarDialogState.openAddFeed`, which, like Compose's `HomeScreen`, keeps what was typed on a plain
+  open and starts afresh for a link. The extension is built before the app that embeds it, so its own
+  prebuild generates the String Catalog it compiles (`build-shared.sh` with
+  `KERYX_STRING_CATALOG_ONLY=1`). Signing it takes a profile of its own — see `docs/build.md`.
 - **Where About lives.** macOS shows it as the app menu's About window (`App/AboutView.swift`); iOS has
   no such menu, so Settings carries an About row (`Settings/AboutSettingsPage.swift`) — the version plus
   the website, project page, contact, terms, privacy policy and licenses links, which App Review

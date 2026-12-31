@@ -21,9 +21,9 @@ struct NotificationCenterRow: View {
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
-    @State private var isShowingPopover = false
-    @State private var infoDialogMessage: String?
-    @State private var confirmReset: AppNotification?
+    /// Holds whether the popover and its alerts are up, so the Add feed sheet waits for them
+    /// (`SidebarDialogState.isPresentingOtherThanAddFeed`).
+    let dialogs: SidebarDialogState
     @State private var nowMillis = Date().timeIntervalSince1970 * 1000
 
     // The count capsule's metrics, scaled with the caption text it holds so it grows with Dynamic
@@ -60,7 +60,7 @@ struct NotificationCenterRow: View {
 
     var body: some View {
         Button {
-            isShowingPopover = true
+            dialogs.isShowingNotifications = true
         } label: {
             // Laid out like a sidebar row: the bell, the name, and the count at the trailing edge
             // where the feed rows show their unread counts.
@@ -104,20 +104,20 @@ struct NotificationCenterRow: View {
         // the count.
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .popover(isPresented: $isShowingPopover) {
+        .popover(isPresented: Binding(get: { dialogs.isShowingNotifications }, set: { dialogs.isShowingNotifications = $0 })) {
             popoverContent
         }
-        .alert(L("notification_detail_title"), isPresented: Binding(get: { infoDialogMessage != nil }, set: { if !$0 { infoDialogMessage = nil } })) {
+        .alert(L("notification_detail_title"), isPresented: Binding(get: { dialogs.notificationInfoMessage != nil }, set: { if !$0 { dialogs.notificationInfoMessage = nil } })) {
             Button(L("common_ok")) {}
         } message: {
-            Text(infoDialogMessage ?? "")
+            Text(dialogs.notificationInfoMessage ?? "")
         }
         .alert(
             L("settings_cloud_reset_confirm_title"),
-            isPresented: Binding(get: { confirmReset != nil }, set: { if !$0 { confirmReset = nil } })
+            isPresented: Binding(get: { dialogs.confirmingCloudReset != nil }, set: { if !$0 { dialogs.confirmingCloudReset = nil } })
         ) {
             Button(L("settings_cloud_reset_confirm_action"), role: .destructive) {
-                if let notification = confirmReset {
+                if let notification = dialogs.confirmingCloudReset {
                     home.viewModel.resetCloudData()
                     notifications.dismiss(id: notification.id)
                 }
@@ -128,8 +128,8 @@ struct NotificationCenterRow: View {
         }
         // Refreshes every row's relative timestamp ("5 minutes ago" → "6 minutes ago") while the
         // popover is open, matching Compose's own 60-second tick (`NotificationCenterSheet.kt`).
-        .task(id: isShowingPopover) {
-            guard isShowingPopover else { return }
+        .task(id: dialogs.isShowingNotifications) {
+            guard dialogs.isShowingNotifications else { return }
             while !Task.isCancelled {
                 nowMillis = Date().timeIntervalSince1970 * 1000
                 try? await Task.sleep(for: .seconds(60))
@@ -241,7 +241,7 @@ struct NotificationCenterRow: View {
             rowContent(notification)
             Spacer()
             Button(L("settings_cloud_reset_confirm_action"), role: .destructive) {
-                confirmReset = notification
+                dialogs.confirmingCloudReset = notification
             }
             .buttonStyle(.plain)
             .foregroundStyle(.red)
@@ -311,7 +311,7 @@ struct NotificationCenterRow: View {
         switch onEnum(of: action) {
         case .openUrl(let a):
             openInBrowser(a.url)
-            isShowingPopover = false
+            dialogs.isShowingNotifications = false
         case .showFeedDetail(let a):
             // Selects unconditionally, whether or not the feed is currently in `home.feeds` (a sync
             // merge could still be catching up), through the one shared implementation Compose calls
@@ -320,7 +320,7 @@ struct NotificationCenterRow: View {
             // lands where the selected feed's articles now show.
             Task { @MainActor in await home.showFeedDetail(feedId: a.feedId) }
             focusedPane.wrappedValue = .articleList
-            isShowingPopover = false
+            dialogs.isShowingNotifications = false
             onShowFeed()
         case .showSettingsTab(let a):
             // Selected before opening, so a Settings window that isn't open yet still opens on it.
@@ -330,12 +330,12 @@ struct NotificationCenterRow: View {
             #else
             settingsNavigation.isSheetPresented = true
             #endif
-            isShowingPopover = false
+            dialogs.isShowingNotifications = false
         case .showInfoDialog(let a):
-            infoDialogMessage = infoDialogText(a.detail)
-            isShowingPopover = false
+            dialogs.notificationInfoMessage = infoDialogText(a.detail)
+            dialogs.isShowingNotifications = false
         case .resetCloudData:
-            confirmReset = notification
+            dialogs.confirmingCloudReset = notification
         }
     }
 }

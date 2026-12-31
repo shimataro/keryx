@@ -12,16 +12,38 @@ import works.merc.keryx.app.core.DateTimeParser
  */
 object FeedParser {
 
-    /** Sniffs the format and parses, or returns null if it isn't a known feed. */
+    /** How far into the body (leading whitespace and BOM skipped) a feed's root element must start. */
+    private const val SNIFF_LENGTH = 512
+
+    /**
+     * Room past [SNIFF_LENGTH] for the rest of a root element's name and the character that ends it,
+     * so a marker starting just inside the window is still matched whole.
+     */
+    private const val SNIFF_MARKER_SLACK = 16
+
+    /** An RSS 2.0 or RSS 1.0 (RDF) root element: the name must end at whitespace, `>` or `/`. */
+    private val RSS_ROOT = Regex("<(rss|rdf:RDF)[\\s>/]", RegexOption.IGNORE_CASE)
+
+    /** An Atom root element: the name must end at whitespace, `>` or `/`. */
+    private val ATOM_ROOT = Regex("<feed[\\s>/]", RegexOption.IGNORE_CASE)
+
+    /**
+     * Sniffs the format and parses, or returns null if it isn't a known feed. A root element marker
+     * (`<rss`, `<rdf:RDF`, `<feed`) must start within the first [SNIFF_LENGTH] characters, and its
+     * element name must end there, so an HTML element such as `<feedback-form>` or `<rss-widget>` is
+     * not taken for a feed.
+     */
     fun detectAndParse(body: String): FetchedFeed? {
-        val head = body.trimStart('﻿', ' ', '\n', '\r', '\t').take(512)
+        val head = body.trimStart('﻿', ' ', '\n', '\r', '\t').take(SNIFF_LENGTH + SNIFF_MARKER_SLACK)
         return when {
-            head.contains("<rss", ignoreCase = true) || head.contains("<rdf:RDF", ignoreCase = true) ->
-                parseRss(body)
-            head.contains("<feed", ignoreCase = true) -> parseAtom(body)
+            RSS_ROOT.startsWithin(head) -> parseRss(body)
+            ATOM_ROOT.startsWithin(head) -> parseAtom(body)
             else -> null
         }
     }
+
+    /** Whether this regex's first match in [head] starts within the first [SNIFF_LENGTH] characters. */
+    private fun Regex.startsWithin(head: String): Boolean = find(head)?.let { it.range.first < SNIFF_LENGTH } == true
 
     fun parseRss(body: String): FetchedFeed {
         val doc = Ksoup.parse(html = body, parser = Parser.xmlParser())
