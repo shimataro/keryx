@@ -1711,6 +1711,8 @@ device/emulator:
 - The Snackbar does not collide with the navigation bar, with both 3-button and gesture navigation,
   on API 26–29 as well as on a current version. With the search field focused it sits just above the
   on-screen keyboard, and every key still works.
+- Search results scrolled to the end with the keyboard shown: the last row stops just above the
+  keyboard, on API 26–29 as well as on a current version.
 - Raise an alert while the settings dialog is open (or the notification shade is pulled down):
   nothing is announced then, and the Snackbar appears once it is closed. If it is instead announced
   and lost underneath, `LocalWindowInfo.isWindowFocused` does not go false for a Compose `Dialog`
