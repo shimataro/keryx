@@ -83,6 +83,8 @@ section heading the diff touches and read only that section.
 - Are external exceptions converted to `KeryxException` subclasses at the
   DataSource layer? Do expected errors use `Result<T>`?
 - Are unexpected fatal errors swallowed by `Result<T>` when they should throw?
+- Does the change log a failed DB access and carry on? Read `docs/best-effort-accesses.md` (not in your
+  context): is the access listed there, and does it still meet the criterion? One that is not is a finding.
 - Is a reachable failure left unhandled because it "can't happen in practice" — a `!!`, `first()` or
   `single()` on data a sync merge or a concurrent writer can empty, an `error("unreachable")` on input
   that can arrive, a `catch` that assumes only one exception type? Rarity is not a handled case

@@ -13,6 +13,7 @@ Design documents for Keryx.
 | [build.md](build.md) | Build, packaging, Android APK/AAB, cloud storage API keys, Google Play publishing |
 | [app-architecture.md](app-architecture.md) | App structure, layers, key classes |
 | [error-design.md](error-design.md) | Error design, Result type |
+| [best-effort-accesses.md](best-effort-accesses.md) | DB accesses whose failure is logged rather than thrown |
 | [db-schema.md](db-schema.md) | DB schema, local_settings |
 | [sync-architecture.md](sync-architecture.md) | Sync architecture, merge |
 | [background-update.md](background-update.md) | Background update |

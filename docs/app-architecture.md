@@ -2109,6 +2109,22 @@ above). Both are built from `project.yml`'s `KeryxApp` target template and add o
 alone, so a setting that must not reach the App Store build, such as a `[sdk=macosx*]` entitlements
 override, stays out of the template.
 
+```text
+appleApp/
+  project.yml                 XcodeGen's source of truth
+  Scripts/                    build-shared.sh (prebuild: the XCFramework and the string catalog), verify-store-requirements.sh
+  Config/                     Shared.xcconfig (includes ../Local.xcconfig, which is gitignored)
+  Keryx/
+    App/                      KeryxApp, AppModel (owns KeryxSdk), StartupGate, the startup waiting and failure views
+    Bridge/                   StateFlow -> @Observable adapters
+    Home/                     the feed list, article list and reader
+    Settings/, Setup/         settings tabs, first-run setup
+    Platform/                 L()/LF() string lookup, OAuth session, background refresh, badges, VoiceOver
+    Update/                   the Sparkle updater (macOS)
+    Resources/                assets, app icon, PrivacyInfo.xcprivacy
+  KeryxTests/                 Swift Testing, a standalone (non-hosted) bundle
+```
+
 - **Consuming `:shared`**: `project.yml`'s `dependencies:` links the prebuilt
   `KeryxShared.xcframework` (`embed: false, link: true` — appropriate for a *static* framework,
   which has nothing to embed at runtime). This is XcodeGen's native framework-dependency mechanism,

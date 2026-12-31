@@ -65,6 +65,7 @@ likely to silently rot, since nothing forces it to track additions — spot-chec
 | `.sq` / `.sqm`, a column, a `local_settings` key, a `global_settings` key | `docs/db-schema.md` |
 | `MergeSql`, `SyncRepository`, `DatabaseMerger`, cloud storage, FTS | `docs/sync-architecture.md` |
 | A new `KeryxException`, a notification action, a change in what gets notified | `docs/error-design.md` |
+| A failure newly logged and carried on from instead of thrown (or no longer) | `docs/best-effort-accesses.md` |
 | A feature, a supported format, a platform behavior the user can observe | `docs/external-spec.md` |
 | The background loop, startup tasks, the FTS rebuild gate | `docs/background-update.md` |
 | A test convention or a new kind of test | `docs/testing.md` |

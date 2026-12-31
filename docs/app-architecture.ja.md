@@ -2011,6 +2011,22 @@ SQLDelight・Compose Resources がリポジトリの他の場所で自分のソ�
 ターゲットテンプレート `KeryxApp` から作り、自分だけのものを足す。そのため `[sdk=macosx*]` のエンタイトルメント指定のように
 App Store ビルドへ渡ってはならない設定は、テンプレートに置かない。
 
+```text
+appleApp/
+  project.yml                 XcodeGen の信頼できる唯一の情報源
+  Scripts/                    build-shared.sh（ビルド前処理: XCFramework と文字列カタログ）、verify-store-requirements.sh
+  Config/                     Shared.xcconfig（Git 管理外の ../Local.xcconfig を取り込む）
+  Keryx/
+    App/                      KeryxApp、AppModel（KeryxSdk を持つ）、StartupGate、起動中と起動失敗の画面
+    Bridge/                   StateFlow -> @Observable のアダプター
+    Home/                     フィード一覧・記事一覧・リーダー
+    Settings/, Setup/         設定のタブ、初回セットアップ
+    Platform/                 L()/LF() による文字列の取得、OAuth セッション、バックグラウンド更新、バッジ、VoiceOver
+    Update/                   Sparkle によるアップデート（macOS）
+    Resources/                アセット、アプリアイコン、PrivacyInfo.xcprivacy
+  KeryxTests/                 Swift Testing。単独（non-hosted）のバンドル
+```
+
 - **`:shared` の取り込み**：`project.yml` の `dependencies:` が、あらかじめビルドした
   `KeryxShared.xcframework` をリンクする（`embed: false, link: true`——静的フレームワークには実行時に
   埋め込むものが無いため、これが適切）。これは XcodeGen 本来のフレームワーク依存の仕組みであり、

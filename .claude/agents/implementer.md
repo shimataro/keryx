@@ -29,6 +29,8 @@ you finished.
 - Before adding or modifying Compose UI under `ui/` or SwiftUI under `appleApp/`, read
   `.claude/skills/ui-guidelines/SKILL.md` and the `references/` files its "Where the rest is" table names for the change,
   and follow them.
+- Before writing or changing code that logs a failed DB access (or cleanup) and carries on instead of
+  throwing, read `docs/best-effort-accesses.md`. A new one meets its criterion and is added there.
 
 ## Post-implementation checklist
 

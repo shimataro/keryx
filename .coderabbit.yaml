@@ -164,6 +164,8 @@ knowledge_base:
         applyTo: "{shared,composeApp,testing}/src/**,appleApp/**"
       - files: "docs/error-design.md"
         applyTo: "{shared,composeApp,testing}/src/**"
+      - files: "docs/best-effort-accesses.md"
+        applyTo: "{shared,composeApp,testing}/src/**"
       - files: "docs/db-schema.md"
         applyTo: "{shared,composeApp,testing}/src/**"
       - files: "docs/sync-architecture.md"
