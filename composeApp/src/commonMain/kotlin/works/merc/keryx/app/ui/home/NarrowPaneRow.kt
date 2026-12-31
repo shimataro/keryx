@@ -68,8 +68,8 @@ import kotlin.math.roundToInt
  * anyway.
  *
  * @param visible The panes to show, from [visiblePanes].
- * @param availableWidth The width this row has to divide between [visible] — `HomeScreen`'s own
- *   `BoxWithConstraints` `maxWidth`. Read when more than one pane is shown, and to turn the reader
+ * @param availableWidth The width this row has to divide between [visible] — `HomeScreen`'s
+ *   `contentWidth` (the window minus its horizontal insets). Read when more than one pane is shown, and to turn the reader
  *   back preview's fractional offsets into pixels.
  * @param paneState The [SaveableStateHolder] backing the mechanism above, hoisted (rather than
  *   `remember`ed internally) by `HomeScreen` — outside its `BoxWithConstraints`, alongside

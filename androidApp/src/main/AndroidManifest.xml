@@ -28,10 +28,14 @@
              13-15 into predictive back (16+ already uses it at this targetSdk), which the reader's
              back-to-article-list preview relies on (HomeScreen's PredictiveBackHandler). -->
 
+        <!-- adjustResize: before API 30 the keyboard's height reaches the app's window insets only in
+             this mode. Left unspecified, the system pans the window instead and
+             WindowInsets.ime / safeDrawing stay at zero, so nothing can move clear of the keyboard. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
             <!-- singleTask: the desktop target's equivalent concern is SingleInstanceCoordinator
                  (desktopMain/SingleInstanceCoordinator.kt) — here the OS enforces it natively, so
                  no app-level single-instance code is needed (see app-architecture.md). -->

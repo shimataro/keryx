@@ -47,9 +47,10 @@ import kotlinx.coroutines.flow.drop
  *
  * This is the pane's topmost element at a narrow layout (`SearchListPane`'s own header), and
  * `HomeScreen`'s `Scaffold` draws content edge-to-edge (`contentWindowInsets = WindowInsets(0)`),
- * so — same contract as [KeryxPaneTopBar]'s Android `actual` — this bar must reserve its own top
- * inset rather than rely on a `TopAppBar`'s default (avoided here per this file's own KDoc, above,
- * for the font-scale clipping reason) or an ancestor already having consumed it.
+ * so — same contract as [KeryxPaneTopBar]'s Android `actual` — this bar reserves its own top inset
+ * rather than rely on a `TopAppBar`'s default (avoided here per this file's own KDoc, above, for the
+ * font-scale clipping reason). It resolves to zero where an ancestor has already consumed that inset,
+ * as the article list pane does.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

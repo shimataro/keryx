@@ -139,19 +139,23 @@ internal fun dualPaneArticleListWidth(availableWidth: Dp): Dp =
 
 /**
  * The width of the narrow layouts' feed-list `ModalDrawerSheet`, given the [availableWidth] of the
- * home screen.
+ * home screen (inside its horizontal insets).
  *
  * It leaves [endInset] uncovered on the end side so the scrim (and with it a tap-to-close target)
  * stays visible, and never grows past [maxWidth] — Material 3's own drawer maximum
  * ([DrawerDefaults.MaximumDrawerWidth], 360dp), which an explicit `Modifier.width` on the sheet
  * would otherwise override, stretching the drawer across most of a tablet-width screen. Never
  * negative, for a degenerate width narrower than the inset itself.
+ *
+ * [startInset] is the part of the sheet that lies under a side navigation bar or display cutout. It
+ * is added after the cap, so the sheet's content keeps the same width with or without one.
  */
 internal fun drawerSheetWidth(
     availableWidth: Dp,
     endInset: Dp = DRAWER_SHEET_END_INSET.dp,
     maxWidth: Dp = DrawerDefaults.MaximumDrawerWidth,
-): Dp = (availableWidth - endInset).coerceIn(0.dp, maxWidth)
+    startInset: Dp = 0.dp,
+): Dp = (availableWidth - endInset).coerceIn(0.dp, maxWidth) + startInset
 
 /**
  * The panes to render for [layout], given the navigation stack's current [depth] (1..3, see

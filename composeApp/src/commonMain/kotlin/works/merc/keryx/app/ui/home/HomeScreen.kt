@@ -4,13 +4,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -39,6 +34,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -193,7 +189,7 @@ fun HomeScreen() {
     // and let typed letters/left-right/arrows reach it (they'd otherwise be swallowed by
     // homeKeyboardShortcuts) — ↓/↑ are the one exception; see KeyboardNav.kt's own KDoc.
     val textInputFocused = focusedTextInput != null
-    // Hoists the value of `paneLayoutFor(maxWidth)` from the `BoxWithConstraints` scope below so
+    // Hoists the value of `paneLayoutFor(contentWidth)` from the `BoxWithConstraints` scope below so
     // that code outside that scope — `focusSearch()`, `goBack()`, keyboard shortcuts, and
     // `PendingNotificationActionHost` — can read the current layout. Initialized to Triple so
     // desktop is already correct on the very first frame, before `BoxWithConstraints` has measured
@@ -390,17 +386,18 @@ fun HomeScreen() {
     }
 
     // contentWindowInsets = WindowInsets(0): each pane applies its own inset instead of one
-    // consumed here — see KeryxPaneTopBar's Android `actual` (top), FeedListPane's and
-    // ArticleListPane's LazyColumn `contentPadding` (bottom), and the horizontal inset applied to
-    // this root Box below. This is what lets a narrow layout's modal navigation drawer scrim
-    // reach all the way to the status/navigation bars instead of stopping at this padding's edge.
+    // consumed here — see KeryxPaneTopBar's Android `actual` and ArticleListPaneContent (top),
+    // FeedListPane's footer and ArticleListPane's LazyColumn `contentPadding` (bottom), and
+    // TriplePaneContent / NarrowPaneContent (horizontal). This is what lets a narrow layout's modal
+    // navigation drawer span the whole window: its scrim reaches every edge, and the closed sheet
+    // rests off-screen instead of showing in the strip beside a cutout or navigation bar.
     Scaffold(contentWindowInsets = WindowInsets(0)) { _ ->
         CompositionLocalProvider(
             LocalSnackbarHostState provides snackbarHostState,
             LocalFallbackReaderScrollHost provides fallbackReaderScrollHost,
         ) {
             Box(
-                Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).fillMaxSize()
+                Modifier.fillMaxSize()
                     .focusRequester(focusRequester)
                     .focusable()
                     .homeKeyboardShortcuts(
@@ -476,7 +473,10 @@ fun HomeScreen() {
                 // easy to add a new branch later and forget it.
                 CompositionLocalProvider(LocalKeyboardEngaged provides keyboardEngaged) {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val layout = paneLayoutFor(maxWidth)
+                        // The width the panes really have: the window minus the horizontal insets
+                        // the pane contents below apply (zero on desktop).
+                        val contentWidth = (maxWidth - horizontalSafeInsets().total).coerceAtLeast(0.dp)
+                        val layout = paneLayoutFor(contentWidth)
                         LaunchedEffect(layout) {
                             paneLayout = layout
                             // At Triple, FeedListPane's own field is permanent, so the bar is always
@@ -486,14 +486,14 @@ fun HomeScreen() {
                             vm.setSearchBarVisible(layout == PaneLayout.Triple || vm.searchQuery.value.isNotEmpty())
                         }
                         // Clamps focusedPane for a narrow layout exactly once, on the first frame with a
-                        // real (post-layout) width — a transient pre-layout frame reports maxWidth == 0.dp,
+                        // real (post-layout) width — a transient pre-layout frame reports a width of 0.dp,
                         // which paneLayoutFor resolves to Single regardless of the eventual layout, and
                         // clamping against that would misfire even on desktop. See initialPaneFor's own
                         // KDoc for why restoring straight into ArticleDetail at a narrow layout is wrong;
-                        // this effect fires whenever maxWidth changes, but the body is gated by
+                        // this effect fires whenever contentWidth changes, but the body is gated by
                         // initialPaneClamped so it only runs once per composition instance.
-                        LaunchedEffect(maxWidth) {
-                            if (!initialPaneClamped && maxWidth > 0.dp) {
+                        LaunchedEffect(contentWidth) {
+                            if (!initialPaneClamped && contentWidth > 0.dp) {
                                 initialPaneClamped = true
                                 val clamped = initialPaneFor(layout, focusedPane)
                                 if (clamped != focusedPane) setFocusedPane(clamped)
@@ -539,7 +539,7 @@ fun HomeScreen() {
                                 vm = vm,
                                 layoutVm = layoutVm,
                                 notifVm = notifVm,
-                                maxWidth = maxWidth,
+                                contentWidth = contentWidth,
                                 feedListPaneWidth = feedListPaneWidth,
                                 articleListPaneWidth = articleListPaneWidth,
                                 keyboardPane = keyboardPane,
@@ -559,7 +559,7 @@ fun HomeScreen() {
                                 vm = vm,
                                 notifVm = notifVm,
                                 layout = layout,
-                                maxWidth = maxWidth,
+                                contentWidth = contentWidth,
                                 focusedPane = focusedPane,
                                 drawerState = drawerState,
                                 paneState = paneState,
@@ -594,23 +594,7 @@ fun HomeScreen() {
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
     }
 
-    // A plain Scaffold(snackbarHost = ...) composes the SnackbarHost in the same layer as every
-    // other pane content — including the article reader's native WebView, which (like desktop's
-    // heavyweight AWT WebView — see app-architecture.md's "Article Reader") always composites
-    // above ordinary Compose content in the same window. A Popup instead renders through its own
-    // separate window-level layer, the same mechanism KeryxAnchoredPanel/NotificationCenterRow already
-    // rely on to draw above regular content, so the snackbar stays visible with an article open.
-    if (snackbarHostState != null) {
-        Popup(
-            alignment = Alignment.BottomCenter,
-            properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
-        ) {
-            SnackbarHost(
-                snackbarHostState,
-                modifier = Modifier.navigationBarsPadding().padding(bottom = 24.dp),
-            )
-        }
-    }
+    if (snackbarHostState != null) HomeSnackbarPopup(snackbarHostState)
     ForegroundAlertSnackbar(notifVm, snackbarHostState, windowFocused)
 
     if (showAddFeed) {
@@ -673,6 +657,37 @@ internal fun PendingNotificationActionHost(
                 onConfirm = { notifVm.clearPendingAction() },
             )
         is AppNotificationAction.OpenUrl, is AppNotificationAction.ShowSettingsTab -> Unit
+    }
+}
+
+/** The gap between Home's snackbar and whatever sits below it: the window's edge, a system bar or the keyboard. */
+private val SNACKBAR_BOTTOM_GAP = 24.dp
+
+/**
+ * Home's snackbar, above the navigation bar and the on-screen keyboard.
+ *
+ * A plain `Scaffold(snackbarHost = ...)` composes the [SnackbarHost] in the same layer as every
+ * other pane content — including the article reader's native WebView, which (like desktop's
+ * heavyweight AWT WebView — see app-architecture.md's "Article Reader") always composites above
+ * ordinary Compose content in the same window. A [Popup] instead renders through its own separate
+ * window-level layer, so the snackbar stays visible with an article open.
+ *
+ * The bottom inset is read here, in the main window, rather than inside the popup: a popup's window
+ * is not reliably given the insets (on API 26 they are zero there). It moves the popup by `offset`
+ * rather than padding its content, since the popup takes every touch within its bounds and a padded
+ * one would cover the keyboard. Its own composable, so the keyboard's animation recomposes only this.
+ */
+@Composable
+private fun HomeSnackbarPopup(hostState: SnackbarHostState) {
+    val density = LocalDensity.current
+    val bottomInsetPx = WindowInsets.safeDrawing.getBottom(density)
+    val gapPx = with(density) { SNACKBAR_BOTTOM_GAP.roundToPx() }
+    Popup(
+        alignment = Alignment.BottomCenter,
+        offset = IntOffset(0, -(bottomInsetPx + gapPx)),
+        properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
+    ) {
+        SnackbarHost(hostState)
     }
 }
 

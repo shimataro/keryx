@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -826,7 +828,12 @@ internal fun ArticleListPaneContent(
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .fillMaxSize()
             .paneActivation(onActivated)
-            .nativeContextMenu(items = { emptyList() }, onOpen = onActivated),
+            .nativeContextMenu(items = { emptyList() }, onOpen = onActivated)
+            // The pane, not its header, clears the status bar on Android's edge-to-edge layout: which
+            // header sits topmost differs by layout (title row, expanded search bar, or just the
+            // controls row at PaneLayout.Triple). Consumed here, so a header's own top inset resolves
+            // to zero. After the background, so the pane's tone still reaches behind the status bar.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
     ) {
         header?.invoke()
         ArticleListTopBar(
@@ -875,11 +882,15 @@ internal fun ArticleListPaneContent(
                 val rowMetrics = rememberArticleRowMetrics()
                 val rowStrings = rememberArticleRowStrings()
                 // contentPadding's bottom clears the navigation bar on Android's edge-to-edge
-                // layout (see HomeScreen's Scaffold); zero on desktop (WindowInsets.safeDrawing).
+                // layout (see HomeScreen's Scaffold); zero on desktop (WindowInsets.safeDrawing). The
+                // keyboard is left out: the Box's imePadding() already ends the list above it, and
+                // asPaddingValues() ignores what an ancestor consumed, so counting it again would let
+                // the last row scroll right out of view.
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     state = listState,
-                    contentPadding = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).asPaddingValues(),
+                    contentPadding = WindowInsets.safeDrawing.exclude(WindowInsets.ime)
+                        .only(WindowInsetsSides.Bottom).asPaddingValues(),
                 ) {
                     items(articles, key = { it.id }) { article ->
                         // Kept across the row's recompositions (a selection change re-runs every

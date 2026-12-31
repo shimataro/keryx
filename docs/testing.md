@@ -1166,7 +1166,12 @@ on a device or emulator:
 - The drawer's header shows "Keryx" and its footer shows a "Settings" row that opens Settings; with
   many feeds, the footer stays fixed and does not scroll away.
 - Edge-to-edge: the scrim reaches the status/navigation bars; no pane's top bar or list bottom is
-  cut off by a system bar.
+  cut off by a system bar. Check `PaneLayout.Triple` too (a tablet, or a large phone in landscape):
+  the article list's controls row must sit below the status bar, like the other two panes' bars.
+- Edge-to-edge at `PaneLayout.Dual` in landscape, in both directions, so that a display cutout or the
+  3-button navigation bar is on the **left**: with the drawer closed, nothing of it shows in the strip
+  at the left edge, also right after rotating; open, its scrim reaches both side edges and its rows
+  clear the cutout.
 - Raise a sync error while the drawer is open: the Snackbar still appears above the drawer.
 - Rotating through Single ⇄ Dual ⇄ Triple preserves scroll position and the article being read.
 - **No feeds yet**: clear app data and finish Setup as "local only" — Home appears with the drawer
@@ -1703,7 +1708,11 @@ device/emulator:
 - Subscribe to an unreachable feed URL, then refresh: the Snackbar's action lands on **that feed's
   article list**, not back on the feed list.
 - With an article open, raise an alert: the Snackbar draws above the reader's `WebView`.
-- The Snackbar does not collide with the navigation bar, with both 3-button and gesture navigation.
+- The Snackbar does not collide with the navigation bar, with both 3-button and gesture navigation,
+  on API 26–29 as well as on a current version. With the search field focused it sits just above the
+  on-screen keyboard, and every key still works.
+- Search results scrolled to the end with the keyboard shown: the last row stops just above the
+  keyboard, on API 26–29 as well as on a current version.
 - Raise an alert while the settings dialog is open (or the notification shade is pulled down):
   nothing is announced then, and the Snackbar appears once it is closed. If it is instead announced
   and lost underneath, `LocalWindowInfo.isWindowFocused` does not go false for a Compose `Dialog`

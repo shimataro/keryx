@@ -237,6 +237,12 @@ class HomePaneLayoutTest {
     }
 
     @Test
+    fun drawerSheetWidthAddsTheStartInsetAfterTheCap() {
+        assertEquals((360 - DRAWER_SHEET_END_INSET + 52).dp, drawerSheetWidth(360.dp, startInset = 52.dp))
+        assertEquals((360 + 52).dp, drawerSheetWidth(840.dp, startInset = 52.dp))
+    }
+
+    @Test
     fun drawerSheetWidthHonorsExplicitInsetAndCap() {
         assertEquals(200.dp, drawerSheetWidth(300.dp, endInset = 100.dp, maxWidth = 250.dp))
         assertEquals(250.dp, drawerSheetWidth(500.dp, endInset = 100.dp, maxWidth = 250.dp))
