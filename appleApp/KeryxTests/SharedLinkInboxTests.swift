@@ -155,6 +155,30 @@ struct SharedLinkInboxTests {
     }
 
     @Test
+    func theSequenceLockIsHeldUntilTheShareIsInTheInbox() throws {
+        defer { cleanUp() }
+        var writer = inbox()
+        let lockPath = writer.sequenceLock.path
+        var lockedWhilePublishing: Bool?
+        // Another extension process taking its number now must wait until this share is in Inbox/;
+        // otherwise it could be renamed, claimed and delivered first with the later number.
+        writer.beforePublish = {
+            let descriptor = open(lockPath, O_RDWR | O_CLOEXEC)
+            defer { close(descriptor) }
+            let acquired = flock(descriptor, LOCK_EX | LOCK_NB) == 0
+            if acquired { flock(descriptor, LOCK_UN) }
+            lockedWhilePublishing = !acquired
+        }
+
+        try writer.write(text: "https://example.com/post")
+
+        #expect(lockedWhilePublishing == true)
+        let descriptor = open(lockPath, O_RDWR | O_CLOEXEC)
+        defer { close(descriptor) }
+        #expect(flock(descriptor, LOCK_EX | LOCK_NB) == 0, "released once the share is in place")
+    }
+
+    @Test
     func anUnreadableFileIsDroppedAndTheRestStillDelivered() throws {
         defer { cleanUp() }
         let box = inbox()

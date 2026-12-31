@@ -17,7 +17,7 @@ import os
 /// by the next one. A delivered file whose deletion fails is remembered in `UserDefaults` and never
 /// delivered again; its deletion is retried instead.
 ///
-/// "Latest" is by a sequence number every share takes under a file lock (`nextSequence`), not by the
+/// "Latest" is by a sequence number every share takes under a file lock (`write`), not by the
 /// clock, so a clock set back between two shares still leaves the later one shown.
 ///
 /// Foundation only: the share extension compiles this file too and links nothing else of the app's.
@@ -51,6 +51,9 @@ struct SharedLinkInbox {
     let defaults: UserDefaults
     var now: () -> Date = Date.init
     /// Test hook: runs just before a file is claimed, to force a share arriving at that moment.
+    /// Test hook: runs in `write` once the sequence number is taken, just before the file is renamed
+    /// into `Inbox/`.
+    var beforePublish: (() -> Void)?
     var beforeClaim: ((String) -> Void)?
     /// Test hook: deletes a claimed file (`FileManager.removeItem` unless replaced).
     var removeItem: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
@@ -83,27 +86,37 @@ struct SharedLinkInbox {
 
     /// Leaves `text` for the app (the share extension's one job). Written to a hidden temporary name
     /// and renamed into place, so the app only ever sees a whole file.
+    ///
+    /// Taking the sequence number and renaming the file into `Inbox/` both happen under the one
+    /// exclusive `flock` (`withSequenceLock`). Released in between, a share taking its number later
+    /// could be renamed — and claimed and delivered — before this one, which would then turn up as the
+    /// latest with the older number. Held throughout, a share visible to the app always has a smaller
+    /// number than any share taken after it.
     func write(text: String) throws {
         try FileManager.default.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
         let name = UUID().uuidString
-        let data = try JSONEncoder().encode(Entry(text: text, sequence: try nextSequence(), sharedAt: now()))
         let temporary = inboxDirectory.appendingPathComponent(Self.temporaryPrefix + name)
-        try data.write(to: temporary)
-        do {
-            try FileManager.default.moveItem(
-                at: temporary, to: inboxDirectory.appendingPathComponent(name).appendingPathExtension(Self.fileExtension)
-            )
-        } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
+        try withSequenceLock {
+            let sequence = lastSequence() + 1
+            try Data(String(sequence).utf8).write(to: sequenceFile, options: .atomic)
+            let data = try JSONEncoder().encode(Entry(text: text, sequence: sequence, sharedAt: now()))
+            try data.write(to: temporary)
+            beforePublish?()
+            do {
+                try FileManager.default.moveItem(
+                    at: temporary, to: inboxDirectory.appendingPathComponent(name).appendingPathExtension(Self.fileExtension)
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
         }
     }
 
-    /// Takes the next sequence number. Each share runs in an extension process of its own, so the
-    /// read-increment-write is held under an exclusive `flock`, which the system releases should the
-    /// process die holding it. The number is taken before the file is renamed into `Inbox/`, so a
-    /// share visible to the app always has a smaller number than any share taken after it.
-    private func nextSequence() throws -> UInt64 {
+    /// Runs `body` holding an exclusive `flock` on `sequenceLock`. Each share runs in an extension
+    /// process of its own, so this is what serializes them; the system releases the lock should the
+    /// process die holding it.
+    private func withSequenceLock(_ body: () throws -> Void) throws {
         let descriptor = open(sequenceLock.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(descriptor) }
@@ -111,9 +124,7 @@ struct SharedLinkInbox {
             guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
         defer { flock(descriptor, LOCK_UN) }
-        let next = lastSequence() + 1
-        try Data(String(next).utf8).write(to: sequenceFile, options: .atomic)
-        return next
+        try body()
     }
 
     /// The last number taken. The file is only ever replaced whole, so it is missing (no share yet) or
