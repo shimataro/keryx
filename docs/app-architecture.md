@@ -2123,7 +2123,7 @@ appleApp/
     Platform/                 L()/LF() string lookup, OAuth session, background refresh, badges, VoiceOver
     Update/                   the Sparkle updater (macOS)
     Resources/                assets, app icon, PrivacyInfo.xcprivacy
-  KeryxShare/                 the share extension: ShareViewController, its entitlements
+  KeryxShare/                 the share extension: ShareViewController, its entitlements and PrivacyInfo.xcprivacy
   KeryxTests/                 Swift Testing, a standalone (non-hosted) bundle
 ```
 

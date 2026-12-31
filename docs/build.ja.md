@@ -402,7 +402,8 @@ iOS / Mac App Store 版の掲載文、App Store Connect への回答、審査メ
 ビルドからは参照されない。
 
 これらの資料が前提とするビルド設定は CI が守る。`appleApp/Scripts/verify-store-requirements.sh <Keryx.app>` は、
-ビルドしたアプリにプライバシーマニフェストの Required Reason API の宣言、ATS の例外（`NSAllowsArbitraryLoads`。
+ビルドしたアプリ、またはそこに埋め込まれた共有拡張（バンドルごとにプライバシーマニフェストを持つ）に、プライバシーマニフェストの
+Required Reason API の宣言、ATS の例外（`NSAllowsArbitraryLoads`。
 `NSAllowsArbitraryLoadsInWebContent` は無いこと）、`ITSAppUsesNonExemptEncryption = NO`、（iOS では）iPad の 4 方向が
 そろっていなければ失敗する。`apple-release-toolchain` ジョブが、iOS シミュレーター向けのビルドと macOS の Release アーカイブに対して実行する。
 `--mac-app-store` を付けると、Sparkle の Info.plist キーや埋め込まれた `Sparkle.framework` があっても失敗する。同ジョブは

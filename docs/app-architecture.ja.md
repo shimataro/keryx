@@ -2025,7 +2025,7 @@ appleApp/
     Platform/                 L()/LF() による文字列の取得、OAuth セッション、バックグラウンド更新、バッジ、VoiceOver
     Update/                   Sparkle によるアップデート（macOS）
     Resources/                アセット、アプリアイコン、PrivacyInfo.xcprivacy
-  KeryxShare/                 共有拡張: ShareViewController とそのエンタイトルメント
+  KeryxShare/                 共有拡張: ShareViewController と、そのエンタイトルメントと PrivacyInfo.xcprivacy
   KeryxTests/                 Swift Testing。単独（non-hosted）のバンドル
 ```
 

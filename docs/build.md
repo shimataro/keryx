@@ -409,7 +409,8 @@ iOS / Mac App Store builds live in [`distribution/app-store/`](../distribution/a
 They are drafts to copy by hand; no build reads them.
 
 CI guards the build settings those materials rely on: `appleApp/Scripts/verify-store-requirements.sh <Keryx.app>`
-fails when the built app lacks the privacy manifest's required-reason declarations, the ATS exception
+fails when the built app, or the share extension embedded in it (each bundle has a privacy manifest of its own), lacks the
+privacy manifest's required-reason declarations, the ATS exception
 (`NSAllowsArbitraryLoads`, with `NSAllowsArbitraryLoadsInWebContent` absent), `ITSAppUsesNonExemptEncryption = NO`, or
 (iOS) the four iPad orientations. The `apple-release-toolchain` job runs it on the iOS Simulator build and on the macOS Release
 archive. With `--mac-app-store` it also fails on Sparkle's Info.plist keys or an embedded `Sparkle.framework`; the job
