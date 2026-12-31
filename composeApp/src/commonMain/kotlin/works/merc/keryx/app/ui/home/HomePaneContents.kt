@@ -1,8 +1,18 @@
 package works.merc.keryx.app.ui.home
 
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -11,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +30,26 @@ import works.merc.keryx.app.core.DETAIL_PANE_MIN_WIDTH
 import works.merc.keryx.app.core.PANE_DIVIDER_WIDTH
 import works.merc.keryx.app.domain.ArticleListRow
 import works.merc.keryx.app.presentation.home.HomeViewModel
+
+/** The horizontal insets (side navigation bar, display cutout) the panes keep clear of. Zero on desktop. */
+private val horizontalSafeDrawing: WindowInsets
+    @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+
+/** [horizontalSafeDrawing] measured in dp. */
+internal data class HorizontalInsets(val start: Dp, val end: Dp) {
+    val total: Dp get() = start + end
+}
+
+/**
+ * The widths of the insets [TriplePaneContent] and [NarrowPaneContent] apply around their panes, for
+ * [HomeScreen] to subtract before it picks a [PaneLayout].
+ */
+@Composable
+internal fun horizontalSafeInsets(): HorizontalInsets {
+    val padding = horizontalSafeDrawing.asPaddingValues()
+    val direction = LocalLayoutDirection.current
+    return HorizontalInsets(padding.calculateStartPadding(direction), padding.calculateEndPadding(direction))
+}
 
 /**
  * [HomeScreen]'s [PaneLayout.Triple] branch: the feed list, article list and reader side by side,
@@ -31,7 +62,7 @@ internal fun TriplePaneContent(
     vm: HomeViewModel,
     layoutVm: HomeLayoutViewModel,
     notifVm: NotificationCenterViewModel,
-    maxWidth: Dp,
+    contentWidth: Dp,
     feedListPaneWidth: Double,
     articleListPaneWidth: Double,
     keyboardPane: HomePane,
@@ -54,12 +85,12 @@ internal fun TriplePaneContent(
         val dividerWidth = PANE_DIVIDER_WIDTH.dp
         // coerceAtLeast(0.dp): with WINDOW_MIN_WIDTH >= TRIPLE_PANE_MIN_WIDTH, this
         // shouldn't go negative in steady state, but a transient pre-layout frame
-        // (maxWidth == 0) must not produce a negative Dp, which Modifier.width() rejects.
-        val availableForPanes = (maxWidth - dividerWidth * 2 - DETAIL_PANE_MIN_WIDTH.dp).coerceAtLeast(0.dp)
+        // (contentWidth == 0) must not produce a negative Dp, which Modifier.width() rejects.
+        val availableForPanes = (contentWidth - dividerWidth * 2 - DETAIL_PANE_MIN_WIDTH.dp).coerceAtLeast(0.dp)
         val (displayedFeedWidth, displayedArticleWidth) =
             triplePaneWidths(availableForPanes, feedListPaneWidth.dp, articleListPaneWidth.dp)
 
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().windowInsetsPadding(horizontalSafeDrawing)) {
             FeedListPane(
                 vm,
                 focused = keyboardPane == HomePane.FeedList && keyboardNavActive,
@@ -113,7 +144,7 @@ internal fun NarrowPaneContent(
     vm: HomeViewModel,
     notifVm: NotificationCenterViewModel,
     layout: PaneLayout,
-    maxWidth: Dp,
+    contentWidth: Dp,
     focusedPane: HomePane,
     drawerState: DrawerState,
     paneState: SaveableStateHolder,
@@ -173,7 +204,13 @@ internal fun NarrowPaneContent(
             CompositionLocalProvider(LocalRowSelectionVisible provides true) {
                 ModalDrawerSheet(
                     drawerState = drawerState,
-                    modifier = Modifier.width(drawerSheetWidth(maxWidth)),
+                    modifier = Modifier.width(
+                        drawerSheetWidth(contentWidth, startInset = horizontalSafeInsets().start),
+                    ),
+                    // The sheet starts at the window's edge, so its content has to clear a display
+                    // cutout there as well as the system bars M3's default covers.
+                    windowInsets = DrawerDefaults.windowInsets
+                        .union(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)),
                 ) {
                     FeedListPane(
                         vm,
@@ -210,8 +247,8 @@ internal fun NarrowPaneContent(
         CompositionLocalProvider(LocalRowSelectionVisible provides (layout != PaneLayout.Single)) {
             NarrowPaneRow(
                 visible,
-                maxWidth,
-                Modifier.fillMaxSize(),
+                contentWidth,
+                Modifier.fillMaxSize().windowInsetsPadding(horizontalSafeDrawing),
                 paneState,
                 listBehind = readerBackListBehind,
                 backGesture = { readerBack.gesture },

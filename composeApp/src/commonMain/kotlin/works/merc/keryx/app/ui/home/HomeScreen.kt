@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -193,7 +192,7 @@ fun HomeScreen() {
     // and let typed letters/left-right/arrows reach it (they'd otherwise be swallowed by
     // homeKeyboardShortcuts) — ↓/↑ are the one exception; see KeyboardNav.kt's own KDoc.
     val textInputFocused = focusedTextInput != null
-    // Hoists the value of `paneLayoutFor(maxWidth)` from the `BoxWithConstraints` scope below so
+    // Hoists the value of `paneLayoutFor(contentWidth)` from the `BoxWithConstraints` scope below so
     // that code outside that scope — `focusSearch()`, `goBack()`, keyboard shortcuts, and
     // `PendingNotificationActionHost` — can read the current layout. Initialized to Triple so
     // desktop is already correct on the very first frame, before `BoxWithConstraints` has measured
@@ -390,17 +389,18 @@ fun HomeScreen() {
     }
 
     // contentWindowInsets = WindowInsets(0): each pane applies its own inset instead of one
-    // consumed here — see KeryxPaneTopBar's Android `actual` (top), FeedListPane's and
-    // ArticleListPane's LazyColumn `contentPadding` (bottom), and the horizontal inset applied to
-    // this root Box below. This is what lets a narrow layout's modal navigation drawer scrim
-    // reach all the way to the status/navigation bars instead of stopping at this padding's edge.
+    // consumed here — see KeryxPaneTopBar's Android `actual` and ArticleListPaneContent (top),
+    // FeedListPane's footer and ArticleListPane's LazyColumn `contentPadding` (bottom), and
+    // TriplePaneContent / NarrowPaneContent (horizontal). This is what lets a narrow layout's modal
+    // navigation drawer span the whole window: its scrim reaches every edge, and the closed sheet
+    // rests off-screen instead of showing in the strip beside a cutout or navigation bar.
     Scaffold(contentWindowInsets = WindowInsets(0)) { _ ->
         CompositionLocalProvider(
             LocalSnackbarHostState provides snackbarHostState,
             LocalFallbackReaderScrollHost provides fallbackReaderScrollHost,
         ) {
             Box(
-                Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).fillMaxSize()
+                Modifier.fillMaxSize()
                     .focusRequester(focusRequester)
                     .focusable()
                     .homeKeyboardShortcuts(
@@ -476,7 +476,10 @@ fun HomeScreen() {
                 // easy to add a new branch later and forget it.
                 CompositionLocalProvider(LocalKeyboardEngaged provides keyboardEngaged) {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
-                        val layout = paneLayoutFor(maxWidth)
+                        // The width the panes really have: the window minus the horizontal insets
+                        // the pane contents below apply (zero on desktop).
+                        val contentWidth = (maxWidth - horizontalSafeInsets().total).coerceAtLeast(0.dp)
+                        val layout = paneLayoutFor(contentWidth)
                         LaunchedEffect(layout) {
                             paneLayout = layout
                             // At Triple, FeedListPane's own field is permanent, so the bar is always
@@ -486,14 +489,14 @@ fun HomeScreen() {
                             vm.setSearchBarVisible(layout == PaneLayout.Triple || vm.searchQuery.value.isNotEmpty())
                         }
                         // Clamps focusedPane for a narrow layout exactly once, on the first frame with a
-                        // real (post-layout) width — a transient pre-layout frame reports maxWidth == 0.dp,
+                        // real (post-layout) width — a transient pre-layout frame reports a width of 0.dp,
                         // which paneLayoutFor resolves to Single regardless of the eventual layout, and
                         // clamping against that would misfire even on desktop. See initialPaneFor's own
                         // KDoc for why restoring straight into ArticleDetail at a narrow layout is wrong;
-                        // this effect fires whenever maxWidth changes, but the body is gated by
+                        // this effect fires whenever contentWidth changes, but the body is gated by
                         // initialPaneClamped so it only runs once per composition instance.
-                        LaunchedEffect(maxWidth) {
-                            if (!initialPaneClamped && maxWidth > 0.dp) {
+                        LaunchedEffect(contentWidth) {
+                            if (!initialPaneClamped && contentWidth > 0.dp) {
                                 initialPaneClamped = true
                                 val clamped = initialPaneFor(layout, focusedPane)
                                 if (clamped != focusedPane) setFocusedPane(clamped)
@@ -539,7 +542,7 @@ fun HomeScreen() {
                                 vm = vm,
                                 layoutVm = layoutVm,
                                 notifVm = notifVm,
-                                maxWidth = maxWidth,
+                                contentWidth = contentWidth,
                                 feedListPaneWidth = feedListPaneWidth,
                                 articleListPaneWidth = articleListPaneWidth,
                                 keyboardPane = keyboardPane,
@@ -559,7 +562,7 @@ fun HomeScreen() {
                                 vm = vm,
                                 notifVm = notifVm,
                                 layout = layout,
-                                maxWidth = maxWidth,
+                                contentWidth = contentWidth,
                                 focusedPane = focusedPane,
                                 drawerState = drawerState,
                                 paneState = paneState,

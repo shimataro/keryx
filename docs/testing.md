@@ -1168,6 +1168,10 @@ on a device or emulator:
 - Edge-to-edge: the scrim reaches the status/navigation bars; no pane's top bar or list bottom is
   cut off by a system bar. Check `PaneLayout.Triple` too (a tablet, or a large phone in landscape):
   the article list's controls row must sit below the status bar, like the other two panes' bars.
+- Edge-to-edge at `PaneLayout.Dual` in landscape, in both directions, so that a display cutout or the
+  3-button navigation bar is on the **left**: with the drawer closed, nothing of it shows in the strip
+  at the left edge, also right after rotating; open, its scrim reaches both side edges and its rows
+  clear the cutout.
 - Raise a sync error while the drawer is open: the Snackbar still appears above the drawer.
 - Rotating through Single ⇄ Dual ⇄ Triple preserves scroll position and the article being read.
 - **No feeds yet**: clear app data and finish Setup as "local only" — Home appears with the drawer

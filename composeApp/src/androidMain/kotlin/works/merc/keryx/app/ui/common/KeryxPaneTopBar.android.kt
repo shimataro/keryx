@@ -18,11 +18,12 @@ import androidx.compose.ui.text.style.TextOverflow
  * Android `actual`: a real M3 [TopAppBar] — see the `expect`'s KDoc in `commonMain`.
  *
  * `windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)`: `HomeScreen`'s `Scaffold`
- * draws content edge-to-edge (`contentWindowInsets = WindowInsets(0)`) and only reserves a
- * horizontal inset of its own, so each pane's own header applies its own top inset here instead —
- * the bottom/horizontal sides are left to whichever element actually sits at that edge (a
- * `LazyColumn`'s `contentPadding`, or this same `Horizontal` inset the root `Box` already applies).
- * Consuming the full `WindowInsets` default here would double it up with that root inset.
+ * draws content edge-to-edge (`contentWindowInsets = WindowInsets(0)`), so a pane's header applies
+ * the top inset here — zero where the pane has already consumed it, as the article list does. The
+ * other sides are left to whichever element actually sits at that edge: a `LazyColumn`'s
+ * `contentPadding` at the bottom, and at the sides the container around the panes
+ * (`TriplePaneContent` / `NarrowPaneContent`) or the drawer sheet. A bar in the middle of the window
+ * must not reserve a side inset that isn't next to it.
  *
  * Transparent container: M3's `TopAppBar` paints `colorScheme.surface` by default, but each pane is
  * tinted with its own tonal role (`surfaceContainerLow` for the feed list, `surfaceContainer` for the
