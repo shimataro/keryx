@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Hosts the Add feed sheet for the whole of Home, and opens it for a link handed in from outside the
 /// app — shared to Keryx through the share extension, or a `feed:` link the app was opened with — once
-/// `KeryxSdk.addFeedRequests` holds one (mirrored by `AppModel.pendingAddFeedUrl`).
+/// `KeryxSdk.addFeedRequests` holds one (mirrored by `AppModel.pendingAddFeedRequestId`).
 ///
 /// The sheet lives here rather than in the sidebar: at a compact width the sidebar is not on screen
 /// while the article list or reader is, and a sheet attached to it could not be presented then. Every
@@ -16,9 +16,10 @@ struct AddFeedRequestPresenter: ViewModifier {
     let home: HomeObservable
     let dialogs: SidebarDialogState
     let settingsNavigation: SettingsNavigation
-    /// The link waiting, if any.
-    let pendingUrl: String?
-    /// Takes the waiting link (`AddFeedRequests.release(homeShowing: true)`).
+    /// The id of the link waiting, if any: new for every request, so each one is seen, also one that
+    /// replaced another before the `nil` between them was.
+    let pendingRequestId: Int64?
+    /// Takes the waiting link (`AddFeedRequests.release()`).
     let release: () -> String?
 
     private var canPresent: Bool {
@@ -38,14 +39,14 @@ struct AddFeedRequestPresenter: ViewModifier {
                 )
                 .id(dialogs.addFeedOpenToken)
             }
-            .onChange(of: PresentationKey(hasPending: pendingUrl != nil, canPresent: canPresent), initial: true) { _, key in
-                guard key.hasPending, key.canPresent, let url = release() else { return }
+            .onChange(of: PresentationKey(pendingRequestId: pendingRequestId, canPresent: canPresent), initial: true) { _, key in
+                guard key.pendingRequestId != nil, key.canPresent, let url = release() else { return }
                 dialogs.openAddFeed(initialUrl: url)
             }
     }
 
     private struct PresentationKey: Equatable {
-        let hasPending: Bool
+        let pendingRequestId: Int64?
         let canPresent: Bool
     }
 }

@@ -94,7 +94,7 @@ struct KeryxApp: App {
                         .modifier(OpmlRequestPresenter(opmlTransfer: opmlTransfer, settingsNavigation: model.settingsNavigation))
                         .modifier(AddFeedRequestPresenter(
                             home: home, dialogs: model.sidebarDialogs, settingsNavigation: model.settingsNavigation,
-                            pendingUrl: model.pendingAddFeedUrl, release: { model.releaseAddFeedRequest() }
+                            pendingRequestId: model.pendingAddFeedRequestId, release: { model.releaseAddFeedRequest() }
                         ))
                         .modifier(UnreadCountObserver(home: home) { count in
                             #if os(macOS)

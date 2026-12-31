@@ -118,10 +118,7 @@ fun HomeScreen() {
     // A link shared to Keryx from another app (AddFeedRequests' KDoc). This screen only composes
     // while Home is current, so a request made during first-run Setup stays latched until then.
     val addFeedRequests = koinInject<AddFeedRequests>()
-    val pendingAddFeedUrl by addFeedRequests.pending.collectAsState()
-    LaunchedEffect(pendingAddFeedUrl) {
-        addFeedRequests.release(homeShowing = true)?.let { openAddFeed(it) }
-    }
+    AddFeedRequestOpener(addFeedRequests) { openAddFeed(it) }
     // The feed list's drag ghost is hosted here, not in FeedListPane: the chip has to be able to
     // float across the whole window (past the feed pane's right edge, over the article list), and a
     // composable inside FeedListPane would be painted before — and therefore under — its siblings.

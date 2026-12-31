@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.updateAndGet
 
 /**
  * Hands a feed URL that arrived from outside the app — a link shared to Keryx from another app
@@ -12,30 +13,33 @@ import kotlinx.coroutines.flow.getAndUpdate
  * holder.
  *
  * The dialog belongs to Home and must never open over first-run Setup, so a request made while
- * Setup is showing is **latched** and released only once Home is showing; the last request wins (a
- * later one replaces an unreleased earlier one). Each UI's Home is the one consumer: it watches
- * [pending], calls [release] and opens the dialog with the returned URL. Nothing is ever subscribed
- * from here — the user confirms in the dialog.
+ * Setup is showing is **latched** until Home is showing; the last request wins (a later one replaces
+ * an unreleased earlier one). Each UI's Home is the one consumer, and only watches while it is
+ * showing: keyed on [pending]'s [AddFeedRequest.id], it calls [release] and opens the dialog with the
+ * returned URL. Nothing is ever subscribed from here — the user confirms in the dialog.
  *
  * App-scoped Koin singleton (`presentationModule`).
  */
 class AddFeedRequests {
-    private val _pending = MutableStateFlow<String?>(null)
+    private val _pending = MutableStateFlow<AddFeedRequest?>(null)
+    private val lastId = MutableStateFlow(0L)
 
-    /** The URL waiting to be released, if any. */
-    val pending: StateFlow<String?> = _pending.asStateFlow()
+    /** The request waiting to be released, if any. */
+    val pending: StateFlow<AddFeedRequest?> = _pending.asStateFlow()
 
     /** Asks for the Add feed dialog pre-filled with [url], replacing any request still waiting. */
     fun request(url: String) {
-        _pending.value = url
+        _pending.value = AddFeedRequest(url, lastId.updateAndGet { it + 1 })
     }
 
-    /**
-     * Hands out (and clears) the pending URL when [homeShowing]; returns `null` and keeps the request
-     * latched otherwise.
-     */
-    fun release(homeShowing: Boolean): String? {
-        if (!homeShowing) return null
-        return _pending.getAndUpdate { null }
-    }
+    /** Hands out (and clears) the pending URL; `null` when there is none. */
+    fun release(): String? = _pending.getAndUpdate { null }?.url
 }
+
+/**
+ * A request waiting in [AddFeedRequests]. [id] is new for every request, so a consumer keyed on it
+ * sees each one — also two in a row with the same URL, and a request replacing another with no
+ * moment in between: a [StateFlow] collector can miss the `null` between them, which would leave a
+ * key built on the URL, or on whether a request is pending, unchanged.
+ */
+data class AddFeedRequest(val url: String, val id: Long)

@@ -32,9 +32,9 @@ final class AppModel {
     /// The device-local settings as saved by the previous run, read from their file alone: what has to
     /// be right before the database is open (the theme, "start minimized").
     private let savedSettings = KeryxSdk.companion.savedLocalSettings(dataDirectory: AppModel.dataDirectory)
-    /// The link waiting for Home's Add feed sheet — `KeryxSdk.addFeedRequests.pending`, mirrored for
-    /// `AddFeedRequestPresenter`.
-    private(set) var pendingAddFeedUrl: String?
+    /// The id of the link waiting for Home's Add feed sheet — `KeryxSdk.addFeedRequests.pending`,
+    /// mirrored for `AddFeedRequestPresenter`. New for every request (`AddFeedRequest.id`).
+    private(set) var pendingAddFeedRequestId: Int64?
     /// Whether the first-launch Setup screen should show instead of Home — read once at startup;
     /// `SetupView`'s `onDone` flips this directly rather than this property re-polling
     /// `isSetupComplete()` reactively (there is nothing else that would change it mid-session).
@@ -126,7 +126,7 @@ final class AppModel {
         Task { await opmlTransfer.startObserving(sdk.opmlController) }
         // The one observation of the link waiting for the Add feed sheet, for the app's lifetime.
         Task {
-            for await url in sdk.addFeedRequests.pending { pendingAddFeedUrl = url }
+            for await request in sdk.addFeedRequests.pending { pendingAddFeedRequestId = request?.id }
         }
         self.notifications = NotificationCenterObservable(center: sdk.notificationCenter, alerts: sdk.notificationAlerts)
         self.needsSetup = !sdk.settingsRepository.isSetupComplete()
@@ -191,7 +191,7 @@ final class AppModel {
     /// Takes the link waiting for Home's Add feed sheet (`AddFeedRequests.release`), and marks the
     /// shares it stands for delivered.
     func releaseAddFeedRequest() -> String? {
-        guard let url = sdk?.addFeedRequests.release(homeShowing: true) else { return nil }
+        guard let url = sdk?.addFeedRequests.release() else { return nil }
         addFeedLinks.linkTaken()
         return url
     }

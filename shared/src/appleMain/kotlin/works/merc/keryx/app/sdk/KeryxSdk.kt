@@ -178,8 +178,8 @@ class KeryxSdk private constructor(private val koin: Koin) {
 
     /**
      * The URL waiting for Home's Add feed dialog (a link shared to Keryx, or a `feed:` link the app was
-     * opened with) — the same holder Android's share route uses. Home watches its `pending` and calls
-     * `release(homeShowing = true)` once it can show the dialog.
+     * opened with) — the same holder Android's share route uses. Home watches its `pending` request's id
+     * and calls `release()` once it can show the dialog.
      */
     val addFeedRequests: AddFeedRequests get() = koin.get()
 

@@ -2,24 +2,23 @@ package works.merc.keryx.app.presentation.home
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 
 /**
- * [AddFeedRequests] carries a link shared from another app to the Add feed dialog: it must never
- * open the dialog over first-run Setup, while still delivering a link shared there once Home shows.
+ * [AddFeedRequests] carries a link sent to Keryx to the Add feed dialog: each UI's Home takes it once
+ * it shows, keyed on the request's id, so every request must be told apart — also one replacing
+ * another before the `null` between them was seen.
  */
 class AddFeedRequestsTest {
 
     @Test
-    fun aRequestMadeDuringSetupIsHeldUntilHome() {
+    fun aRequestWaitsUntilReleased() {
         val requests = AddFeedRequests()
         requests.request("https://example.com/feed")
 
-        assertNull(requests.release(homeShowing = false), "the dialog must never open over Setup")
-        assertNull(requests.release(homeShowing = false), "still held across recompositions on Setup")
-        assertEquals("https://example.com/feed", requests.pending.value, "the request stays latched")
-
-        assertEquals("https://example.com/feed", requests.release(homeShowing = true))
+        assertEquals("https://example.com/feed", requests.pending.value?.url, "latched until Home takes it")
+        assertEquals("https://example.com/feed", requests.release())
     }
 
     @Test
@@ -27,9 +26,9 @@ class AddFeedRequestsTest {
         val requests = AddFeedRequests()
         requests.request("https://example.com/feed")
 
-        assertEquals("https://example.com/feed", requests.release(homeShowing = true))
+        assertEquals("https://example.com/feed", requests.release())
         assertNull(requests.pending.value)
-        assertNull(requests.release(homeShowing = true))
+        assertNull(requests.release())
     }
 
     @Test
@@ -38,23 +37,47 @@ class AddFeedRequestsTest {
         requests.request("https://first.example/feed")
         requests.request("https://second.example/feed")
 
-        assertEquals("https://second.example/feed", requests.release(homeShowing = true))
-        assertNull(requests.release(homeShowing = true))
+        assertEquals("https://second.example/feed", requests.release())
+        assertNull(requests.release())
     }
 
     @Test
     fun theSameUrlSharedAgainAfterReleaseIsDeliveredAgain() {
         val requests = AddFeedRequests()
         requests.request("https://example.com/feed")
-        requests.release(homeShowing = true)
+        requests.release()
 
         requests.request("https://example.com/feed")
 
-        assertEquals("https://example.com/feed", requests.release(homeShowing = true))
+        assertEquals("https://example.com/feed", requests.release())
+    }
+
+    @Test
+    fun everyRequestHasADifferentIdEvenForTheSameUrl() {
+        val requests = AddFeedRequests()
+        requests.request("https://example.com/feed")
+        val first = requests.pending.value
+        // Released and requested again before a collector saw the null in between: a key built on the
+        // URL alone would not change, and the dialog would not open for the second request.
+        requests.release()
+        requests.request("https://example.com/feed")
+
+        assertEquals(first?.url, requests.pending.value?.url)
+        assertNotEquals(first?.id, requests.pending.value?.id)
+    }
+
+    @Test
+    fun aRequestReplacingAnotherHasADifferentId() {
+        val requests = AddFeedRequests()
+        requests.request("https://first.example/feed")
+        val first = requests.pending.value
+        requests.request("https://second.example/feed")
+
+        assertNotEquals(first?.id, requests.pending.value?.id)
     }
 
     @Test
     fun nothingIsReleasedWithoutARequest() {
-        assertNull(AddFeedRequests().release(homeShowing = true))
+        assertNull(AddFeedRequests().release())
     }
 }
