@@ -196,6 +196,34 @@ struct SharedLinkInboxTests {
     }
 
     @Test
+    func aFileThatFailsToBeReadIsLeftForTheNextClaim() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/older")
+        try inbox().write(text: "https://example.com/newer")
+        let newerName = try #require(
+            (try FileManager.default.contentsOfDirectory(atPath: inbox().inboxDirectory.path)).first { name in
+                let data = try? Data(contentsOf: inbox().inboxDirectory.appendingPathComponent(name))
+                return data.map { String(decoding: $0, as: UTF8.self).contains("newer") } ?? false
+            }
+        )
+        var failing = inbox()
+        failing.readItem = { url in
+            if url.lastPathComponent == newerName { throw CocoaError(.fileReadNoPermission) }
+            return try Data(contentsOf: url)
+        }
+
+        let claim = try #require(failing.claimLatest(holdsLink: Self.holdsLink))
+        #expect(claim.text == "https://example.com/older")
+        #expect(!claim.fileNames.contains(newerName))
+        #expect(claimedFiles().contains(newerName), "not discarded")
+        #expect(!(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? []).contains(newerName))
+
+        let next = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
+        #expect(next.text == "https://example.com/newer", "read again by the next claim")
+        #expect(next.fileNames.contains(newerName))
+    }
+
+    @Test
     func aDeliveredFileThatCannotBeDeletedIsNeverDeliveredAgain() throws {
         defer { cleanUp() }
         try inbox().write(text: "https://example.com/post")

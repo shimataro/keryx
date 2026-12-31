@@ -15,7 +15,9 @@ import os
 /// one, as on Android). A claimed file stays until the app has delivered its share
 /// (`markDelivered`), so a share claimed by a launch that ended before Home could show it is shown
 /// by the next one. A delivered file whose deletion fails is remembered in `UserDefaults` and never
-/// delivered again; its deletion is retried instead.
+/// delivered again; its deletion is retried instead. A claimed file that cannot be read (an I/O error)
+/// is left in `Claimed/` for the next claim to try again; only one that was read and is not a share
+/// (it does not decode) is got rid of.
 ///
 /// "Latest" is by a sequence number every share takes under a file lock (`write`), not by the
 /// clock, so a clock set back between two shares still leaves the later one shown.
@@ -57,6 +59,8 @@ struct SharedLinkInbox {
     var beforeClaim: ((String) -> Void)?
     /// Test hook: deletes a claimed file (`FileManager.removeItem` unless replaced).
     var removeItem: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+    /// Test hook: reads a claimed file (`Data(contentsOf:)` unless replaced).
+    var readItem: (URL) throws -> Data = { try Data(contentsOf: $0) }
 
     static let processedKey = "sharedLinkInbox.delivered"
     private static let fileExtension = "json"
@@ -164,9 +168,19 @@ struct SharedLinkInbox {
                 retryRemoval(of: name)
                 continue
             }
-            guard let data = try? Data(contentsOf: url),
-                  let entry = try? JSONDecoder().decode(Entry.self, from: data) else {
-                Self.logger.error("Dropping an unreadable shared link file")
+            let data: Data
+            do {
+                data = try readItem(url)
+            } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+                // Gone since it was listed: nothing to claim.
+                continue
+            } catch {
+                // Left in `Claimed/` (neither discarded nor claimed), so the next claim reads it again.
+                Self.logger.error("Could not read a shared link file: \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+            guard let entry = try? JSONDecoder().decode(Entry.self, from: data) else {
+                Self.logger.error("Dropping an undecodable shared link file")
                 discard(name)
                 continue
             }
