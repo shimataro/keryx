@@ -7,16 +7,21 @@ import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import works.merc.keryx.app.core.FEED_GUESS_PATHS
-import works.merc.keryx.app.core.FEED_GUESS_TIMEOUT_MS
+import kotlinx.coroutines.withTimeout
 import works.merc.keryx.app.InMemoryFaviconMissStore
 import works.merc.keryx.app.core.Clock
+import works.merc.keryx.app.core.FEED_GUESS_PATHS
+import works.merc.keryx.app.core.FEED_GUESS_TIMEOUT_MS
 import works.merc.keryx.app.core.FeedFetchException
 import works.merc.keryx.app.core.FeedNotFoundException
+import works.merc.keryx.app.core.FeedParseException
+import works.merc.keryx.app.core.NoFeedOnSiteException
 import works.merc.keryx.app.data.local.FtsSearch
 import works.merc.keryx.app.data.local.db.KeryxDatabase
 import works.merc.keryx.app.data.remote.FaviconResolver
@@ -47,12 +52,25 @@ private const val DISCOVERY_HTML = """<html><head>
 <link rel="alternate" type="application/atom+xml" href="/atom.xml" title="Atom"/>
 </head><body>site</body></html>"""
 
+private val FEED_GUESS_PATH_COUNT = FEED_GUESS_PATHS.size
+
+/** An article's page that links to no feed. */
+private const val PAGE_WITHOUT_FEEDS = "<html><head><title>Article</title></head><body>text</body></html>"
+
+/** An XML document no feed format matches, and no HTML page either: a broken feed. */
+private const val NOT_A_FEED_XML = "<?xml version=\"1.0\"?><catalog><item>not a feed format</item></catalog>"
+
+/** A one-article RSS feed, its title and first article link as given. */
+private fun rss(title: String, firstLink: String) = """<?xml version="1.0"?><rss version="2.0"><channel>
+<title>$title</title><link>https://ex.com</link>
+<item><title>Post</title><link>$firstLink</link><guid>g1</guid></item>
+</channel></rss>"""
+
 /**
  * [AddFeedPreviewResolver] against a real in-memory DB and a MockEngine-backed [FeedFetcher].
  * `runBlocking` rather than `runTest`: MockEngine plus `HttpTimeout` under virtual time can misfire
  * (see testing.md).
  */
-private val FEED_GUESS_PATH_COUNT = FEED_GUESS_PATHS.size
 
 class AddFeedPreviewResolverTest {
     private val clients = mutableListOf<HttpClient>()
@@ -170,13 +188,6 @@ class AddFeedPreviewResolverTest {
 
     // --- resolvePreview: guessing a site's feed when the page has none ---
 
-    private val pageWithoutFeeds = "<html><head><title>Article</title></head><body>text</body></html>"
-
-    private fun rss(title: String, firstLink: String) = """<?xml version="1.0"?><rss version="2.0"><channel>
-<title>$title</title><link>https://ex.com</link>
-<item><title>Post</title><link>$firstLink</link><guid>g1</guid></item>
-</channel></rss>"""
-
     @Test
     fun anArticleWithoutFeedLinksOffersTheFeedsItsSiteTopPageAdvertises() = withDb { driver, db ->
         val requested = Collections.synchronizedList(mutableListOf<String>())
@@ -184,7 +195,7 @@ class AddFeedPreviewResolverTest {
             requested += request.url.encodedPath
             when (request.url.encodedPath) {
                 "/" -> respond(DISCOVERY_HTML, HttpStatusCode.OK)
-                else -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
             }
         }
 
@@ -203,7 +214,7 @@ class AddFeedPreviewResolverTest {
                 "/rss.xml" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
                 "/atom.xml" -> respond(rss("Comments", "https://ex.com/c1"), HttpStatusCode.OK)
                 "/feed", "/rss", "/feed.xml", "/index.xml" -> respond("", HttpStatusCode.NotFound)
-                else -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
             }
         }
 
@@ -222,7 +233,7 @@ class AddFeedPreviewResolverTest {
         val resolver = resolver(driver, db) { request ->
             when (request.url.encodedPath) {
                 "/feed" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
-                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                "/post", "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 else -> respond("", HttpStatusCode.NotFound)
             }
         }
@@ -237,7 +248,7 @@ class AddFeedPreviewResolverTest {
         val resolver = resolver(driver, db) { request ->
             when (request.url.encodedPath) {
                 "/feed", "/rss", "/index.xml" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
-                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                "/post", "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 else -> respond("", HttpStatusCode.NotFound)
             }
         }
@@ -253,7 +264,7 @@ class AddFeedPreviewResolverTest {
             when (request.url.encodedPath) {
                 "/feed" -> respond("", HttpStatusCode.MovedPermanently, io.ktor.http.headersOf("Location", "https://ex.com/feed.xml"))
                 "/feed.xml" -> respond(RSS_UNTITLED, HttpStatusCode.OK)
-                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                "/post", "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 else -> respond("", HttpStatusCode.NotFound)
             }
         }
@@ -268,30 +279,30 @@ class AddFeedPreviewResolverTest {
         val requested = Collections.synchronizedList(mutableListOf<String>())
         val resolver = resolver(driver, db) { request ->
             requested += request.url.encodedPath
-            if (request.url.encodedPath == "/") respond(pageWithoutFeeds, HttpStatusCode.OK)
+            if (request.url.encodedPath == "/") respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
             else respond("", HttpStatusCode.NotFound)
         }
 
         val failed = assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/"))
 
-        assertIs<works.merc.keryx.app.core.NoFeedOnSiteException>(failed.exception, "a web page whose site has no feed says so")
+        assertIs<NoFeedOnSiteException>(failed.exception, "a web page whose site has no feed says so")
         assertEquals(1, requested.count { it == "/" }, "the page given was the top page already")
-        assertEquals(7, requested.size, "the page, then the six guessed paths")
+        assertEquals(1 + FEED_GUESS_PATH_COUNT, requested.size, "the page, then the guessed paths")
     }
 
     @Test
     fun aBrokenFeedWithNoOtherFeedOnItsSiteKeepsItsOwnError() = withDb { driver, db ->
         val resolver = resolver(driver, db) { request ->
             when (request.url.encodedPath) {
-                "/feed.xml" -> respond("<?xml version=\"1.0\"?><catalog><item>not a feed format</item></catalog>", HttpStatusCode.OK)
-                "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                "/feed.xml" -> respond(NOT_A_FEED_XML, HttpStatusCode.OK)
+                "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 else -> respond("", HttpStatusCode.NotFound)
             }
         }
 
         val failed = assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/feed.xml"))
 
-        assertIs<works.merc.keryx.app.core.FeedParseException>(failed.exception, "a broken feed, not a page without one")
+        assertIs<FeedParseException>(failed.exception, "a broken feed, not a page without one")
     }
 
     @Test
@@ -301,7 +312,7 @@ class AddFeedPreviewResolverTest {
             requested += request.url.toString()
             when (request.url.encodedPath) {
                 "/feed" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
-                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                "/post", "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 else -> respond("", HttpStatusCode.NotFound)
             }
         }
@@ -350,9 +361,9 @@ class AddFeedPreviewResolverTest {
         val resolver = resolver(driver, db, guessTimeoutMillis = 200) { request ->
             requested += request.url.encodedPath
             when (request.url.encodedPath) {
-                "/post" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                "/post" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 // The top page and one guess never answer.
-                "/", "/feed" -> kotlinx.coroutines.awaitCancellation()
+                "/", "/feed" -> awaitCancellation()
                 "/rss" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
                 else -> respond("", HttpStatusCode.NotFound)
             }
@@ -370,22 +381,23 @@ class AddFeedPreviewResolverTest {
         val (driver, db) = inMemoryDb()
         val started = Collections.synchronizedSet(mutableSetOf<String>())
         val cancelled = Collections.synchronizedSet(mutableSetOf<String>())
-        val allStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val allStarted = CompletableDeferred<Unit>()
         try {
             val resolver = resolver(driver, db) { request ->
                 val path = request.url.encodedPath
-                if (path == "/post" || path == "/") return@resolver respond(pageWithoutFeeds, HttpStatusCode.OK)
+                if (path == "/post" || path == "/") return@resolver respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 started += path
                 if (started.size == FEED_GUESS_PATH_COUNT) allStarted.complete(Unit)
                 try {
-                    kotlinx.coroutines.awaitCancellation()
+                    awaitCancellation()
                 } finally {
                     cancelled += path
                 }
             }
             val preview = launch(Dispatchers.Default) { resolver.resolvePreview("https://ex.com/post") }
 
-            allStarted.await()
+            // Bounded, so a guess that never starts fails the test rather than hanging it.
+            withTimeout(10_000) { allStarted.await() }
             preview.cancelAndJoin()
 
             assertEquals(started.toSet(), cancelled.toSet(), "every guess still waiting was cancelled with the preview")
