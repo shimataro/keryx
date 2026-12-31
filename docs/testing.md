@@ -1166,7 +1166,8 @@ on a device or emulator:
 - The drawer's header shows "Keryx" and its footer shows a "Settings" row that opens Settings; with
   many feeds, the footer stays fixed and does not scroll away.
 - Edge-to-edge: the scrim reaches the status/navigation bars; no pane's top bar or list bottom is
-  cut off by a system bar.
+  cut off by a system bar. Check `PaneLayout.Triple` too (a tablet, or a large phone in landscape):
+  the article list's controls row must sit below the status bar, like the other two panes' bars.
 - Raise a sync error while the drawer is open: the Snackbar still appears above the drawer.
 - Rotating through Single ⇄ Dual ⇄ Triple preserves scroll position and the article being read.
 - **No feeds yet**: clear app data and finish Setup as "local only" — Home appears with the drawer

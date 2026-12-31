@@ -826,7 +826,12 @@ internal fun ArticleListPaneContent(
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .fillMaxSize()
             .paneActivation(onActivated)
-            .nativeContextMenu(items = { emptyList() }, onOpen = onActivated),
+            .nativeContextMenu(items = { emptyList() }, onOpen = onActivated)
+            // The pane, not its header, clears the status bar on Android's edge-to-edge layout: which
+            // header sits topmost differs by layout (title row, expanded search bar, or just the
+            // controls row at PaneLayout.Triple). Consumed here, so a header's own top inset resolves
+            // to zero. After the background, so the pane's tone still reaches behind the status bar.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
     ) {
         header?.invoke()
         ArticleListTopBar(
