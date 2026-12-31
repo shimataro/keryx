@@ -202,7 +202,8 @@ RSS 2.0 / Atom 1.0（RSS 1.0/RDF も緩く解釈）。JSON Feed は α 以降。
 - **Keryx へ送られたリンク。** Keryx へ共有されたページやリンク（Android の共有シート、iOS / iPadOS の共有シートと
   macOS の共有メニューの「Keryx」）と、Android・iOS・iPadOS・macOS で開いた `feed:` / `feeds:` リンクは、URL を
   入力済みにした「フィードを追加」ダイアログを開く。入るのは、共有テキスト中の最初の `http`/`https` URL（それ以外は
-  無視）か、`feed:` リンクが指すアドレスである（`feed://example.com/rss` は `example.com/rss` と入力したときと同じように
+  無視する。ブラウザーが共有するような URL だけのテキストはそのまま使い、ほかの文字に囲まれた URL では、文末の
+  `.` のような直後の句読点を除く）か、`feed:` リンクが指すアドレスである（`feed://example.com/rss` は `example.com/rss` と入力したときと同じように
   試す）。ユーザーが確認するまで何も購読しない。iOS・iPadOS・macOS では、共有はリンクを渡してその旨を表示するだけで、
   ダイアログは次に Keryx を開くか前面に出したときに表示される。それまでに複数のリンクを共有した場合は、最後のものを
   表示する。初回セットアップ中に届いたリンクはセットアップ完了まで待ち、iOS・iPadOS・macOS ではほかのダイアログやシートを

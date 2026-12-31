@@ -207,7 +207,8 @@ connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
 - **Links sent to Keryx.** A page or link shared to Keryx — Android's share sheet, and "Keryx" in the share
   sheet of iOS / iPadOS and the Share menu of macOS — and a `feed:` / `feeds:` link opened on Android, iOS,
   iPadOS or macOS, opens the "Add feed" dialog with the URL filled in: the first `http`/`https` URL in
-  shared text (the rest is ignored), or the address a `feed:` link carries (`feed://example.com/rss` is
+  shared text (the rest is ignored; text that is only a URL, as a browser shares, is taken whole, while
+  punctuation right after a URL within other text, such as a sentence's closing period, is left out), or the address a `feed:` link carries (`feed://example.com/rss` is
   tried as `example.com/rss` would be when typed). Nothing is subscribed until the user confirms. On iOS,
   iPadOS and macOS the share only hands the link over and says so: the dialog appears when Keryx is next
   opened or brought to the front; of several links shared before then, the latest is shown. A link that

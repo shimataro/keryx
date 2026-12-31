@@ -2067,6 +2067,7 @@ or device), on macOS (both a running and a quit Keryx), and on Android:
 - Share an article's page from Safari (Android: from a browser) to Keryx. iOS and macOS show "Sent to
   Keryx"; after "Done", bringing Keryx to the front opens "Add feed" with the URL filled in. On an iPhone
   this works with the reader showing too. Android opens the dialog at once.
+- Share a page whose URL ends in `!` or `.` (`https://example.com/news/wow!`): the URL is filled in with it.
 - Share two pages before opening Keryx: only the second is shown, and it is not shown again on the next
   launch or activation.
 - Share while "Add feed" is open: what was typed is replaced. Share during first-run Setup: the dialog

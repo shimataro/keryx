@@ -20,6 +20,12 @@ private const val TRAILING_PUNCTUATION = ".,;:!?)]}'\"。、，．！？）」�
  * matched case-insensitively and returned lowercased. A candidate with no host after the scheme is
  * skipped in favor of the next one.
  *
+ * Text that is nothing but the URL (whitespace around it aside) is taken whole, punctuation at its end
+ * included: that is what a browser shares for the page it shows (Android's share sheet, and the Apple
+ * share extension's URL), so `https://example.com/news/wow!` keeps its `!`. Only a URL with other text
+ * around it can have sentence punctuation stuck to it. In exchange, a lone `https://example.com/feed。`
+ * keeps its `。` too; the dialog shows it for the user to correct.
+ *
  * The text is scanned once, front to back, in time linear in its length — it arrives from any app and is
  * parsed on the UI thread, so a huge payload of repeated schemes or trailing brackets must not stall it.
  *
@@ -43,10 +49,15 @@ fun extractSharedFeedUrl(text: String?): String? {
         // A failed trim means everything after the scheme was punctuation, so no later scheme can
         // start in this run: the trim's cost is paid once per run, not once per scheme.
         val end = trimmedEnd(text, hostStart, runEnd)
-        if (end > hostStart) return scheme + text.substring(hostStart, end)
+        if (end <= hostStart) continue
+        val alone = isBlank(text, 0, start) && isBlank(text, runEnd, text.length)
+        return scheme + text.substring(hostStart, if (alone) runEnd else end)
     }
     return null
 }
+
+/** Whether [text] holds only whitespace from [from] (inclusive) to [to] (exclusive). */
+private fun isBlank(text: String, from: Int, to: Int): Boolean = (from until to).all { text[it].isWhitespace() }
 
 /**
  * The end index of the URL whose host starts at [from] and whose raw run ends at [runEnd], once

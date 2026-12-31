@@ -79,6 +79,26 @@ class SharedFeedUrlTest {
     }
 
     @Test
+    fun aUrlSharedOnItsOwnKeepsPunctuationAtItsEnd() {
+        assertEquals("https://example.com/news/wow!", extractSharedFeedUrl("https://example.com/news/wow!"))
+        assertEquals("https://example.com/feed.", extractSharedFeedUrl("https://example.com/feed."))
+        assertEquals("https://example.com/feed?", extractSharedFeedUrl("https://example.com/feed?"))
+        assertEquals("https://example.com/a)", extractSharedFeedUrl("https://example.com/a)"))
+        assertEquals("https://example.com/feed。", extractSharedFeedUrl("https://example.com/feed。"))
+        assertEquals("https://example.com/news/wow!", extractSharedFeedUrl(" \n https://example.com/news/wow!\n\t"))
+        assertEquals("https://Example.com/Wow!", extractSharedFeedUrl("HTTPS://Example.com/Wow!"))
+    }
+
+    @Test
+    fun aUrlWithAnythingButWhitespaceAroundItIsNotOnItsOwn() {
+        assertEquals("https://example.com/news/wow", extractSharedFeedUrl("Wow https://example.com/news/wow!"))
+        assertEquals("https://example.com/news/wow", extractSharedFeedUrl("https://example.com/news/wow! Wow"))
+        assertEquals("https://example.com/feed", extractSharedFeedUrl("<https://example.com/feed.>"))
+        assertEquals("https://example.com/feed", extractSharedFeedUrl("`https://example.com/feed.`"))
+        assertNull(extractSharedFeedUrl("https://."))
+    }
+
+    @Test
     fun angleBracketsAndQuotesEndTheUrl() {
         assertEquals("https://example.com/feed", extractSharedFeedUrl("<https://example.com/feed>"))
         assertEquals("https://example.com/feed", extractSharedFeedUrl("href=\"https://example.com/feed\" title"))
@@ -132,17 +152,23 @@ class SharedFeedUrlTest {
     fun aHugeRunOfTrailingBracketsIsTrimmedWithoutStalling() {
         assertEquals(
             "https://example.com/feed",
-            extractSharedFeedUrl("https://example.com/feed" + ")".repeat(huge)),
+            extractSharedFeedUrl("see https://example.com/feed" + ")".repeat(huge)),
         )
         assertEquals(
             "https://example.com/(a)",
-            extractSharedFeedUrl("https://example.com/(a" + ")".repeat(huge)),
+            extractSharedFeedUrl("see https://example.com/(a" + ")".repeat(huge)),
         )
     }
 
     @Test
     fun aHugeRunOfTrailingPunctuationIsTrimmedWithoutStalling() {
-        assertEquals("https://example.com/feed", extractSharedFeedUrl("https://example.com/feed" + ".".repeat(huge)))
+        assertEquals("https://example.com/feed", extractSharedFeedUrl("see https://example.com/feed" + ".".repeat(huge)))
+    }
+
+    @Test
+    fun aHugeUrlOnItsOwnIsKeptWholeWithoutStalling() {
+        val url = "https://example.com/feed" + ")".repeat(huge)
+        assertEquals(url, extractSharedFeedUrl(url))
     }
 
     @Test
