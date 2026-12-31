@@ -30,13 +30,10 @@ struct AddFeedRequestPresenter: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .sheet(isPresented: Binding(get: { dialogs.isAddingFeed }, set: { dialogs.isAddingFeed = $0 })) {
-                AddFeedSheet(
-                    home: home,
-                    initialUrl: dialogs.addFeedInitialUrl,
-                    isPresented: Binding(get: { dialogs.isAddingFeed }, set: { dialogs.isAddingFeed = $0 })
-                )
+        let isAddingFeed = Binding(get: { dialogs.isAddingFeed }, set: { dialogs.isAddingFeed = $0 })
+        return content
+            .sheet(isPresented: isAddingFeed) {
+                AddFeedSheet(home: home, initialUrl: dialogs.addFeedInitialUrl, isPresented: isAddingFeed)
                 .id(dialogs.addFeedOpenToken)
             }
             .onChange(of: PresentationKey(pendingRequestId: pendingRequestId, canPresent: canPresent), initial: true) { _, key in

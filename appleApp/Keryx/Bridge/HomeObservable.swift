@@ -20,9 +20,9 @@ import SwiftUI
 @Observable
 final class HomeObservable: ObservableAssignment {
     let viewModel: HomeViewModel
-    /// Builds a fresh `AddFeedController` for one presentation of the add-feed sheet — never
-    /// cached, since `KeryxSdk.newAddFeedController()` itself returns a new instance every call.
-    /// Builds the Add feed state machine, its URL field starting with the given text.
+    /// Builds a fresh `AddFeedController` for one presentation of the Add feed sheet, its URL field
+    /// starting with the given text — never cached, since `KeryxSdk.newAddFeedController(initialUrl:)`
+    /// itself returns a new instance every call.
     let makeAddFeedController: (String) -> AddFeedController
 
     /// The latest `feeds` emission, always — the rows action-time lookups (`requestDelete`'s

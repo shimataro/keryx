@@ -50,10 +50,10 @@ struct SharedLinkInbox {
     let sequenceLock: URL
     let defaults: UserDefaults
     var now: () -> Date = Date.init
-    /// Test hook: runs just before a file is claimed, to force a share arriving at that moment.
     /// Test hook: runs in `write` once the sequence number is taken, just before the file is renamed
     /// into `Inbox/`.
     var beforePublish: (() -> Void)?
+    /// Test hook: runs just before a file is claimed, to force a share arriving at that moment.
     var beforeClaim: ((String) -> Void)?
     /// Test hook: deletes a claimed file (`FileManager.removeItem` unless replaced).
     var removeItem: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }

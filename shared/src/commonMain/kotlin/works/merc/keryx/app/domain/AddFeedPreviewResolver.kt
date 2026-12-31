@@ -3,21 +3,21 @@ package works.merc.keryx.app.domain
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import works.merc.keryx.app.core.DiscoveredFeedLink
-import works.merc.keryx.app.core.FeedDiscoveryException
-import works.merc.keryx.app.core.FEED_GUESS_PATHS
-import works.merc.keryx.app.core.FEED_GUESS_TIMEOUT_MS
-import works.merc.keryx.app.core.KeryxException
-import works.merc.keryx.app.core.NextcloudServerException
-import works.merc.keryx.app.core.NoFeedOnSiteException
-import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
 import works.merc.keryx.app.core.CloudStorageException
+import works.merc.keryx.app.core.DiscoveredFeedLink
+import works.merc.keryx.app.core.FEED_GUESS_PATHS
+import works.merc.keryx.app.core.FEED_GUESS_TIMEOUT_MS
+import works.merc.keryx.app.core.FeedDiscoveryException
 import works.merc.keryx.app.core.FeedFetchException
 import works.merc.keryx.app.core.FeedNotFoundException
 import works.merc.keryx.app.core.FeedParseException
 import works.merc.keryx.app.core.FeedTimeoutException
+import works.merc.keryx.app.core.KeryxException
+import works.merc.keryx.app.core.NextcloudServerException
+import works.merc.keryx.app.core.NoFeedOnSiteException
+import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SchemaVersionException
 import works.merc.keryx.app.core.SyncConflictException
 import works.merc.keryx.app.core.UpdateException
@@ -157,11 +157,7 @@ class AddFeedPreviewResolver(
     private suspend fun guessSiteFeeds(pageUrl: String): List<DiscoveredFeedLink>? {
         val origin = UrlResolver.origin(pageUrl) ?: return null
         if (!UrlResolver.isRootPath(pageUrl)) {
-            val root = "$origin/"
-            when (val top = feedRepository.previewFeed(root, guessTimeoutMillis)) {
-                is Result.Ok -> return listOf(DiscoveredFeedLink(url = root, title = top.value.title))
-                is Result.Err -> (top.exception as? FeedDiscoveryException)?.let { return it.candidates }
-            }
+            topPageFeeds("$origin/")?.let { return it }
         }
         val guessed: List<Pair<String, FetchedFeed?>> = coroutineScope {
             FEED_GUESS_PATHS.map { path ->
@@ -169,9 +165,30 @@ class AddFeedPreviewResolver(
                 async { url to feedRepository.previewFeed(url, guessTimeoutMillis).valueOrNull }
             }.awaitAll()
         }
+        return distinctCandidates(guessed).ifEmpty { null }
+    }
+
+    /**
+     * The feeds the site's top page [root] is or links to, or `null` when it is neither (or could not
+     * be fetched), in which case the usual feed addresses are tried next.
+     */
+    private suspend fun topPageFeeds(root: String): List<DiscoveredFeedLink>? =
+        when (val top = feedRepository.previewFeed(root, guessTimeoutMillis)) {
+            is Result.Ok -> listOf(DiscoveredFeedLink(url = root, title = top.value.title))
+            is Result.Err -> when (val ex = top.exception) {
+                is FeedDiscoveryException -> ex.candidates
+                else -> null
+            }
+        }
+
+    /**
+     * The guesses that turned up a feed, in [FEED_GUESS_PATHS] order, each feed once: the same URL once a
+     * permanent redirect is followed, or the same title and first article link, counts as one feed.
+     */
+    private fun distinctCandidates(guessed: List<Pair<String, FetchedFeed?>>): List<DiscoveredFeedLink> {
         val seenUrls = mutableSetOf<String>()
         val seenFeeds = mutableSetOf<Pair<String, String>>()
-        val candidates = guessed.mapNotNull { (requested, feed) ->
+        return guessed.mapNotNull { (requested, feed) ->
             if (feed == null) return@mapNotNull null
             val url = feed.redirectUrl ?: requested
             val title = feed.title
@@ -180,7 +197,6 @@ class AddFeedPreviewResolver(
             if (!seenUrls.add(url) || (sameFeed != null && !seenFeeds.add(sameFeed))) return@mapNotNull null
             DiscoveredFeedLink(url = url, title = title)
         }
-        return candidates.ifEmpty { null }
     }
 
     /**

@@ -207,7 +207,8 @@ struct FeedListView: View {
             Menu {
                 Button(L("menu_file_add_feed")) { dialogs.openAddFeed() }
                     #if os(macOS)
-                    // Displays the ⌘N that `HomeCommands` binds in the File menu; both set the same flag.
+                    // Displays the ⌘N that `HomeCommands` binds in the File menu; both open the sheet through
+                    // `SidebarDialogState.openAddFeed`.
                     .keyboardShortcut("n", modifiers: .command)
                     #endif
                 Button(L("menu_file_add_folder")) { dialogs.isAddingFolder = true }
