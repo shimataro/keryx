@@ -108,6 +108,28 @@ if [ "$platform" = "iOS" ]; then
         fail "iOS: UISupportedInterfaceOrientations~iphone is missing"
 fi
 
+# The share extension: embedded, and versioned with the app, which App Store Connect requires of
+# every bundle an upload carries (ITMS-90473).
+if [ "$platform" = "macOS" ]; then
+    appex="$app/Contents/PlugIns/KeryxShare.appex"
+    appex_info="$appex/Contents/Info.plist"
+else
+    appex="$app/PlugIns/KeryxShare.appex"
+    appex_info="$appex/Info.plist"
+fi
+if [ ! -f "$appex_info" ]; then
+    fail "$platform: the share extension is not embedded ($appex)"
+else
+    [ "$(read_raw "$appex_info" CFBundleIdentifier)" = "works.merc.keryx.share" ] ||
+        fail "$platform: the share extension's bundle identifier must be works.merc.keryx.share"
+    [ "$(read_raw "$appex_info" NSExtension.NSExtensionPointIdentifier)" = "com.apple.share-services" ] ||
+        fail "$platform: the share extension must be a com.apple.share-services extension"
+    for key in CFBundleShortVersionString CFBundleVersion; do
+        [ "$(read_raw "$appex_info" "$key")" = "$(read_raw "$info" "$key")" ] ||
+            fail "$platform: the share extension's $key differs from the app's"
+    done
+fi
+
 if [ "$mac_app_store" = "true" ]; then
     [ "$platform" = "macOS" ] || fail "--mac-app-store was given an iOS app"
     for key in SUFeedURL SUPublicEDKey SUEnableInstallerLauncherService; do

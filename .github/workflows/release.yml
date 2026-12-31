@@ -41,6 +41,7 @@ jobs:
           APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+          APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION: ${{ secrets.APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION }}
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
@@ -48,7 +49,8 @@ jobs:
         run: >
           .github/scripts/check-release-config.sh "The macOS release"
           APPLE_DEVELOPER_ID_CERT_P12 APPLE_DEVELOPER_ID_CERT_PASSWORD APPLE_TEAM_ID
-          APPLE_PROVISIONING_PROFILE APPLE_NOTARY_KEY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID
+          APPLE_PROVISIONING_PROFILE APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION
+          APPLE_NOTARY_KEY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID
           SPARKLE_PRIVATE_KEY
 
       # Same tag handling as the other package jobs: `v0.1.0` -> `0.1.0`, with an optional SemVer-style
@@ -85,13 +87,14 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      # The certificate goes into a throwaway keychain that is deleted at the end; the profile and
+      # The certificate goes into a throwaway keychain that is deleted at the end; the profiles and
       # the notarization key are only written to the runner's temp directory.
       - name: Import signing credentials
         env:
           APPLE_DEVELOPER_ID_CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
           APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
           APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+          APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION: ${{ secrets.APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION }}
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
         run: |
           set -euo pipefail
@@ -106,6 +109,8 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
           printf '%s' "$APPLE_PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/profile.provisioningprofile"
+          printf '%s' "$APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION" | base64 --decode \
+            > "$RUNNER_TEMP/share-extension.provisioningprofile"
           .github/scripts/prepare-api-key.sh APPLE_NOTARY_KEY "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Build, sign, notarize and package
@@ -117,6 +122,7 @@ jobs:
           DERIVED_DATA: ${{ runner.temp }}/DerivedData
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           PROVISIONING_PROFILE_PATH: ${{ runner.temp }}/profile.provisioningprofile
+          SHARE_EXTENSION_PROVISIONING_PROFILE_PATH: ${{ runner.temp }}/share-extension.provisioningprofile
           NOTARY_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}

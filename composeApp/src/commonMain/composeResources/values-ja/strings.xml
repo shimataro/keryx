@@ -442,6 +442,8 @@
          result, relative time) reuses the matching Compose <plurals> resource directly instead
          of a fixed-wording key like this one. -->
     <string name="apple_add_feed_partial_result">%1$d 件成功、%2$d 件失敗</string>
+    <string name="apple_share_sent">Keryx に送りました。Keryx を開くと、フィードの追加画面が表示されます。</string>
+    <string name="apple_share_failed">Keryx に送れませんでした。リンクをコピーして、Keryx の「フィードを追加」に貼り付けてください。</string>
 
     <!-- Apple (SwiftUI) app only — the button that closes the iOS Settings sheet. macOS reaches
          Settings as a window of its own, and Compose's dialog closes through its own controls. -->

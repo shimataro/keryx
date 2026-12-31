@@ -23,6 +23,9 @@
 #   APPLE_TEAM_ID             Team ID of the Developer ID certificate.
 #   PROVISIONING_PROFILE_PATH Developer ID provisioning profile for works.merc.keryx (needed by
 #                             the keychain-access-groups entitlement).
+#   SHARE_EXTENSION_PROVISIONING_PROFILE_PATH
+#                             Developer ID profile for works.merc.keryx.share,
+#                             the share extension the app embeds.
 #   NOTARY_KEY_PATH           App Store Connect API key (.p8) for notarytool.
 #   NOTARY_KEY_ID             Its key ID.
 #   NOTARY_ISSUER_ID          Its issuer ID.
@@ -51,6 +54,7 @@ fail() {
 : "${DERIVED_DATA:?DERIVED_DATA is not set}"
 : "${APPLE_TEAM_ID:?APPLE_TEAM_ID is not set}"
 : "${PROVISIONING_PROFILE_PATH:?PROVISIONING_PROFILE_PATH is not set}"
+: "${SHARE_EXTENSION_PROVISIONING_PROFILE_PATH:?SHARE_EXTENSION_PROVISIONING_PROFILE_PATH is not set}"
 : "${NOTARY_KEY_PATH:?NOTARY_KEY_PATH is not set}"
 : "${NOTARY_KEY_ID:?NOTARY_KEY_ID is not set}"
 : "${NOTARY_ISSUER_ID:?NOTARY_ISSUER_ID is not set}"
@@ -69,6 +73,8 @@ identity_pattern='^[A-Za-z0-9 :().,-]+$'
 [[ "$IS_PRERELEASE" == "true" || "$IS_PRERELEASE" == "false" ]] \
   || fail "IS_PRERELEASE must be true or false."
 [ -s "$PROVISIONING_PROFILE_PATH" ] || fail "Provisioning profile not found: $PROVISIONING_PROFILE_PATH"
+[ -s "$SHARE_EXTENSION_PROVISIONING_PROFILE_PATH" ] \
+  || fail "Provisioning profile not found: $SHARE_EXTENSION_PROVISIONING_PROFILE_PATH"
 [ -s "$NOTARY_KEY_PATH" ] || fail "Notary API key not found: $NOTARY_KEY_PATH"
 
 # A bad notarization credential (a damaged key, a wrong key id or issuer) would otherwise only show
@@ -89,46 +95,60 @@ local_xcconfig="$app_dir/Local.xcconfig"
   || fail "$local_xcconfig already exists; refusing to overwrite a local signing configuration."
 
 work="$(mktemp -d)"
-installed_profile=""
+installed_profiles=()
 cleanup() {
   rm -f "$local_xcconfig"
   rm -rf "$work"
   # Only a profile this run installed: one that was already there is the developer's own.
-  if [ -n "$installed_profile" ]; then rm -f "$installed_profile"; fi
+  if [ "${#installed_profiles[@]}" -gt 0 ]; then rm -f "${installed_profiles[@]}"; fi
 }
 trap cleanup EXIT
 
 mkdir -p "$OUTPUT_DIR"
 base_name="Keryx-$VERSION-macos-arm64"
 
-# --- Provisioning profile: install it and read the name Xcode needs to select it. ---
-profile_plist="$work/profile.plist"
-security cms -D -i "$PROVISIONING_PROFILE_PATH" > "$profile_plist"
-profile_name="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$profile_plist")"
-profile_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$profile_plist")"
-profile_team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$profile_plist")"
-[ "$profile_team" = "$APPLE_TEAM_ID" ] \
-  || fail "The provisioning profile belongs to a different team than APPLE_TEAM_ID."
-[[ "$profile_name" =~ ^[A-Za-z0-9._\ -]+$ ]] || fail "Unexpected characters in the provisioning profile name."
-[[ "$profile_uuid" =~ ^[0-9A-Fa-f-]+$ ]] || fail "Unexpected provisioning profile UUID."
-# Xcode only loads a macOS profile named <uuid>.provisionprofile (iOS's is .mobileprovision); any
-# other extension is ignored with "No provisioning profile provider found".
-profiles_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
-profile_target="$profiles_dir/$profile_uuid.provisionprofile"
-mkdir -p "$profiles_dir"
-if [ ! -e "$profile_target" ]; then
-  cp "$PROVISIONING_PROFILE_PATH" "$profile_target"
-  installed_profile="$profile_target"
-elif ! cmp -s "$PROVISIONING_PROFILE_PATH" "$profile_target"; then
-  # Never overwrite the developer's own file, and never sign with a stale copy of the profile.
-  fail "A different provisioning profile is already installed at $profile_target; remove or replace it and run again."
-fi
+# --- Provisioning profiles: install each and read the name Xcode needs to select it. ---
+# install_profile <file> <bundle id>: sets profile_name to the installed profile's name.
+install_profile() {
+  local source="$1" bundle_id="$2" profile_plist profile_uuid profile_team profile_app_id profiles_dir profile_target
+  profile_plist="$work/profile-$bundle_id.plist"
+  security cms -D -i "$source" > "$profile_plist"
+  profile_name="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$profile_plist")"
+  profile_uuid="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$profile_plist")"
+  profile_team="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$profile_plist")"
+  [ "$profile_team" = "$APPLE_TEAM_ID" ] \
+    || fail "The provisioning profile belongs to a different team than APPLE_TEAM_ID."
+  [[ "$profile_name" =~ ^[A-Za-z0-9._\ -]+$ ]] || fail "Unexpected characters in the provisioning profile name."
+  [[ "$profile_uuid" =~ ^[0-9A-Fa-f-]+$ ]] || fail "Unexpected provisioning profile UUID."
+  # Xcode only loads a macOS profile named <uuid>.provisionprofile (iOS's is .mobileprovision); any
+  # other extension is ignored with "No provisioning profile provider found".
+  profiles_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+  profile_target="$profiles_dir/$profile_uuid.provisionprofile"
+  mkdir -p "$profiles_dir"
+  if [ ! -e "$profile_target" ]; then
+    cp "$source" "$profile_target"
+    installed_profiles+=("$profile_target")
+  elif ! cmp -s "$source" "$profile_target"; then
+    # Never overwrite the developer's own file, and never sign with a stale copy of the profile.
+    fail "A different provisioning profile is already installed at $profile_target; remove or replace it and run again."
+  fi
+  # Each target signs with its own profile: one made for another App ID would fail the export.
+  profile_app_id="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$profile_plist" 2> /dev/null \
+    || /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")"
+  [ "$profile_app_id" = "$APPLE_TEAM_ID.$bundle_id" ] \
+    || fail "$source is a profile for $profile_app_id, not $APPLE_TEAM_ID.$bundle_id."
+}
+install_profile "$PROVISIONING_PROFILE_PATH" works.merc.keryx
+app_profile_name="$profile_name"
+install_profile "$SHARE_EXTENSION_PROVISIONING_PROFILE_PATH" works.merc.keryx.share
+share_profile_name="$profile_name"
 
 cat > "$local_xcconfig" <<EOF
 CODE_SIGN_STYLE = Manual
 CODE_SIGN_IDENTITY = $signing_identity
 DEVELOPMENT_TEAM = $APPLE_TEAM_ID
-PROVISIONING_PROFILE_SPECIFIER = $profile_name
+PROVISIONING_PROFILE_SPECIFIER = $app_profile_name
+SHARE_EXTENSION_PROVISIONING_PROFILE_SPECIFIER = $share_profile_name
 EOF
 
 # --- Build. The XCFramework and the String Catalog must exist before xcodegen runs. ---
@@ -160,7 +180,8 @@ cat > "$export_options" <<EOF
   <key>signingCertificate</key><string>$signing_identity</string>
   <key>provisioningProfiles</key>
   <dict>
-    <key>works.merc.keryx</key><string>$profile_name</string>
+    <key>works.merc.keryx</key><string>$app_profile_name</string>
+    <key>works.merc.keryx.share</key><string>$share_profile_name</string>
   </dict>
 </dict>
 </plist>
@@ -190,6 +211,25 @@ verify_signed "$app"
 app_details="$(codesign -dv --verbose=4 "$app" 2>&1)"
 grep -q 'flags=.*(runtime)' <<< "$app_details" || fail "The app is not signed with the hardened runtime."
 codesign --verify --deep --strict "$app" || fail "Deep signature check failed."
+
+# The share extension: Developer ID, hardened runtime (notarization requires it of every executable).
+appex="$app/Contents/PlugIns/KeryxShare.appex"
+[ -d "$appex" ] || fail "The share extension is missing from the app."
+verify_signed "$appex"
+appex_details="$(codesign -dv --verbose=4 "$appex" 2>&1)"
+grep -q 'flags=.*(runtime)' <<< "$appex_details" \
+  || fail "The share extension is not signed with the hardened runtime."
+
+# The app and its share extension hand links over through the App Group: both must carry it.
+check_app_group() {
+  local target="$1" entitlements="$work/entitlements-$(basename "$1").plist"
+  codesign -d --entitlements - --xml "$target" > "$entitlements" 2> /dev/null \
+    || fail "Could not read the entitlements of $target."
+  grep -q '<string>group.works.merc.keryx</string>' "$entitlements" \
+    || fail "$target lacks the App Group group.works.merc.keryx."
+}
+check_app_group "$app"
+check_app_group "$appex"
 
 # Xcode re-signs Sparkle's helpers on export; confirm none was left with Sparkle's own signature.
 sparkle="$app/Contents/Frameworks/Sparkle.framework"

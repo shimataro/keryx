@@ -236,6 +236,8 @@ jobs:
           APPLE_DISTRIBUTION_CERT_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
           APPLE_APP_STORE_PROVISIONING_PROFILE: ${{ secrets.APPLE_APP_STORE_PROVISIONING_PROFILE }}
           APPLE_MAC_APP_STORE_PROVISIONING_PROFILE: ${{ secrets.APPLE_MAC_APP_STORE_PROVISIONING_PROFILE }}
+          APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION: ${{ secrets.APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION }}
+          APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION: ${{ secrets.APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION }}
           APPLE_MAC_INSTALLER_CERT_P12: ${{ secrets.APPLE_MAC_INSTALLER_CERT_P12 }}
           APPLE_MAC_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_MAC_INSTALLER_CERT_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -251,11 +253,12 @@ jobs:
             ONEDRIVE_CLIENT_ID GOOGLE_DRIVE_APPLE_CLIENT_ID)
           if [ "$ASC_PLATFORM" = "MAC_OS" ]; then
             label="The Mac App Store build"
-            secrets+=(APPLE_MAC_APP_STORE_PROVISIONING_PROFILE APPLE_MAC_INSTALLER_CERT_P12
+            secrets+=(APPLE_MAC_APP_STORE_PROVISIONING_PROFILE
+              APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION APPLE_MAC_INSTALLER_CERT_P12
               APPLE_MAC_INSTALLER_CERT_PASSWORD)
           else
             label="The iOS App Store build"
-            secrets+=(APPLE_APP_STORE_PROVISIONING_PROFILE)
+            secrets+=(APPLE_APP_STORE_PROVISIONING_PROFILE APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION)
           fi
           .publish-tools/.github/scripts/check-release-config.sh "$label" "${secrets[@]}"
 
@@ -275,7 +278,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      # The certificates go into a throwaway keychain that is deleted at the end; the profile and
+      # The certificates go into a throwaway keychain that is deleted at the end; the profiles and
       # the API key are only written to the runner's temp directory. A Mac build also needs the
       # installer certificate, since it is uploaded as a signed .pkg.
       - name: Import signing credentials
@@ -285,6 +288,7 @@ jobs:
           APPLE_MAC_INSTALLER_CERT_P12: ${{ secrets.APPLE_MAC_INSTALLER_CERT_P12 }}
           APPLE_MAC_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_MAC_INSTALLER_CERT_PASSWORD }}
           PROVISIONING_PROFILE: ${{ matrix.platform == 'macos' && secrets.APPLE_MAC_APP_STORE_PROVISIONING_PROFILE || secrets.APPLE_APP_STORE_PROVISIONING_PROFILE }}
+          SHARE_EXTENSION_PROVISIONING_PROFILE: ${{ matrix.platform == 'macos' && secrets.APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION || secrets.APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION }}
           APP_STORE_CONNECT_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
         run: |
@@ -306,6 +310,8 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
           printf '%s' "$PROVISIONING_PROFILE" | base64 --decode > "$RUNNER_TEMP/provisioning-profile"
+          printf '%s' "$SHARE_EXTENSION_PROVISIONING_PROFILE" | base64 --decode \
+            > "$RUNNER_TEMP/share-extension-provisioning-profile"
           mkdir -p "$RUNNER_TEMP/private_keys"
           .publish-tools/.github/scripts/prepare-api-key.sh APP_STORE_CONNECT_KEY \
             "$RUNNER_TEMP/private_keys/AuthKey_$APP_STORE_CONNECT_KEY_ID.p8"
@@ -328,6 +334,7 @@ jobs:
           DERIVED_DATA: ${{ runner.temp }}/DerivedData
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           PROVISIONING_PROFILE_PATH: ${{ runner.temp }}/provisioning-profile
+          SHARE_EXTENSION_PROVISIONING_PROFILE_PATH: ${{ runner.temp }}/share-extension-provisioning-profile
           ASC_KEY_DIR: ${{ runner.temp }}/private_keys
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}

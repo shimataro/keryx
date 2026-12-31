@@ -92,6 +92,8 @@ targetTemplates:
       - framework: ../shared/build/XCFrameworks/release/KeryxShared.xcframework
         embed: false
         link: true
+      # "Keryx" in the share sheet / Share menu: leaves what was shared for the app's Add feed sheet.
+      - target: KeryxShare
     info:
       properties:
         # Feeds and their images are fetched from servers the user chooses, some of which only
@@ -220,6 +222,48 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MAC_APP_STORE $(inherited)"
     info:
       path: Generated-Info-MacAppStore.plist
+
+  # The share extension every app build embeds (iOS and both macOS builds). It links nothing of the
+  # app's but the inbox it writes to and the string lookup: no KeryxShared, which an extension's
+  # memory limit has no room for, and no parsing — the app's :shared code picks the URL out.
+  KeryxShare:
+    type: app-extension
+    platform: auto
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - path: KeryxShare
+        excludes:
+          - Generated-Info.plist
+      - path: Keryx/Platform/SharedLinkInbox.swift
+      - path: Keryx/Platform/Localized.swift
+      - path: ../composeApp/build/generated/stringCatalog/Localizable.xcstrings
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: works.merc.keryx.share
+        PRODUCT_NAME: KeryxShare
+        INFOPLIST_KEY_CFBundleDisplayName: Keryx
+        CODE_SIGN_ENTITLEMENTS: KeryxShare/KeryxShare.entitlements
+        ENABLE_HARDENED_RUNTIME[sdk=macosx*]: YES
+        LOCALIZED_STRING_SWIFTUI_SUPPORT: NO
+        # Its own profile: Local.xcconfig names the app's in PROVISIONING_PROFILE_SPECIFIER and the
+        # extension's here (the packaging scripts write both). Empty for an automatically signed build.
+        PROVISIONING_PROFILE_SPECIFIER: "$(SHARE_EXTENSION_PROVISIONING_PROFILE_SPECIFIER)"
+    info:
+      path: KeryxShare/Generated-Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    # Built before the app that embeds it, and so before the app's own prebuild: it generates the
+    # String Catalog it compiles itself (the XCFramework it does not need).
+    prebuildScripts:
+      - name: Generate the String Catalog
+        script: "KERYX_STRING_CATALOG_ONLY=1 \"$SRCROOT/Scripts/build-shared.sh\"\n"
+        basedOnDependencyAnalysis: false
 
   KeryxTests:
     type: bundle.unit-test
