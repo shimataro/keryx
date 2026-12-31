@@ -103,8 +103,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 Main subclasses:
 
-- Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException(notAFeed)` (`notAFeed`:
-  the response is an HTML page, not a broken feed),
+- Taking a leading `message: String`: `FeedFetchException(statusCode, noResponse)`, `FeedParseException(notAFeed, pageUrl)` (`notAFeed`:
+  the response is an HTML page, not a broken feed; `pageUrl`: the URL of that response after redirects, whose site the add-feed preview then searches),
   `FeedNotFoundException(isGone)`, `CloudAuthException`, `CloudStorageException` (subclass
   `CloudStorageFullException`: no space left, and `CloudDownloadTooLargeException`: a cloud file larger than a device downloads, `SendTooLargeException` (`domain/DeltaSync.kt`): a file to send larger than a device accepts, and `CloudDownloadNotSavedException`: a download this device could not write, unpack or check, all three shown as any storage error), `CloudDataIncompatibleException`.
 - No `message`, a fixed text instead: `FeedDiscoveryException(candidates)`, `FeedTimeoutException`,

@@ -154,7 +154,7 @@ class FeedFetcher(
                 return if (candidates.isNotEmpty()) {
                     Result.Err(FeedDiscoveryException(candidates))
                 } else {
-                    Result.Err(FeedParseException("Unknown feed format", notAFeed = isHtmlPage(body)))
+                    Result.Err(FeedParseException("Unknown feed format", notAFeed = isHtmlPage(body), pageUrl = url))
                 }
             }
 

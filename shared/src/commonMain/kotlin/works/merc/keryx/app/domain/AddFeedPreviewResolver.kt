@@ -113,7 +113,11 @@ class AddFeedPreviewResolver(
         if (!hadScheme && result is Result.Err && result.exception !is FeedDiscoveryException) {
             val httpUrl = "http://$trimmed"
             val httpResult = feedRepository.previewFeed(httpUrl)
-            result = httpResult
+            // A page that answered over https keeps its https site for the site search below, also when
+            // http served a page too.
+            val httpsAnsweredPage = result.exception is FeedParseException &&
+                httpResult is Result.Err && httpResult.exception is FeedParseException
+            if (!httpsAnsweredPage) result = httpResult
             if (httpResult is Result.Ok) attemptUrl = httpUrl
         }
         return when (val r = result) {
@@ -125,7 +129,10 @@ class AddFeedPreviewResolver(
             is Result.Err -> when (val ex = r.exception) {
                 is FeedDiscoveryException -> AddFeedPreview.Multiple(ex.candidates)
                 is FeedParseException ->
-                    guessSiteFeeds(UrlResolver.withDefaultScheme(trimmed))?.let { AddFeedPreview.Multiple(it) }
+                    // The site of the page actually fetched: http when only http answered, the target's
+                    // after a redirect to another site.
+                    guessSiteFeeds(ex.pageUrl ?: UrlResolver.withDefaultScheme(trimmed))
+                        ?.let { AddFeedPreview.Multiple(it) }
                         // A web page with no feed on its site says so; a broken feed keeps its own error.
                         ?: AddFeedPreview.Failed(if (ex.notAFeed) NoFeedOnSiteException() else ex)
                 is FeedFetchException, is NoFeedOnSiteException, is FeedTimeoutException, is FeedNotFoundException,
@@ -139,7 +146,9 @@ class AddFeedPreviewResolver(
 
     /**
      * Looks for the feed of the site [pageUrl] belongs to, once [pageUrl] turned out to be neither a
-     * feed nor a page linking to one (typically an article shared from a browser): first the links the
+     * feed nor a page linking to one (typically an article shared from a browser). [pageUrl] is the page
+     * actually fetched ([FeedParseException.pageUrl]) — after any redirect, and with the scheme that
+     * answered — so the search covers that page's site, not the one typed: first the links the
      * site's top page advertises, then [FEED_GUESS_PATHS] on the same site, fetched at once. Only the
      * add-feed preview does this — a refresh never guesses. Each of these requests is tried once, for at
      * most [guessTimeoutMillis]: a guess nothing answers must not hold the preview for a feed's full

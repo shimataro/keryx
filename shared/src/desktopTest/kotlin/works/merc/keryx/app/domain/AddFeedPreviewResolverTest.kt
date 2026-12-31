@@ -329,6 +329,51 @@ class AddFeedPreviewResolverTest {
     }
 
     @Test
+    fun aSchemelessPageOnlyHttpServesIsGuessedOnOverHttp() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.toString()
+            if (request.url.protocol.name == "https") throw java.io.IOException("connection refused")
+            when (request.url.encodedPath) {
+                "/feed" -> respond(rss("Posts", "http://ex.com/1"), HttpStatusCode.OK)
+                "/post", "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("ex.com/post"))
+
+        assertEquals(listOf("http://ex.com/feed"), multiple.candidates.map { it.url })
+        assertEquals(listOf("https://ex.com/post", "http://ex.com/post"), requested.take(2))
+        assertEquals(
+            listOf(true),
+            requested.drop(2).map { it.startsWith("http://ex.com/") }.distinct(),
+            "the site that served the page is searched, not the https one that could not be reached",
+        )
+    }
+
+    @Test
+    fun aPageReachedThroughARedirectToAnotherSiteIsGuessedOnThatSite() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.toString()
+            when {
+                request.url.host == "short.example" ->
+                    respond("", HttpStatusCode.Found, io.ktor.http.headersOf("Location", "https://site.example/post"))
+                request.url.encodedPath == "/feed" -> respond(rss("Posts", "https://site.example/1"), HttpStatusCode.OK)
+                request.url.encodedPath in setOf("/post", "/") -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://short.example/x"))
+
+        assertEquals(listOf("https://site.example/feed"), multiple.candidates.map { it.url })
+        assertEquals(listOf("https://short.example/x", "https://site.example/post", "https://site.example/"), requested.take(3))
+        assertEquals(listOf(true), requested.drop(1).map { it.startsWith("https://site.example/") }.distinct())
+    }
+
+    @Test
     fun aFailureOtherThanAnUnreadablePageGuessesNothing() = withDb { driver, db ->
         val requested = Collections.synchronizedList(mutableListOf<String>())
         val resolver = resolver(driver, db) { request ->

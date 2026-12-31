@@ -96,8 +96,8 @@ sealed class KeryxException(message: String) : Exception(message) {
 
 主なサブクラス:
 
-- 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException(notAFeed)`（`notAFeed`:
-  応答が壊れたフィードではなく HTML のページ）、
+- 先頭に `message: String` を取るもの: `FeedFetchException(statusCode, noResponse)`、`FeedParseException(notAFeed, pageUrl)`（`notAFeed`:
+  応答が壊れたフィードではなく HTML のページ。`pageUrl`: リダイレクト後のその応答の URL で、追加プレビューはそのサイトを探す）、
   `FeedNotFoundException(isGone)`、`CloudAuthException`、`CloudStorageException`（サブクラス
   `CloudStorageFullException`: 空き容量不足、`CloudDownloadTooLargeException`: 端末がダウンロードする上限より大きいクラウドのファイル、`SendTooLargeException`（`domain/DeltaSync.kt`）: 端末が受け付けるより大きい送信ファイル、`CloudDownloadNotSavedException`: この端末で書き込み、展開、検査ができなかったダウンロード。後の 3 つの表示はほかのストレージのエラーと同じ）、`CloudDataIncompatibleException`。
 - `message` を取らず固定のテキストを持つもの: `FeedDiscoveryException(candidates)`、`FeedTimeoutException`、

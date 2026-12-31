@@ -269,6 +269,22 @@ class FeedFetcherTest {
     }
 
     @Test
+    fun aPageThatIsNoFeedNamesTheUrlItWasFetchedFromAfterRedirects() = runBlocking {
+        val f = fetcherWith { request ->
+            if (request.url.host == "short.example") {
+                respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://site.example/post"))
+            } else {
+                respond("<html><body>no feed here</body></html>", HttpStatusCode.OK)
+            }
+        }
+
+        val r = f.fetch("https://short.example/x")
+
+        assertIs<Result.Err>(r)
+        assertEquals("https://site.example/post", assertIs<FeedParseException>(r.exception).pageUrl)
+    }
+
+    @Test
     fun cancellationPropagatesNotConvertedToError() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()

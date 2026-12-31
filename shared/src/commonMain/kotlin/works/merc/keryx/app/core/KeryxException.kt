@@ -23,9 +23,14 @@ class FeedFetchException(
 
 /**
  * The response could not be read as a feed. [notAFeed] is true when it is an HTML page — a web page
- * rather than a feed that is broken.
+ * rather than a feed that is broken. [pageUrl] is the URL of that response once redirects were
+ * followed (the page actually fetched), or `null` where it is not known.
  */
-class FeedParseException(message: String, val notAFeed: Boolean = false) : KeryxException(message)
+class FeedParseException(
+    message: String,
+    val notAFeed: Boolean = false,
+    val pageUrl: String? = null,
+) : KeryxException(message)
 
 /**
  * The add-feed preview was given a page that is no feed and links to none, and found no feed on its
