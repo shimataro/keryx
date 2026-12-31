@@ -12,6 +12,8 @@ import Foundation
 ///   time" runs from one `leftFront` to the next, never from the activation.
 /// - Otherwise the latest wins: a new share claimed after the app has been away again is newer than a
 ///   `feed:` link opened before.
+/// - A `feed:` link that names no feed (`feedSchemeUrl` finds none, as the SDK would) changes nothing:
+///   it neither takes priority over a share nor sets one aside, since it would hand Home nothing.
 /// - A share claimed again with nothing new in it changes nothing. The inbox returns the same
 ///   undelivered share on every activation until it is marked delivered, so such a claim is neither
 ///   handed to the SDK again nor taken for newer than a `feed:` link.
@@ -28,6 +30,7 @@ final class AddFeedLinkDelivery {
     }
 
     private let markDelivered: (SharedLinkInbox.Claim) -> Void
+    private let holdsFeedLink: (String) -> Bool
     private var slot: DeliveryAfterStart<Link>!
     /// Counts the times the app has left the front.
     private var timesLeftFront = 0
@@ -42,12 +45,16 @@ final class AddFeedLinkDelivery {
     ///   - started: Waits for the start; `false` when it failed.
     ///   - hand: Hands a link to the SDK (`AddFeedRequests`).
     ///   - markDelivered: Marks a share delivered in the inbox.
+    ///   - holdsFeedLink: Whether a `feed:` link names a feed the SDK would open (the counterpart of
+    ///     `SharedLinkInbox.claimLatest(holdsLink:)`).
     init(
         started: @escaping () async -> Bool,
         hand: @escaping (Link) -> Void,
-        markDelivered: @escaping (SharedLinkInbox.Claim) -> Void
+        markDelivered: @escaping (SharedLinkInbox.Claim) -> Void,
+        holdsFeedLink: @escaping (String) -> Bool
     ) {
         self.markDelivered = markDelivered
+        self.holdsFeedLink = holdsFeedLink
         slot = DeliveryAfterStart(started: started) { [unowned self] link in
             if case .share(let claim) = link { sharesAwaitingSheet.append(claim) }
             handedOverUntaken = true
@@ -62,7 +69,9 @@ final class AddFeedLinkDelivery {
 
     func offer(_ link: Link) {
         switch link {
-        case .feedLink:
+        case .feedLink(let url):
+            // Before anything changes: a link naming no feed must not hide a share.
+            guard holdsFeedLink(url) else { return }
             feedLinkArrivedAt = timesLeftFront
             if case .share(let claim) = slot.waiting { setAside(claim) }
         case .share(let claim):

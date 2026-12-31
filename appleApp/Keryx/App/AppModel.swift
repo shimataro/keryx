@@ -169,7 +169,8 @@ final class AppModel {
             case .feedLink(let url): sdk.requestAddFeedFromFeedUrl(url: url)
             }
         },
-        markDelivered: { [weak self] claim in self?.sharedLinkInbox?.markDelivered(claim) }
+        markDelivered: { [weak self] claim in self?.sharedLinkInbox?.markDelivered(claim) },
+        holdsFeedLink: { SharedFeedUrlKt.feedSchemeUrl(uri: $0) != nil }
     )
 
     /// Takes what was shared to Keryx through the share extension since the last look, and opens the

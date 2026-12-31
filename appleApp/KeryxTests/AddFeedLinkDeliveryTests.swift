@@ -5,6 +5,9 @@ import Testing
 /// interleaving is forced rather than left to which task resumes first.
 @MainActor
 private final class Harness {
+    /// A `feed:` link naming no feed: the only one the harness's `holdsFeedLink` rejects.
+    static let linkNamingNoFeed = "feed:file:///tmp/x"
+
     private(set) var handed: [AddFeedLinkDelivery.Link] = []
     private(set) var delivered: [SharedLinkInbox.Claim] = []
     private var startResult: Bool?
@@ -18,7 +21,8 @@ private final class Harness {
             handWaiter?.resume()
             handWaiter = nil
         },
-        markDelivered: { [unowned self] claim in delivered.append(claim) }
+        markDelivered: { [unowned self] claim in delivered.append(claim) },
+        holdsFeedLink: { $0 != Harness.linkNamingNoFeed }
     )
 
     private func waitForStart() async -> Bool {
@@ -179,5 +183,53 @@ struct AddFeedLinkDeliveryTests {
         await harness.waitForHanded(count: 3)
 
         #expect(harness.handed == [.share(share), .feedLink(feedLink), .share(newer)])
+    }
+
+    @Test
+    func aFeedLinkNamingNoFeedDoesNotSetAsideAShareWaitingForTheStart() async {
+        let harness = Harness()
+        harness.delivery.offer(.share(share))
+        harness.delivery.offer(.feedLink(Harness.linkNamingNoFeed))
+
+        await harness.start(thenWaitForHandedCount: 1)
+        await harness.drainMainActor()
+
+        #expect(harness.handed == [.share(share)])
+        #expect(harness.delivered.isEmpty, "nothing set aside")
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [share])
+    }
+
+    @Test
+    func aFeedLinkNamingNoFeedDoesNotTakePriorityOverAShareClaimedTheSameTime() async {
+        let harness = Harness()
+        await harness.start(thenWaitForHandedCount: 0)
+
+        harness.delivery.offer(.feedLink(Harness.linkNamingNoFeed))
+        harness.delivery.offer(.share(share))
+        await harness.waitForHanded(count: 1)
+        await harness.drainMainActor()
+
+        #expect(harness.handed == [.share(share)], "the share is handed, not set aside")
+        #expect(harness.delivered.isEmpty)
+    }
+
+    @Test
+    func aFeedLinkNamingNoFeedIsNeverHandedNorCountedAsHanded() async {
+        let harness = Harness()
+        await harness.start(thenWaitForHandedCount: 0)
+
+        harness.delivery.offer(.feedLink(Harness.linkNamingNoFeed))
+        await harness.drainMainActor()
+        #expect(harness.handed.isEmpty)
+
+        harness.delivery.offer(.feedLink(feedLink))
+        await harness.waitForHanded(count: 1)
+        // A share in the same front period is set aside for the valid link, still untaken.
+        harness.delivery.offer(.share(share))
+        #expect(harness.delivered.isEmpty, "the valid link has not been taken yet")
+        harness.delivery.linkTaken()
+        #expect(harness.handed == [.feedLink(feedLink)])
+        #expect(harness.delivered == [share])
     }
 }

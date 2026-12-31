@@ -2172,7 +2172,7 @@ appleApp/
   `onOpenURL` (`CFBundleURLTypes` in the `KeryxApp` template). Both go through one slot,
   `App/AddFeedLinkDelivery.swift` (on `App/DeliveryAfterStart.swift`, which waits for the app to start and
   delivers the latest value once): the newer link replaces the older, except that a share claimed in the same
-  front period (counted by `AppModel.leftFront`) never replaces a `feed:` link, whichever arrived first. The "Add feed" sheet hangs on `HomeView`,
+  front period (counted by `AppModel.leftFront`) never replaces a `feed:` link, whichever arrived first. A `feed:` link that names no feed (`feedSchemeUrl` finds none) is dropped before the slot, so it never sets a share aside. The "Add feed" sheet hangs on `HomeView`,
   not the sidebar, so it opens at a compact width with the reader showing; every route opens it through
   `SidebarDialogState.openAddFeed`, which, like Compose's `HomeScreen`, keeps what was typed on a plain
   open and starts afresh for a link. The extension is built before the app that embeds it, so its own

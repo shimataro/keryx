@@ -2073,7 +2073,7 @@ appleApp/
   `didBecomeActiveNotification`）だけで、バックグラウンドでの起動では取得しない。`feed:`/`feeds:` リンクは `onOpenURL` に
   届く（`KeryxApp` テンプレートの `CFBundleURLTypes`）。どちらも 1 つの受け渡し口 `App/AddFeedLinkDelivery.swift` を通る
   （土台の `App/DeliveryAfterStart.swift` が、アプリの起動を待って最新の値を 1 回だけ渡す）。新しいリンクが古いものを
-  置き換えるが、同じ前面の期間（`AppModel.leftFront` で数える）に取得した共有は、届いた順によらず `feed:` リンクを置き換えない。「フィードを追加」シートはサイドバーではなく `HomeView` に付けて
+  置き換えるが、同じ前面の期間（`AppModel.leftFront` で数える）に取得した共有は、届いた順によらず `feed:` リンクを置き換えない。フィードを指さない `feed:` リンク（`feedSchemeUrl` が何も見つけない）は受け渡し口に入る前に捨てるので、共有を脇へ退けることはない。「フィードを追加」シートはサイドバーではなく `HomeView` に付けて
   あり、コンパクト幅でリーダーを表示中でも開ける。どの経路も `SidebarDialogState.openAddFeed` で開き、Compose の
   `HomeScreen` と同じく、URL なしで開くときは入力中の内容を残し、リンクを渡すときは作り直す。拡張は、それを組み込む
   アプリより先にビルドされるので、自分のビルド前処理で、自分がコンパイルする文字列カタログを生成する
