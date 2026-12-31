@@ -98,7 +98,10 @@
   `SharedLinkInboxTests` drives the share extension's inbox (`Platform/SharedLinkInbox.swift`) on a
   temporary directory, forcing a share written mid-claim through its `beforeClaim` hook, a failed
   deletion through `removeItem`, and a clock set back between two shares through `now`; its
-  `beforePublish` hook checks that a share keeps the sequence lock until it is in the inbox.
+  `beforePublish` hook checks that a share keeps the sequence lock until it is in the inbox. A failed read through
+  `readItem` is forced both ways: a newer share that fails is claimed by the next claim, and an older one that fails
+  is dropped once the newer share has been delivered — also while the delivered mark cannot be written, and with the
+  sequence file lost, after which a new share is still claimed.
   `AddFeedLinkDeliveryTests` drives the one slot shares and `feed:` links go through
   (`App/AddFeedLinkDelivery.swift`) with the app's start held back, so a share and a `feed:` link arriving in
   either order before it are both tried. `SidebarDialogStateTests` checks that each sheet, popover and alert,

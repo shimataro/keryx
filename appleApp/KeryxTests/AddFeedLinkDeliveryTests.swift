@@ -54,7 +54,7 @@ private final class Harness {
 
 @MainActor
 struct AddFeedLinkDeliveryTests {
-    private let share = SharedLinkInbox.Claim(text: "https://example.com/post", fileNames: ["1.json"])
+    private let share = SharedLinkInbox.Claim(text: "https://example.com/post", fileNames: ["1.json"], sequence: 1)
     private let feedLink = "feed://example.com/rss"
 
     @Test
@@ -136,7 +136,7 @@ struct AddFeedLinkDeliveryTests {
     @Test
     func onlyTheLatestLinkWaitingForTheStartIsHanded() async {
         let harness = Harness()
-        let newer = SharedLinkInbox.Claim(text: "https://example.com/newer", fileNames: ["1.json", "2.json"])
+        let newer = SharedLinkInbox.Claim(text: "https://example.com/newer", fileNames: ["1.json", "2.json"], sequence: 2)
         harness.delivery.offer(.share(share))
         harness.delivery.leftFront()
         harness.delivery.offer(.share(newer))
@@ -177,7 +177,7 @@ struct AddFeedLinkDeliveryTests {
         harness.delivery.leftFront()
         harness.delivery.offer(.share(share))
 
-        let newer = SharedLinkInbox.Claim(text: "https://example.com/newer", fileNames: ["1.json", "2.json"])
+        let newer = SharedLinkInbox.Claim(text: "https://example.com/newer", fileNames: ["1.json", "2.json"], sequence: 2)
         harness.delivery.leftFront()
         harness.delivery.offer(.share(newer))
         await harness.waitForHanded(count: 3)

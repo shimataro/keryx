@@ -272,4 +272,95 @@ struct SharedLinkInboxTests {
 
         #expect(box.claimLatest(holdsLink: Self.holdsLink) == nil)
     }
+
+    /// The name of the waiting file in `Inbox/` whose text contains `marker`.
+    private func inboxFileName(containing marker: String) throws -> String {
+        let dir = inbox().inboxDirectory
+        return try #require(
+            (try FileManager.default.contentsOfDirectory(atPath: dir.path)).first { name in
+                let data = try? Data(contentsOf: dir.appendingPathComponent(name))
+                return data.map { String(decoding: $0, as: UTF8.self).contains(marker) } ?? false
+            }
+        )
+    }
+
+    @Test
+    func anOlderShareThatFailedToBeReadIsDroppedOnceANewerOneWasDelivered() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/older")
+        try inbox().write(text: "https://example.com/newer")
+        let olderName = try inboxFileName(containing: "older")
+        var failing = inbox()
+        failing.readItem = { url in
+            if url.lastPathComponent == olderName { throw CocoaError(.fileReadNoPermission) }
+            return try Data(contentsOf: url)
+        }
+
+        let claim = try #require(failing.claimLatest(holdsLink: Self.holdsLink))
+        #expect(claim.text == "https://example.com/newer")
+        failing.markDelivered(claim)
+        #expect(claimedFiles() == [olderName], "left for the next claim, as any read failure")
+
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil, "not shown after the newer share")
+        #expect(claimedFiles().isEmpty, "got rid of")
+        #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
+
+    @Test
+    func aNewShareAfterTheSequenceFileWasLostFollowsTheDeliveredOnes() throws {
+        defer { cleanUp() }
+        let box = inbox()
+        try box.write(text: "https://example.com/first")
+        try box.write(text: "https://example.com/second")
+        box.markDelivered(try #require(box.claimLatest(holdsLink: Self.holdsLink)))
+        #expect(claimedFiles().isEmpty, "nothing waiting holds the delivered numbers")
+
+        for damage in [true, false] {
+            if damage {
+                try Data("garbage".utf8).write(to: box.sequenceFile)
+            } else {
+                try FileManager.default.removeItem(at: box.sequenceFile)
+            }
+            try box.write(text: "https://example.com/new")
+
+            let claim = try #require(box.claimLatest(holdsLink: Self.holdsLink), "damaged: \(damage)")
+            #expect(claim.text == "https://example.com/new", "damaged: \(damage)")
+            box.markDelivered(claim)
+        }
+    }
+
+    @Test
+    func aDeliveredShareStaysUntilTheContainerMarkCanBeWritten() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/older")
+        try inbox().write(text: "https://example.com/newer")
+        let olderName = try inboxFileName(containing: "older")
+        let newerName = try inboxFileName(containing: "newer")
+        var failing = inbox()
+        failing.readItem = { url in
+            if url.lastPathComponent == olderName { throw CocoaError(.fileReadNoPermission) }
+            return try Data(contentsOf: url)
+        }
+        // A directory in its place makes writing the container's mark fail.
+        let markFile = inbox().deliveredSequenceFile
+        try FileManager.default.createDirectory(at: markFile, withIntermediateDirectories: true)
+
+        failing.markDelivered(try #require(failing.claimLatest(holdsLink: Self.holdsLink)))
+        #expect(claimedFiles().contains(newerName), "kept: it still holds the delivered number")
+
+        // The sequence file lost too: the kept file is what a new share's number follows.
+        try FileManager.default.removeItem(at: inbox().sequenceFile)
+        try inbox().write(text: "https://example.com/new")
+        let claim = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
+        #expect(claim.text == "https://example.com/new", "the older share is superseded, the new one is not")
+        #expect(!claim.fileNames.contains(newerName), "the delivered share is never shown again")
+        #expect(!claimedFiles().contains(olderName))
+        #expect(claimedFiles().contains(newerName), "still kept while the mark cannot be written")
+
+        try FileManager.default.removeItem(at: markFile)
+        inbox().markDelivered(claim)
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil)
+        #expect(claimedFiles().isEmpty, "deleted once the mark covers them")
+        #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
 }

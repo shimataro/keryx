@@ -22,6 +22,13 @@ import os
 /// "Latest" is by a sequence number every share takes under a file lock (`write`), not by the
 /// clock, so a clock set back between two shares still leaves the later one shown.
 ///
+/// The highest sequence ever delivered is kept as a mark (`deliveredSequenceFile`, with the app's own
+/// copy in `UserDefaults`). A share at or below it is older than one already delivered — one whose read
+/// failed before, say, turning up once it reads — so it is got rid of rather than shown after the newer
+/// one. Every delivered sequence stays covered by the container's mark or by a file still in
+/// `Claimed/` (delivered files are deleted only once the container's mark covers them), so a new share,
+/// whose number follows both, is never mistaken for an older one.
+///
 /// Foundation only: the share extension compiles this file too and links nothing else of the app's.
 struct SharedLinkInbox {
     /// The App Group both the app and the share extension are entitled to.
@@ -42,6 +49,8 @@ struct SharedLinkInbox {
     struct Claim: Equatable {
         let text: String
         let fileNames: Set<String>
+        /// The sequence of the share shown (the highest among `fileNames`).
+        let sequence: UInt64
     }
 
     let inboxDirectory: URL
@@ -50,6 +59,10 @@ struct SharedLinkInbox {
     let sequenceFile: URL
     /// The file whose `flock` serializes taking a sequence number across extension processes.
     let sequenceLock: URL
+    /// The highest sequence delivered so far, written whole (atomically) under `sequenceLock`. In the
+    /// container rather than only in the app's `UserDefaults`, because the extension's
+    /// `lastSequence()` must follow it when `sequenceFile` is lost.
+    let deliveredSequenceFile: URL
     let defaults: UserDefaults
     var now: () -> Date = Date.init
     /// Test hook: runs in `write` once the sequence number is taken, just before the file is renamed
@@ -63,6 +76,9 @@ struct SharedLinkInbox {
     var readItem: (URL) throws -> Data = { try Data(contentsOf: $0) }
 
     static let processedKey = "sharedLinkInbox.delivered"
+    /// The app's copy of the delivered mark: raised even when writing `deliveredSequenceFile` fails,
+    /// which the next claim then retries.
+    static let deliveredSequenceKey = "sharedLinkInbox.deliveredSequence"
     private static let fileExtension = "json"
     private static let temporaryPrefix = "."
     /// How long a temporary file is left alone before it is taken for one an extension never finished.
@@ -74,6 +90,7 @@ struct SharedLinkInbox {
         claimedDirectory = container.appendingPathComponent("SharedLinks/Claimed", isDirectory: true)
         sequenceFile = container.appendingPathComponent("SharedLinks/sequence")
         sequenceLock = container.appendingPathComponent("SharedLinks/sequence.lock")
+        deliveredSequenceFile = container.appendingPathComponent("SharedLinks/delivered-sequence")
         self.defaults = defaults
     }
 
@@ -132,8 +149,9 @@ struct SharedLinkInbox {
     }
 
     /// The last number taken. The file is only ever replaced whole, so it is missing (no share yet) or
-    /// complete; should anything else have damaged it, the numbers of the shares still waiting are the
-    /// ones a new share must follow.
+    /// complete; should anything else have damaged it, the numbers of the shares still waiting and the
+    /// delivered mark are the ones a new share must follow, so it is never taken for one already
+    /// superseded.
     private func lastSequence() -> UInt64 {
         if let data = try? Data(contentsOf: sequenceFile) {
             if let value = UInt64(String(decoding: data, as: UTF8.self)) { return value }
@@ -145,7 +163,7 @@ struct SharedLinkInbox {
                 .compactMap { try? Data(contentsOf: directory.appendingPathComponent($0)) }
                 .compactMap { try? JSONDecoder().decode(Entry.self, from: $0).sequence }
         }
-        return waiting.max() ?? 0
+        return max(waiting.max() ?? 0, containerDeliveredSequence())
     }
 
     // MARK: App
@@ -155,17 +173,21 @@ struct SharedLinkInbox {
     /// newer one, standing for the older too), so a caller may keep only the latest claim it has.
     ///
     /// A share `holdsLink` rejects (text with no URL in it) could never be shown, so it is got rid of at
-    /// once rather than left in the container, and never replaces an older share that holds a link.
+    /// once rather than left in the container, and never replaces an older share that holds a link. A
+    /// share at or below the delivered mark is superseded by one already delivered, and got rid of too.
     func claimLatest(holdsLink: (String) -> Bool) -> Claim? {
         claimWaitingFiles()
         removeAbandonedTemporaries()
+        let markCovered = raiseContainerDeliveredSequence(to: recordedDeliveredSequence)
+        let deliveredMark = max(recordedDeliveredSequence, containerDeliveredSequence())
         let delivered = deliveredNames
         var latest: (name: String, entry: Entry)?
         var names: Set<String> = []
         for name in claimedFileNames() {
             let url = claimedDirectory.appendingPathComponent(name)
             if delivered.contains(name) {
-                retryRemoval(of: name)
+                // Deleted only once the container's mark covers it (see `markDelivered`).
+                if markCovered { retryRemoval(of: name) }
                 continue
             }
             let data: Data
@@ -184,6 +206,11 @@ struct SharedLinkInbox {
                 discard(name)
                 continue
             }
+            guard entry.sequence > deliveredMark else {
+                Self.logger.info("Dropping a share superseded by one already delivered")
+                discard(name)
+                continue
+            }
             guard holdsLink(entry.text) else {
                 Self.logger.info("Dropping a share with no link in it")
                 discard(name)
@@ -194,14 +221,65 @@ struct SharedLinkInbox {
             latest = (name, entry)
         }
         guard let latest else { return nil }
-        return Claim(text: latest.entry.text, fileNames: names)
+        return Claim(text: latest.entry.text, fileNames: names, sequence: latest.entry.sequence)
     }
 
-    /// Records the claimed files as delivered, then deletes them: a file whose deletion fails stays
-    /// recorded, so it is never delivered again and its deletion is retried by the next claim.
+    /// Raises the delivered mark to the claim's sequence, records the claimed files as delivered, then
+    /// deletes them: a file whose deletion fails stays recorded, so it is never delivered again and its
+    /// deletion is retried by the next claim. The mark is raised first, so at every moment it or a file
+    /// still there covers the delivered sequence; should the container's mark fail to be written, the
+    /// files stay (recorded, never shown) until a later claim has written it.
     func markDelivered(_ claim: Claim) {
+        let mark = max(recordedDeliveredSequence, claim.sequence)
+        defaults.set(String(mark), forKey: Self.deliveredSequenceKey)
+        let markCovered = raiseContainerDeliveredSequence(to: mark)
         saveDelivered(deliveredNames.union(claim.fileNames))
+        guard markCovered else { return }
         for name in claim.fileNames { retryRemoval(of: name) }
+    }
+
+    /// The app's copy of the delivered mark; 0 when none is recorded.
+    private var recordedDeliveredSequence: UInt64 {
+        defaults.string(forKey: Self.deliveredSequenceKey).flatMap { UInt64($0) } ?? 0
+    }
+
+    /// The container's delivered mark; 0 when missing, or unreadable — the same on both the app's and
+    /// the extension's side, so a new share still follows whatever the app compares it with.
+    private func containerDeliveredSequence() -> UInt64 {
+        guard let data = try? Data(contentsOf: deliveredSequenceFile) else { return 0 }
+        guard let value = UInt64(String(decoding: data, as: UTF8.self)) else {
+            Self.logger.error("Shared link delivered-sequence file is unreadable; counting it as none")
+            return 0
+        }
+        return value
+    }
+
+    /// Raises the container's delivered mark to `sequence` and returns whether it now covers it. Written
+    /// under `sequenceLock`, so an extension recovering its sequence (`lastSequence`) reads the mark and
+    /// the remaining files as one: either the old mark with the delivered files still there, or the new
+    /// mark.
+    private func raiseContainerDeliveredSequence(to sequence: UInt64) -> Bool {
+        // Only the app writes the mark, and only ever raises it, so a mark already high enough needs
+        // no lock.
+        if containerDeliveredSequence() >= sequence { return true }
+        do {
+            var covered = false
+            try withSequenceLock {
+                if containerDeliveredSequence() >= sequence {
+                    covered = true
+                    return
+                }
+                try FileManager.default.createDirectory(
+                    at: deliveredSequenceFile.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try Data(String(sequence).utf8).write(to: deliveredSequenceFile, options: .atomic)
+                covered = true
+            }
+            return covered
+        } catch {
+            Self.logger.error("Could not record the delivered shared link sequence: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     /// Moves every finished file from `Inbox/` into `Claimed/`. A rename that fails (the file is gone,

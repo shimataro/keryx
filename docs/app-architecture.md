@@ -2165,7 +2165,10 @@ appleApp/
   the container, not by the clock, which can be set back — and the older ones go with it. The claimed names are recorded as delivered in the app's `UserDefaults` only once Home's
   `AddFeedRequestPresenter` takes the link, so one claimed before the app ended is claimed again; a
   delivered file whose deletion fails is never shown again, and its deletion is retried at the next
-  claim. A share that holds no link (`extractSharedFeedUrl` finds none) is deleted as it is claimed and never
+  claim. The highest sequence delivered is kept as a mark (`SharedLinks/delivered-sequence` in the container, which a
+  share whose sequence file is lost numbers itself after, and a copy in the app's `UserDefaults`): a share at or below it
+  — an older one whose read failed before a newer one was delivered, say — is deleted as it is claimed rather than shown
+  after the newer one, and a delivered file is deleted only once the container's mark covers it. A share that holds no link (`extractSharedFeedUrl` finds none) is deleted as it is claimed and never
   replaces one that does; the extension already declines text with no `http(s)://` in it, saying so. The app claims
   whenever it comes to the front (iOS's `scenePhase == .active`, macOS's
   `didBecomeActiveNotification`), never on a background launch. A `feed:`/`feeds:` link arrives through

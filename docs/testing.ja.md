@@ -104,6 +104,9 @@
   `SharedLinkInboxTests` は共有拡張の受信箱（`Platform/SharedLinkInbox.swift`）を一時ディレクトリーで動かし、
   取得の途中に書かれる共有を `beforeClaim` フックで、削除の失敗を `removeItem` で、2 回の共有の間に戻された時計を
   `now` で強制する。`beforePublish` フックでは、共有が受信箱に入るまで連番のロックを持ち続けることを確かめる。
+  読み取りの失敗は `readItem` で両方向に強制する：失敗した新しい共有は次の取得で取得され、失敗した古い共有は、新しい
+  共有が処理済みになった後で捨てられる——処理済みの印を書けないときも同じで、連番のファイルが失われた後でも新しい
+  共有は取得される。
   `AddFeedLinkDeliveryTests` は、共有と `feed:` リンクが通る 1 つの受け渡し口（`App/AddFeedLinkDelivery.swift`）を、
   アプリの起動を待たせたまま動かし、起動前に届く共有と `feed:` リンクを両方の順番で試す。`SidebarDialogStateTests` は、
   通知センターやタグの色選択を含め、どのシート、ポップオーバー、アラートも「フィードを追加」シートへのリンクを待たせることと、
