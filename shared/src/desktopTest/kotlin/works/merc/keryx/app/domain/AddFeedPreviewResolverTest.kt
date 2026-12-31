@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import works.merc.keryx.app.core.FEED_GUESS_PATHS
+import works.merc.keryx.app.core.FEED_GUESS_TIMEOUT_MS
 import works.merc.keryx.app.InMemoryFaviconMissStore
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.FeedFetchException
@@ -65,6 +66,7 @@ class AddFeedPreviewResolverTest {
     private fun resolver(
         driver: SqlDriver,
         db: KeryxDatabase,
+        guessTimeoutMillis: Long = FEED_GUESS_TIMEOUT_MS,
         handler: MockRequestHandler,
     ): AddFeedPreviewResolver {
         val clock = Clock { 1000L }
@@ -76,7 +78,11 @@ class AddFeedPreviewResolverTest {
             faviconMisses = InMemoryFaviconMissStore(),
             driver = driver,
         )
-        return AddFeedPreviewResolver(feedRepository, TagRepository(db, SyncScheduler {}, clock, Dispatchers.Unconfined))
+        return AddFeedPreviewResolver(
+            feedRepository,
+            TagRepository(db, SyncScheduler {}, clock, Dispatchers.Unconfined),
+            guessTimeoutMillis,
+        )
     }
 
     private fun withDb(block: suspend (SqlDriver, KeryxDatabase) -> Unit): Unit = runBlocking {
@@ -336,6 +342,27 @@ class AddFeedPreviewResolverTest {
         assertIs<AddFeedPreview.Single>(resolver.resolvePreview("https://ex.com/feed"))
 
         assertEquals(listOf("/feed"), requested.toList())
+    }
+
+    @Test
+    fun aSiteSearchRequestNothingAnswersIsGivenUpOnceWithoutHoldingThePreview() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db, guessTimeoutMillis = 200) { request ->
+            requested += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/post" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                // The top page and one guess never answer.
+                "/", "/feed" -> kotlinx.coroutines.awaitCancellation()
+                "/rss" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/rss"), multiple.candidates.map { it.url }, "the other guesses still count")
+        assertEquals(1, requested.count { it == "/" }, "the top page is not tried again")
+        assertEquals(1, requested.count { it == "/feed" }, "a guess is not tried again")
     }
 
     @Test

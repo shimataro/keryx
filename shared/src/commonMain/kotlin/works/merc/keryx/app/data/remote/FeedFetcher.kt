@@ -42,22 +42,31 @@ class FeedFetcher(
     private val permanentRedirects = setOf(301, 308)
     private val temporaryRedirects = setOf(302, 303, 307)
 
+    /**
+     * Fetches [url] as a feed.
+     *
+     * @param requestTimeoutMillis How long each request may take; `null` for the read timeout setting.
+     * @param timeoutRetries How many more times a request that timed out is tried.
+     */
     suspend fun fetch(
         url: String,
         etag: String? = null,
         lastModified: String? = null,
+        requestTimeoutMillis: Long? = null,
+        timeoutRetries: Int = FEED_TIMEOUT_RETRY_COUNT,
     ): Result<FetchedFeed> {
+        val timeoutMillis = requestTimeoutMillis ?: (readTimeoutSeconds() * MILLIS_PER_SECOND)
         var attempt = 0
         while (true) {
             try {
-                return doFetch(url, etag, lastModified, redirectCount = 0, permanentTarget = null)
+                return doFetch(url, etag, lastModified, redirectCount = 0, permanentTarget = null, timeoutMillis)
             } catch (e: CancellationException) {
                 // Coroutine cancellation is not a fetch failure — rethrow so a cancelled refresh
                 // never becomes a bogus FeedFetchException/FeedTimeoutException (and never retries).
                 throw e
             } catch (e: Throwable) {
                 if (isTimeout(e)) {
-                    if (attempt < FEED_TIMEOUT_RETRY_COUNT) {
+                    if (attempt < timeoutRetries) {
                         attempt++
                         continue
                     }
@@ -79,6 +88,7 @@ class FeedFetcher(
      * @param lastModified The previously received last-modified value, if available.
      * @param redirectCount The number of redirects already followed.
      * @param permanentTarget The permanent redirect destination to preserve across requests.
+     * @param timeoutMillis How long each request may take.
      * @return The parsed feed, a not-modified result, or an error describing the failed fetch.
      */
     private suspend fun doFetch(
@@ -87,6 +97,7 @@ class FeedFetcher(
         lastModified: String?,
         redirectCount: Int,
         permanentTarget: String?,
+        timeoutMillis: Long,
     ): Result<FetchedFeed> {
         if (redirectCount > MAX_REDIRECTS) {
             return Result.Err(FeedFetchException("Too many redirects"))
@@ -101,7 +112,7 @@ class FeedFetcher(
             client.get(url) {
                 etag?.let { header("If-None-Match", it) }
                 lastModified?.let { header("If-Modified-Since", it) }
-                timeout { requestTimeoutMillis = readTimeoutSeconds() * MILLIS_PER_SECOND }
+                timeout { requestTimeoutMillis = timeoutMillis }
             }
         } catch (e: CancellationException) {
             throw e
@@ -122,12 +133,12 @@ class FeedFetcher(
             in permanentRedirects -> {
                 val target = resolveLocation(response.headers["location"], url)
                     ?: return Result.Err(FeedFetchException("$status without Location header"))
-                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = target)
+                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = target, timeoutMillis)
             }
             in temporaryRedirects -> {
                 val target = resolveLocation(response.headers["location"], url)
                     ?: return Result.Err(FeedFetchException("$status without Location header"))
-                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = permanentTarget)
+                return doFetch(target, etag, lastModified, redirectCount + 1, permanentTarget = permanentTarget, timeoutMillis)
             }
             410 -> return Result.Err(FeedNotFoundException("Feed is gone", isGone = true))
             404 -> return Result.Err(FeedNotFoundException("Feed not found"))

@@ -488,6 +488,13 @@ const val CACHE_RETENTION_DAYS_DEFAULT = 30
  */
 val FEED_GUESS_PATHS = listOf("/feed", "/rss", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml")
 
+/**
+ * How long each request of the Add feed preview's site search ([FEED_GUESS_PATHS], and the site's top
+ * page before them) may take, tried once. Shorter than a feed's own read timeout: these addresses are
+ * guesses, often answered by nothing at all, and the preview waits for the slowest of them.
+ */
+const val FEED_GUESS_TIMEOUT_MS = 10_000L
+
 // --- Feed health ---
 /**
  * Internal marker written to `feed_fetch_state.last_error` when a feed responds 410 Gone. A fixed sentinel (not

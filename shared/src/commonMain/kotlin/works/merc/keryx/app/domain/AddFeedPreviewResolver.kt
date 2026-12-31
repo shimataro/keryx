@@ -6,6 +6,7 @@ import kotlinx.coroutines.coroutineScope
 import works.merc.keryx.app.core.DiscoveredFeedLink
 import works.merc.keryx.app.core.FeedDiscoveryException
 import works.merc.keryx.app.core.FEED_GUESS_PATHS
+import works.merc.keryx.app.core.FEED_GUESS_TIMEOUT_MS
 import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.NextcloudServerException
 import works.merc.keryx.app.core.NoFeedOnSiteException
@@ -94,6 +95,8 @@ fun addFeedAlreadySubscribed(url: String, subscribedUrls: Set<String>): Boolean 
 class AddFeedPreviewResolver(
     private val feedRepository: FeedRepository,
     private val tagRepository: TagRepository,
+    /** How long each request of the site search may take ([FEED_GUESS_TIMEOUT_MS]; shorter in tests). */
+    private val guessTimeoutMillis: Long = FEED_GUESS_TIMEOUT_MS,
 ) {
     /**
      * Previews [rawUrl] and maps the outcome for the add-feed dialog. Handles scheme resolution
@@ -138,7 +141,9 @@ class AddFeedPreviewResolver(
      * Looks for the feed of the site [pageUrl] belongs to, once [pageUrl] turned out to be neither a
      * feed nor a page linking to one (typically an article shared from a browser): first the links the
      * site's top page advertises, then [FEED_GUESS_PATHS] on the same site, fetched at once. Only the
-     * add-feed preview does this — a refresh never guesses.
+     * add-feed preview does this — a refresh never guesses. Each of these requests is tried once, for at
+     * most [guessTimeoutMillis]: a guess nothing answers must not hold the preview for a feed's full
+     * timeout.
      *
      * Every guess is returned as a candidate, never subscribed or shown as the one feed, so the user
      * sees the URL it came from and picks. Candidates that are one feed — the same URL once a permanent
@@ -153,7 +158,7 @@ class AddFeedPreviewResolver(
         val origin = UrlResolver.origin(pageUrl) ?: return null
         if (!UrlResolver.isRootPath(pageUrl)) {
             val root = "$origin/"
-            when (val top = feedRepository.previewFeed(root)) {
+            when (val top = feedRepository.previewFeed(root, guessTimeoutMillis)) {
                 is Result.Ok -> return listOf(DiscoveredFeedLink(url = root, title = top.value.title))
                 is Result.Err -> (top.exception as? FeedDiscoveryException)?.let { return it.candidates }
             }
@@ -161,7 +166,7 @@ class AddFeedPreviewResolver(
         val guessed: List<Pair<String, FetchedFeed?>> = coroutineScope {
             FEED_GUESS_PATHS.map { path ->
                 val url = origin + path
-                async { url to feedRepository.previewFeed(url).valueOrNull }
+                async { url to feedRepository.previewFeed(url, guessTimeoutMillis).valueOrNull }
             }.awaitAll()
         }
         val seenUrls = mutableSetOf<String>()
