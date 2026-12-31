@@ -164,15 +164,19 @@ struct KeryxApp: App {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.takeSharedLinks()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            model.leftFront()
+        }
         #endif
         #if os(iOS)
         // iOS runs its maintenance once the scene first becomes active (not from `AppModel.init`,
         // which a background launch also runs), keeps its refresh loop to the foreground, and keeps
         // the next background refresh scheduled.
-        .onChange(of: scenePhase, initial: true) { _, phase in
+        .onChange(of: scenePhase, initial: true) { oldPhase, phase in
             // The app's "in front" state (an automatic refresh posts no new-article notification
             // while it is). macOS reports the main window's key state instead (`AppDelegate`).
             model.setAppForeground(phase == .active)
+            if oldPhase == .active && phase != .active { model.leftFront() }
             switch phase {
             case .active:
                 ExternalAppLaunch.shared.clear()

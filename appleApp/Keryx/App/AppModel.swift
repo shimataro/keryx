@@ -151,25 +151,26 @@ final class AppModel {
     private var isInForeground = false
     /// Counts opened `.opml` files, so a read that finishes after a newer file was opened is dropped.
     private var openedDocumentGeneration = 0
-    /// The latest opened document's text waiting for the start (`.some(nil)`: it could not be read).
-    private var pendingOpenedDocument: String??
-    /// The one task waiting for the start to deliver `pendingOpenedDocument`.
-    private var openedDocumentDelivery: Task<Void, Never>?
+    /// The latest opened document's text waiting for the start (`nil`: it could not be read).
+    @ObservationIgnored private lazy var openedDocuments = DeliveryAfterStart<String?>(
+        started: { [weak self] in await self?.startup.value() != nil },
+        deliver: { [weak self] xml in self?.sdk?.importOpenedOpml(xml: xml) }
+    )
 
     /// Where the share extension leaves what was shared to Keryx; `nil` without the App Group.
     private let sharedLinkInbox = SharedLinkInbox.appGroup()
-    /// The latest share claimed from the inbox and not yet handed to the SDK.
-    private var pendingSharedLink: SharedLinkInbox.Claim?
-    /// The share handed to the SDK and not yet taken by Home's Add feed sheet: marked delivered in the
-    /// inbox only once it is, so a share still latched (behind Setup, say) when the app ends is shown
-    /// by the next launch instead of being lost.
-    private var handedOverSharedLink: SharedLinkInbox.Claim?
-    /// The one task waiting for the start to deliver `pendingSharedLink`.
-    private var sharedLinkDelivery: Task<Void, Never>?
-    /// The latest `feed:` link opened and not yet handed to the SDK.
-    private var pendingFeedLink: String?
-    /// The one task waiting for the start to deliver `pendingFeedLink`.
-    private var feedLinkDelivery: Task<Void, Never>?
+    /// Gets a share or a `feed:` link to Home's Add feed sheet once the SDK has started.
+    @ObservationIgnored private lazy var addFeedLinks = AddFeedLinkDelivery(
+        started: { [weak self] in await self?.startup.value() != nil },
+        hand: { [weak self] link in
+            guard let sdk = self?.sdk else { return }
+            switch link {
+            case .share(let claim): sdk.requestAddFeedFromSharedText(text: claim.text)
+            case .feedLink(let url): sdk.requestAddFeedFromFeedUrl(url: url)
+            }
+        },
+        markDelivered: { [weak self] claim in self?.sharedLinkInbox?.markDelivered(claim) }
+    )
 
     /// Takes what was shared to Keryx through the share extension since the last look, and opens the
     /// latest in the Add feed sheet once the SDK has started (see `SharedLinkInbox`). Called whenever
@@ -179,50 +180,26 @@ final class AppModel {
     func takeSharedLinks() {
         guard let claim = sharedLinkInbox?.claimLatest(holdsLink: { SharedFeedUrlKt.extractSharedFeedUrl(text: $0) != nil })
         else { return }
-        pendingSharedLink = claim
-        if sharedLinkDelivery == nil {
-            sharedLinkDelivery = Task { await deliverSharedLink() }
-        }
+        addFeedLinks.offer(.share(claim))
     }
 
-    /// Hands the waiting share to the SDK once it has started. It is marked delivered in the inbox only
-    /// when Home's sheet takes it (`releaseAddFeedRequest`): a launch that ends before then leaves it
-    /// for the next one.
-    private func deliverSharedLink() async {
-        let sdk = await startup.value()
-        sharedLinkDelivery = nil
-        guard let sdk, let claim = pendingSharedLink else { return }
-        pendingSharedLink = nil
-        handedOverSharedLink = claim
-        sdk.requestAddFeedFromSharedText(text: claim.text)
+    /// The app has left the front (`AddFeedLinkDelivery.leftFront`).
+    func leftFront() {
+        addFeedLinks.leftFront()
     }
 
-    /// Takes the link waiting for Home's Add feed sheet (`AddFeedRequests.release`), and marks the share
-    /// handed over for it delivered — taken now, or replaced by a newer link that is.
+    /// Takes the link waiting for Home's Add feed sheet (`AddFeedRequests.release`), and marks the
+    /// shares it stands for delivered.
     func releaseAddFeedRequest() -> String? {
         guard let url = sdk?.addFeedRequests.release(homeShowing: true) else { return nil }
-        if let claim = handedOverSharedLink {
-            handedOverSharedLink = nil
-            sharedLinkInbox?.markDelivered(claim)
-        }
+        addFeedLinks.linkTaken()
         return url
     }
 
     /// Opens a `feed:` / `feeds:` link the app was opened with in the Add feed sheet, once the SDK has
     /// started; only the latest waits.
     func openFeedLink(_ url: URL) {
-        pendingFeedLink = url.absoluteString
-        if feedLinkDelivery == nil {
-            feedLinkDelivery = Task { await deliverFeedLink() }
-        }
-    }
-
-    private func deliverFeedLink() async {
-        let sdk = await startup.value()
-        feedLinkDelivery = nil
-        guard let sdk, let link = pendingFeedLink else { return }
-        pendingFeedLink = nil
-        sdk.requestAddFeedFromFeedUrl(url: link)
+        addFeedLinks.offer(.feedLink(url.absoluteString))
     }
 
     /// Reports whether the app is in front (`KeryxSdk.setAppForeground`), now or as soon as there is an
@@ -364,27 +341,14 @@ final class AppModel {
         // An earlier document already read and waiting is superseded now, not once this one is read:
         // a start in between must not deliver it, nor Settings take one already handed to the SDK
         // (Setup holds it back until it is done).
-        pendingOpenedDocument = nil
+        openedDocuments.waiting = nil
         sdk?.withdrawOpenedOpml()
         Task {
             let xml = await Self.readOpenedDocument(url)
             // A newer file was opened while this one was read: that one replaces it.
             guard generation == openedDocumentGeneration else { return }
-            pendingOpenedDocument = .some(xml)
-            if openedDocumentDelivery == nil {
-                openedDocumentDelivery = Task { await deliverOpenedDocument() }
-            }
+            openedDocuments.offer(xml)
         }
-    }
-
-    /// Hands the waiting opened document to the SDK once it has started. One at a time
-    /// (`openedDocumentDelivery`); a document set while it waits is the one delivered.
-    private func deliverOpenedDocument() async {
-        let sdk = await startup.value()
-        openedDocumentDelivery = nil
-        guard let sdk, case .some(let xml) = pendingOpenedDocument else { return }
-        pendingOpenedDocument = nil
-        sdk.importOpenedOpml(xml: xml)
     }
 
     /// Reads an opened document off the main actor, keeping its security-scoped access active until

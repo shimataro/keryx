@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+
+/// Drives an `AddFeedLinkDelivery` with a start the test holds back and releases, so every
+/// interleaving is forced rather than left to which task resumes first.
+@MainActor
+private final class Harness {
+    private(set) var handed: [AddFeedLinkDelivery.Link] = []
+    private(set) var delivered: [SharedLinkInbox.Claim] = []
+    private var startResult: Bool?
+    private var startWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var handWaiter: CheckedContinuation<Void, Never>?
+
+    lazy var delivery = AddFeedLinkDelivery(
+        started: { [unowned self] in await waitForStart() },
+        hand: { [unowned self] link in
+            handed.append(link)
+            handWaiter?.resume()
+            handWaiter = nil
+        },
+        markDelivered: { [unowned self] claim in delivered.append(claim) }
+    )
+
+    private func waitForStart() async -> Bool {
+        if let startResult { return startResult }
+        return await withCheckedContinuation { startWaiters.append($0) }
+    }
+
+    /// Finishes the start and waits until the delivery has handed `count` links in all.
+    func start(thenWaitForHandedCount count: Int) async {
+        startResult = true
+        let waiters = startWaiters
+        startWaiters = []
+        waiters.forEach { $0.resume(returning: true) }
+        await waitForHanded(count: count)
+    }
+
+    func waitForHanded(count: Int) async {
+        while handed.count < count {
+            await withCheckedContinuation { handWaiter = $0 }
+        }
+    }
+}
+
+@MainActor
+struct AddFeedLinkDeliveryTests {
+    private let share = SharedLinkInbox.Claim(text: "https://example.com/post", fileNames: ["1.json"])
+    private let feedLink = "feed://example.com/rss"
+
+    @Test
+    func aFeedLinkWinsOverAShareClaimedTheSameTimeWhicheverArrivesFirst() async {
+        for shareFirst in [true, false] {
+            let harness = Harness()
+            if shareFirst {
+                harness.delivery.offer(.share(share))
+                harness.delivery.offer(.feedLink(feedLink))
+            } else {
+                harness.delivery.offer(.feedLink(feedLink))
+                harness.delivery.offer(.share(share))
+            }
+
+            await harness.start(thenWaitForHandedCount: 1)
+
+            #expect(harness.handed == [.feedLink(feedLink)], "share first: \(shareFirst)")
+            #expect(harness.delivered.isEmpty, "not before the sheet has taken the link")
+            harness.delivery.linkTaken()
+            #expect(harness.delivered == [share], "the share the link replaced is delivered with it")
+        }
+    }
+
+    @Test
+    func aShareClaimedOnceTheAppHasBeenAwayReplacesAnEarlierFeedLink() async {
+        let harness = Harness()
+        harness.delivery.offer(.feedLink(feedLink))
+        await harness.start(thenWaitForHandedCount: 1)
+
+        harness.delivery.leftFront()
+        harness.delivery.offer(.share(share))
+        await harness.waitForHanded(count: 2)
+
+        #expect(harness.handed == [.feedLink(feedLink), .share(share)])
+    }
+
+    @Test
+    func aShareIsMarkedDeliveredOnlyOnceTheSheetHasTakenIt() async {
+        let harness = Harness()
+        harness.delivery.offer(.share(share))
+        await harness.start(thenWaitForHandedCount: 1)
+
+        // Held back (behind Setup, say): the next launch claims it again.
+        #expect(harness.handed == [.share(share)])
+        #expect(harness.delivered.isEmpty)
+
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [share])
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [share], "delivered once")
+    }
+
+    @Test
+    func aShareSetAsideForAFeedLinkTheSheetHasTakenIsDeliveredAtOnce() async {
+        let harness = Harness()
+        harness.delivery.offer(.feedLink(feedLink))
+        await harness.start(thenWaitForHandedCount: 1)
+        harness.delivery.linkTaken()
+
+        harness.delivery.offer(.share(share))
+
+        #expect(harness.handed == [.feedLink(feedLink)], "the feed link opened this time still wins")
+        #expect(harness.delivered == [share], "nothing else will take it")
+    }
+
+    @Test
+    func aShareSetAsideForAFeedLinkStillWaitingIsDeliveredWithIt() async {
+        let harness = Harness()
+        harness.delivery.offer(.feedLink(feedLink))
+        await harness.start(thenWaitForHandedCount: 1)
+
+        harness.delivery.offer(.share(share))
+        #expect(harness.delivered.isEmpty, "the feed link has not been taken yet")
+
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [share])
+    }
+
+    @Test
+    func onlyTheLatestLinkWaitingForTheStartIsHanded() async {
+        let harness = Harness()
+        let newer = SharedLinkInbox.Claim(text: "https://example.com/newer", fileNames: ["1.json", "2.json"])
+        harness.delivery.offer(.share(share))
+        harness.delivery.leftFront()
+        harness.delivery.offer(.share(newer))
+
+        await harness.start(thenWaitForHandedCount: 1)
+
+        #expect(harness.handed == [.share(newer)])
+    }
+}
