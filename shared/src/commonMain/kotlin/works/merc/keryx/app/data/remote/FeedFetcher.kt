@@ -25,7 +25,8 @@ import works.merc.keryx.app.core.Result
  * with `followRedirects = false` and `expectSuccess = false` so this class can
  * handle status codes explicitly.
  *
- * Follows all redirect codes and guards against redirect loops ([MAX_REDIRECTS]).
+ * Follows all redirect codes and guards against redirect loops ([MAX_REDIRECTS]). Requests only
+ * `http://` and `https://` URLs, a redirect's target included.
  */
 class FeedFetcher(
     private val client: HttpClient,
@@ -82,6 +83,11 @@ class FeedFetcher(
     ): Result<FetchedFeed> {
         if (redirectCount > MAX_REDIRECTS) {
             return Result.Err(FeedFetchException("Too many redirects"))
+        }
+        // The URL can come from anyone — a link shared to Keryx, a feed's own redirect — and only an
+        // http(s) one is a feed's address: anything else (file:, ftp:, a custom scheme) is never requested.
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            return Result.Err(FeedFetchException("Unsupported URL scheme"))
         }
 
         val response = try {

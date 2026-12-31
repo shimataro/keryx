@@ -204,6 +204,7 @@ class SharedFeedUrlTest {
     fun aFeedLinkNamingOnlyAHostLeavesTheSchemeToThePreview() {
         assertEquals("example.com/feed.xml?x=1#top", feedSchemeUrl("feed://example.com/feed.xml?x=1#top"))
         assertEquals("example.com:8080/rss", feedSchemeUrl("feed://example.com:8080/rss"))
+        assertEquals("user:pass@example.com/rss", feedSchemeUrl("feed://user:pass@example.com/rss"))
     }
 
     @Test
@@ -235,6 +236,10 @@ class SharedFeedUrlTest {
         assertNull(feedSchemeUrl("feed:https:///rss"), "no host inside")
         assertNull(feedSchemeUrl("feed:javascript:alert(1)"), "another scheme inside")
         assertNull(feedSchemeUrl("feed:file:///etc/passwd"), "another scheme inside")
+        assertNull(feedSchemeUrl("feed://file:///etc/passwd"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feeds://file:///etc/passwd"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feed://ftp://example.com/rss"), "another scheme where the host belongs")
+        assertNull(feedSchemeUrl("feed://file:/etc/passwd"), "another scheme where the host belongs")
         assertNull(feedSchemeUrl("feed://example.com/a b"), "whitespace inside")
         assertNull(feedSchemeUrl("feed:example.com/rss"), "neither // nor an inner scheme")
         assertNull(feedSchemeUrl("feedx://example.com/rss"))

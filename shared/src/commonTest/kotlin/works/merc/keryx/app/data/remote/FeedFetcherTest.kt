@@ -46,6 +46,37 @@ class FeedFetcherTest {
     }
 
     @Test
+    fun aUrlOtherThanHttpOrHttpsIsNeverRequested() = runBlocking {
+        val requested = mutableListOf<String>()
+        val f = fetcherWith { request ->
+            requested += request.url.toString()
+            respond(RSS, HttpStatusCode.OK)
+        }
+
+        for (url in listOf("file:///etc/passwd", "ftp://ex.com/feed", "javascript:alert(1)")) {
+            val r = f.fetch(url)
+            assertIs<Result.Err>(r, url)
+            assertIs<FeedFetchException>(r.exception, url)
+        }
+        assertEquals(emptyList(), requested)
+    }
+
+    @Test
+    fun aRedirectToAUrlOtherThanHttpOrHttpsIsNotFollowed() = runBlocking {
+        val requested = mutableListOf<String>()
+        val f = fetcherWith { request ->
+            requested += request.url.toString()
+            respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "file:///etc/passwd"))
+        }
+
+        val r = f.fetch("https://ex.com/feed")
+
+        assertIs<Result.Err>(r)
+        assertIs<FeedFetchException>(r.exception)
+        assertEquals(listOf("https://ex.com/feed"), requested)
+    }
+
+    @Test
     fun fetchesAndParsesRss() = runBlocking {
         val f = fetcherWith { respond(RSS, HttpStatusCode.OK, headersOf(HttpHeaders.ETag, "etag-1")) }
         val r = f.fetch("https://ex.com/feed")
