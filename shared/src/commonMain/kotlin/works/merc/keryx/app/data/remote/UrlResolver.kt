@@ -62,11 +62,15 @@ object UrlResolver {
         return if (hasScheme(trimmed)) trimmed else "https://$trimmed"
     }
 
-    /** True if [url] parses and its path is the site's root (`/` or empty), whatever its query. */
-    fun isRootPath(url: String): Boolean {
+    /**
+     * True if [url] parses, its path is the site's root (`/` or empty) and it has no query: the site's
+     * top page itself. A query (`/?p=42`) can select an article rather than the top page, so a URL with
+     * one is not it.
+     */
+    fun isTopPage(url: String): Boolean {
         if (url.isBlank()) return false
         val u = runCatching { Url(url) }.getOrNull() ?: return false
-        return u.encodedPath.isEmpty() || u.encodedPath == "/"
+        return (u.encodedPath.isEmpty() || u.encodedPath == "/") && u.encodedQuery.isEmpty()
     }
 
     /** Returns the scheme://host[:port] origin of [url], or null. */

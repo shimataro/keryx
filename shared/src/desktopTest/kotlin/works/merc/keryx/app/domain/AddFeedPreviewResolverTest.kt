@@ -291,6 +291,23 @@ class AddFeedPreviewResolverTest {
     }
 
     @Test
+    fun aRootUrlWithAQueryStillHasItsTopPageLookedAt() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPathAndQuery
+            when (request.url.encodedPathAndQuery) {
+                "/" -> respond(DISCOVERY_HTML, HttpStatusCode.OK)
+                else -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/?p=42"))
+
+        assertEquals(listOf("https://ex.com/feed.xml", "https://ex.com/atom.xml"), multiple.candidates.map { it.url })
+        assertEquals(listOf("/?p=42", "/"), requested.toList(), "the queryless top page after the page given")
+    }
+
+    @Test
     fun aBrokenFeedWithNoOtherFeedOnItsSiteKeepsItsOwnError() = withDb { driver, db ->
         val resolver = resolver(driver, db) { request ->
             when (request.url.encodedPath) {

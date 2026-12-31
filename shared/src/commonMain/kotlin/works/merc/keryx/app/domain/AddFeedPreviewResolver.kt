@@ -165,7 +165,7 @@ class AddFeedPreviewResolver(
      */
     private suspend fun guessSiteFeeds(pageUrl: String): List<DiscoveredFeedLink>? {
         val origin = UrlResolver.origin(pageUrl) ?: return null
-        if (!UrlResolver.isRootPath(pageUrl)) {
+        if (!UrlResolver.isTopPage(pageUrl)) {
             topPageFeeds("$origin/")?.let { return it }
         }
         val guessed: List<Pair<String, FetchedFeed?>> = coroutineScope {
