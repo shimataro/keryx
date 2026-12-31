@@ -58,8 +58,8 @@ struct SharedLinkInboxTests {
     @Test
     func theLatestShareWinsAndStandsForTheOlderOnes() throws {
         defer { cleanUp() }
-        try inbox(at: 2_000).write(text: "newer")
         try inbox(at: 1_000).write(text: "older")
+        try inbox(at: 2_000).write(text: "newer")
 
         let claim = try #require(inbox().claimLatest())
         #expect(claim.text == "newer")
@@ -70,7 +70,17 @@ struct SharedLinkInboxTests {
     }
 
     @Test
-    func sharesAtTheSameTimeAreDecidedByFileNameEveryTime() throws {
+    func theLaterShareWinsWhenTheClockWasSetBackBetweenThem() throws {
+        defer { cleanUp() }
+        try inbox(at: 2_000).write(text: "first")
+        try inbox(at: 1_000).write(text: "second")
+
+        let claim = try #require(inbox().claimLatest())
+        #expect(claim.text == "second")
+    }
+
+    @Test
+    func sharesAtTheSameTimeAreDecidedTheSameWayEveryTime() throws {
         defer { cleanUp() }
         try inbox(at: 1_000).write(text: "a")
         try inbox(at: 1_000).write(text: "b")
@@ -78,6 +88,32 @@ struct SharedLinkInboxTests {
         let first = try #require(inbox().claimLatest())
         let second = try #require(inbox().claimLatest())
         #expect(first == second, "the same share is picked whichever claim asks")
+        #expect(first.text == "b")
+    }
+
+    @Test
+    func aDamagedSequenceFileStillOrdersANewShareAfterTheWaitingOnes() throws {
+        defer { cleanUp() }
+        let box = inbox()
+        try box.write(text: "first")
+        try box.write(text: "second")
+        try Data("garbage".utf8).write(to: box.sequenceFile)
+
+        try box.write(text: "third")
+
+        #expect(try #require(box.claimLatest()).text == "third")
+    }
+
+    @Test
+    func theSequenceCarriesOnOnceEverythingWasDelivered() throws {
+        defer { cleanUp() }
+        try inbox(at: 2_000).write(text: "first")
+        inbox().markDelivered(try #require(inbox().claimLatest()))
+
+        try inbox(at: 1_000).write(text: "second")
+        try inbox(at: 1_000).write(text: "third")
+
+        #expect(try #require(inbox().claimLatest()).text == "third")
     }
 
     @Test

@@ -17,8 +17,8 @@ import os
 /// by the next one. A delivered file whose deletion fails is remembered in `UserDefaults` and never
 /// delivered again; its deletion is retried instead.
 ///
-/// "Latest" is the share time the extension recorded, by the device's clock: with the clock set back
-/// between two shares, the older one can be shown (see `docs/known-issues.md`).
+/// "Latest" is by a sequence number every share takes under a file lock (`nextSequence`), not by the
+/// clock, so a clock set back between two shares still leaves the later one shown.
 ///
 /// Foundation only: the share extension compiles this file too and links nothing else of the app's.
 struct SharedLinkInbox {
@@ -29,6 +29,9 @@ struct SharedLinkInbox {
     struct Entry: Codable, Equatable {
         /// What was shared: a URL's absolute string, or plain text holding one.
         let text: String
+        /// Orders shares: each takes one more than the last, under `sequenceLock`.
+        let sequence: UInt64
+        /// When it was shared, for the log only; the clock can be set back, so it orders nothing.
         let sharedAt: Date
     }
 
@@ -41,6 +44,10 @@ struct SharedLinkInbox {
 
     let inboxDirectory: URL
     let claimedDirectory: URL
+    /// The last sequence number taken, written whole (atomically) under `sequenceLock`.
+    let sequenceFile: URL
+    /// The file whose `flock` serializes taking a sequence number across extension processes.
+    let sequenceLock: URL
     let defaults: UserDefaults
     var now: () -> Date = Date.init
     /// Test hook: runs just before a file is claimed, to force a share arriving at that moment.
@@ -58,6 +65,8 @@ struct SharedLinkInbox {
     init(container: URL, defaults: UserDefaults) {
         inboxDirectory = container.appendingPathComponent("SharedLinks/Inbox", isDirectory: true)
         claimedDirectory = container.appendingPathComponent("SharedLinks/Claimed", isDirectory: true)
+        sequenceFile = container.appendingPathComponent("SharedLinks/sequence")
+        sequenceLock = container.appendingPathComponent("SharedLinks/sequence.lock")
         self.defaults = defaults
     }
 
@@ -77,7 +86,7 @@ struct SharedLinkInbox {
     func write(text: String) throws {
         try FileManager.default.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
         let name = UUID().uuidString
-        let data = try JSONEncoder().encode(Entry(text: text, sharedAt: now()))
+        let data = try JSONEncoder().encode(Entry(text: text, sequence: try nextSequence(), sharedAt: now()))
         let temporary = inboxDirectory.appendingPathComponent(Self.temporaryPrefix + name)
         try data.write(to: temporary)
         do {
@@ -88,6 +97,40 @@ struct SharedLinkInbox {
             try? FileManager.default.removeItem(at: temporary)
             throw error
         }
+    }
+
+    /// Takes the next sequence number. Each share runs in an extension process of its own, so the
+    /// read-increment-write is held under an exclusive `flock`, which the system releases should the
+    /// process die holding it. The number is taken before the file is renamed into `Inbox/`, so a
+    /// share visible to the app always has a smaller number than any share taken after it.
+    private func nextSequence() throws -> UInt64 {
+        let descriptor = open(sequenceLock.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(descriptor) }
+        while flock(descriptor, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        defer { flock(descriptor, LOCK_UN) }
+        let next = lastSequence() + 1
+        try Data(String(next).utf8).write(to: sequenceFile, options: .atomic)
+        return next
+    }
+
+    /// The last number taken. The file is only ever replaced whole, so it is missing (no share yet) or
+    /// complete; should anything else have damaged it, the numbers of the shares still waiting are the
+    /// ones a new share must follow.
+    private func lastSequence() -> UInt64 {
+        if let data = try? Data(contentsOf: sequenceFile) {
+            if let value = UInt64(String(decoding: data, as: UTF8.self)) { return value }
+            Self.logger.error("Shared link sequence file is unreadable; continuing after the waiting shares")
+        }
+        let waiting = [inboxDirectory, claimedDirectory].flatMap { directory in
+            ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+                .filter(Self.isShareFile)
+                .compactMap { try? Data(contentsOf: directory.appendingPathComponent($0)) }
+                .compactMap { try? JSONDecoder().decode(Entry.self, from: $0).sequence }
+        }
+        return waiting.max() ?? 0
     }
 
     // MARK: App
@@ -114,7 +157,7 @@ struct SharedLinkInbox {
                 continue
             }
             names.insert(name)
-            if let current = latest, (current.entry.sharedAt, current.name) >= (entry.sharedAt, name) { continue }
+            if let current = latest, (current.entry.sequence, current.name) >= (entry.sequence, name) { continue }
             latest = (name, entry)
         }
         guard let latest else { return nil }
