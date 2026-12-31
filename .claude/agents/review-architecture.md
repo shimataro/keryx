@@ -19,7 +19,7 @@ You review Keryx (a cross-platform RSS reader, Kotlin Multiplatform / Compose Mu
 
 Reference: `docs/error-design.md` and `docs/external-spec.md` are already in your context —
 `.claude/CLAUDE.md` imports them at session start — so consult them directly rather than
-re-reading them. `docs/app-architecture.md` is **not** imported (it is ~160KB): `grep` it for the
+re-reading them. `docs/app-architecture.md` is **not** imported (it is large): `grep` it for the
 section heading the diff touches and read only that section.
 
 ## Not yours
@@ -90,7 +90,8 @@ section heading the diff touches and read only that section.
 - Does a failure halfway through a multi-step operation leave inconsistent state behind (one write
   applied, the next not, outside a transaction)?
 - Does a notification kept in the bell carry a next action (`AppNotificationAction`), and is its text
-  built through `NotificationMessages` rather than hardcoded?
+  emitted as `NotificationText` / `InfoDialogText` data that each UI localizes, never as a string?
+  (`NotificationMessages` is only for the new-articles OS notification.)
 - Is a new or changed `ErrorKind` / `NotificationText` fine-grained enough for the UI to say why the
   error happened and what to do ("Error Message Wording" in `docs/error-design.md`)? One category
   that merges causes needing different next steps (an unreachable host vs. a 404 vs. a parse
@@ -98,7 +99,7 @@ section heading the diff touches and read only that section.
 
 ## Checklist — scope
 
-- Has anything outside the α scope (JSON Feed / mobile notifications) slipped
+- Has anything outside the current scope (`docs/external-spec.md`, e.g. JSON Feed in §3) slipped
   in? (Note: the in-reader WebView article view *is* in scope — it's the shipped
   reader, `presentation/article/ArticleWebViewHtml.kt` (`:shared`) + `composewebview`.)
 - Does the change contradict a decision recorded in the design docs? If a doc looks wrong, say so as

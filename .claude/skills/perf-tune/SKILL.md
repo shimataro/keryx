@@ -81,7 +81,7 @@ measurement method (see Step 2); one candidate can span several axes.
    mutable resource touched from more than one dispatcher/coroutine without the
    serialization the surrounding code assumes. Finding one is a correctness
    risk, not a speed one, so it is tiered and gated like any other candidate
-   (see Optimization targets #16 and the Step 2 measurement note below).
+   (see "Concurrency hazard audit" under Optimization targets and the Step 2 measurement note below).
 
 Always label which axis a change belongs to. An axis-2 change is **not** a
 speed-up and must never be reported as one.
@@ -125,17 +125,26 @@ contact with a tempting optimization.
   the next sync reverts to the other device's value — the user sees an article
   they marked read come back unread.
 - Do not change soft-delete / tombstone semantics (`deleted_at` /
-  `deleted_updated_at`), and never drop the `deleted_at IS NULL` filter from a
-  UI/list/search query to save a predicate.
+  `deleted_updated_at` / `deleted_cached_at`), and never drop or simplify the
+  visibility predicate of a UI/list/count/search query to save a term. It is one
+  shared predicate — `articleVisibleSql` / `isVisible` in
+  `data/local/ArticleVisibility.kt`, spelled out in `articles.sq` — and a bare
+  `deleted_at IS NULL` is **not** equivalent: it hides a starred article another
+  device's cleanup deleted, and one seen in its feed after that cleanup.
 - **Schema changes carry a sync-compatibility cost (mandatory Red-tier
-  disclosure).** Even adding a single index means a new `.sqm` and
-  `user_version` 2 → 3, which:
-  1. makes **older app versions reject the newer cloud DB** with
-     `SchemaVersionException` (`docs/sync-architecture.md` "Schema Version"); and
-  2. breaks `DatabaseMerger.validateSchema`, whose `when` is an exact match
-     (`2L -> EXPECTED_SCHEMA_V2; else -> return false`) — without adding the `3L`
-     branch in the same change, a perfectly good cloud DB is misclassified as
-     corrupt.
+  disclosure).** Even adding a single index means a new `.sqm` numbered with the
+  current version, which bumps `user_version` (highest `.sqm` number + 1 — read it
+  from the directory, never from a doc). Read `docs/sync-architecture.md`
+  "Schema Version" first, then state in the report:
+  1. **what an older build does** — it cannot open the migrated local database
+     (`DATABASE_TOO_NEW`), and, when the change adds or alters a **synced column**,
+     the transport schema version rises too, so older devices stop syncing with
+     `SchemaVersionException` until they update; and
+  2. **what is registered in the same change** — the new version in
+     `MergeSchema.EXPECTED_TABLES` (from which `EXPECTED_SCHEMAS` derives; an
+     unregistered version leaves `DatabaseMerger.validateSchema` undetermined, so
+     the merge fails as transient), and for a synced column also `TransportSchema`
+     and the capture triggers' column lists.
 
   Never add an index without stating both points in the report.
 
@@ -144,7 +153,7 @@ contact with a tempting optimization.
 - HTTPS only. Never relax TLS or certificate validation for latency.
 - Do not remove the `MAX_REDIRECTS=5` loop guard, nor the
   `followRedirects = false` / `expectSuccess = false` client config in
-  `PlatformModule.desktop.kt` — `FeedFetcher`'s redirect classification (301/308
+  `di/HttpClientFactory.kt` — `FeedFetcher`'s redirect classification (301/308
   vs 302/303/307 vs 410) depends on receiving those responses itself.
 - Never skip OAuth PKCE or `state` verification to shave a round trip.
 - Do not widen token-storage permissions or cache lifetimes (Keychain, or the
@@ -182,47 +191,47 @@ Tier every candidate; the tier decides the gate.
 | --- | --- | --- |
 | **Green** | Local, behavior-preserving, integrity-irrelevant (narrowing a projection, hoisting a loop invariant, moving CPU work out of a transaction) | Covered by the single Step 4 approval |
 | **Yellow** | Semantics must be *proven* equal (batching an N+1, changing concurrency, changing dispatchers, reworking Flow operators, adding a progress indicator) | Step 4 approval **plus** a test and a measurement |
-| **Red** | PRAGMA / `.sq` schema / migrations / merge / FTS / sync / OAuth paths / any **new** optimistic display / a **latent concurrency hazard** found by the #16 audit (a serialization-boundary bypass, Red even when no speed win is claimed — distinct from the Yellow row's *deliberate* concurrency/dispatcher change) | **Individually approved, one at a time**, with the integrity and sync-compatibility impact spelled out first |
+| **Red** | PRAGMA / `.sq` schema / migrations / merge / FTS / sync / OAuth paths / any **new** optimistic display / a **latent concurrency hazard** found by the concurrency hazard audit (a serialization-boundary bypass, Red even when no speed win is claimed — distinct from the Yellow row's *deliberate* concurrency/dispatcher change) | **Individually approved, one at a time**, with the integrity and sync-compatibility impact spelled out first |
 
 ## Optimization targets
 
-Where to look, by axis. These are verified real hot spots, **not a mandate** —
-only act on what you actually measured.
+Where to look, by axis. These are **candidates, not verified hot spots and not a
+mandate**: the code moves faster than this list. Confirm that each still holds in the
+current source before proposing it, drop the ones already done, and only act on what
+you actually measured. Refer to a target by its name, never by its number.
 
 ### Axis 1 — reduce total work
 
-1. **Per-article HTML DOM parse.** `HtmlText.toPlainText` is
-   `Ksoup.parse(html).text()`, called once per article in
-   `ArticleRepository.upsertParsed` — and it sits **inside** the
-   `db.transaction {}`, so CPU-heavy parsing holds the DB write lock (also axis
-   3). Hoisting the parse out of the transaction is semantics-preserving.
-   `ArticleWebViewHtml.extractLinks` runs another full `Ksoup.parse` per rendered
-   article.
-2. **Whole-list recomputation.** `HomeViewModel.articles` rebuilds a `HashSet`
-   and runs `sortedWith` + `filter` + `reversed()` over *every* article on each
-   emission — including a single read toggle. Same family: the linear scans in
-   `groupFeedsByFolder` / `feedListRowIndex`, and the per-character
-   `AnnotatedString` build in `markedToAnnotatedString` for every search row.
-3. **SQL N+1.** `ArticleRepository.search` issues a `getById` per FTS hit;
-   `upsertParsed` issues a `getByFeedAndGuid` per article purely to count new
-   ones; `markArticlesAsRead` loops single-row `UPDATE`s.
-4. **Unbounded query / over-wide projection.** `articles.sq`'s `watchAll` has no
-   `LIMIT` and selects `a.*`, pulling full `content` and `search_text` for every
-   article into memory even though the list pane renders neither.
-5. **Expensive statements.** `softDeleteExpired`'s per-row correlated subquery;
-   `FtsManager.indexMissing`'s `NOT IN (SELECT id FROM articles_fts_docsize)`.
-6. **Index design.** `idx_articles_is_read` is low-cardinality. The
-   `is_read = 0 AND deleted_at IS NULL GROUP BY feed_id` shape used by
-   `watchUnreadCountsByFeed` and friends is a composite-index candidate — **Red**,
-   with the schema-compatibility cost above.
-7. **Memory.** Cloud transfers stream between files (`CloudStorage.download` /
+1. **Per-article HTML DOM parse.** `HtmlText.toPlainText` runs a full
+   `Ksoup.parse` per fetched article in `ArticleRepository.prepareRows`. That is
+   already outside the write transaction (one rare path in
+   `FeedRepository.subscribeFeedTracked` prepares again inside it, on purpose), so
+   what is left is the CPU cost itself. `ArticleWebViewHtml.extractLinks` runs
+   another full parse per rendered article.
+2. **Whole-list recomputation.** The article list applies pins and the mode filter
+   over *every* row on each emission (`presentation/home/PinnedArticles.kt`; it
+   keeps the row instances and sorts only when a pinned row has to be added back).
+   Same family: the linear scans in `groupFeedsByFolder` / `FeedListModel.kt`, and
+   the per-character `AnnotatedString` build in `markedToAnnotatedString` for every
+   search row.
+3. **Unbounded query.** `articles.sq`'s `watchAll` has no `LIMIT`, so every visible
+   article becomes a row in memory. The projection is already narrow (no body or
+   `search_text`): do not re-propose that part.
+4. **Expensive statements.** `FtsManager`'s `TO_INDEX` condition, with its `NOT IN`
+   subqueries over `articles_fts_docsize` and `ks_search_pending`;
+   `softDeleteExpired`'s window function over the visible articles.
+5. **Index design.** `idx_articles_is_read` is low-cardinality. The unread counts
+   (`watchUnreadCountsByFeed` and friends: `is_read = 0`, the visibility predicate,
+   `GROUP BY feed_id`) are a composite- or partial-index candidate — **Red**, with
+   the schema-compatibility cost above.
+6. **Memory.** Cloud transfers stream between files (`CloudStorage.download` /
    `upload` take paths, not bytes) — keep it that way: reading a sync file
    into a `ByteArray` is a spike of its whole size (a pre-delta one: of the whole DB).
-8. **PRAGMA / connection settings.** WAL is unused; `cache_size` / `mmap_size` are
+7. **PRAGMA / connection settings.** WAL is unused; `cache_size` / `mmap_size` are
    untuned — **Red**. WAL introduces `-wal` / `-shm` side files, so it must not be
    adopted without verifying the interaction with `DatabaseMerger`'s and
    `DeltaExporter`'s separate connections.
-9. **Sync payload.** A delta carries only the rows changed locally, and a full
+8. **Sync payload.** A delta carries only the rows changed locally, and a full
    send leaves out rows identical to the base just merged; tombstones are carried
    forever. Physical tombstone GC is documented as future work — do not implement it on
    your own judgment (#5).
@@ -231,45 +240,42 @@ only act on what you actually measured.
 
 Understand the perceived-speed work that already exists before proposing more:
 optimistic read/star updates, `SharingStarted.Eagerly` + the `HomeViewModel`
-pre-warm, the `searching` hold, and the favicon letter-avatar fallback. Remaining
-headroom:
+pre-warm, the `searching` hold, the favicon letter-avatar fallback, the per-feed
+refresh spinner (`FeedRepository.refreshingFeedIds`), the sync progress readout, and
+the reader showing an article's header before its body. Remaining headroom:
 
-10. **Progress granularity.** `ActivityCenter` exposes only a boolean
-    (`counter > 0`), and `FeedRepository.refreshAll` wraps the entire loop in one
-    `trackFeedRefresh` — so an N-feed refresh shows one indeterminate spinner for
-    the whole duration. The articles themselves already appear incrementally
-    (each `upsertParsed` notifies `watchAll`), so an "M of N" progress readout
-    improves the wait experience at **zero** change to total time. This is the
-    model axis-2 change.
-11. **Time to first window.** Opening the database and the `HomeViewModel`
+9. **Progress granularity.** Each feed's row already shows a spinner until its own
+   articles land, but nothing says how far the refresh as a whole is: `ActivityCenter`
+   carries only counters of running operations. An "M of N" readout improves the wait
+   experience at **zero** change to total time — the model axis-2 change. It has to
+   fit `docs/external-spec.md` §9 "Refresh feedback".
+10. **Time to first window.** Opening the database and the `HomeViewModel`
     pre-warm both run synchronously in `main.kt` *before* `application {}`,
     delaying the window itself. Showing the window first with a skeleton is the
     opposite trade — legitimate to propose, but the pre-warm is a deliberate
     choice against empty-list flashing, so present both sides and get approval.
-12. **Incremental rendering.** Paginating the article list (the same change as
-    axis-1 #4, but justified as "first screenful sooner"); rendering the article
-    header before the body reaches the WebView.
+11. **Incremental rendering.** Paginating the article list (the same change as
+    "Unbounded query", but justified as "first screenful sooner").
 
 ### Axis 3 — concurrency & scheduling
 
-13. **Sequential IO.** `FeedRepository.refreshAll` fetches feed data concurrently
+12. **Sequential IO.** `FeedRepository.refreshAll` fetches feed data concurrently
     (bounded semaphore) but applies DB writes serially — **DB writes must stay
-    serialized** — the JVM driver gives each thread a connection of its own, so
+    serialized** — the JVM driver keeps several connections, so
     concurrent writes contend for the write lock and can hit `SQLITE_BUSY`.
-14. **Dispatchers.** Blocking JDBC and file IO mostly run on `Dispatchers.Default`
+13. **Dispatchers.** Blocking JDBC and file IO mostly run on `Dispatchers.Default`
     (bounded by CPU count). The one exception is `DesktopUpdateInstaller.install`,
     which uses `runInterruptible(Dispatchers.IO)` because it blocks for minutes. But
     `HomeViewModel.dbWriteDispatcher` and `SettingsRepository.writeDispatcher` are
     single-threaded **on purpose, for serialization** — never widen those.
-15. **Lock hold time.** Axis-1 #1 is the known instance of CPU work inside a
-    transaction; look for others.
-16. **Concurrency hazard audit — Red.** Look for a new code path that bypasses a
+14. **Lock hold time.** Look for CPU work, file IO or avoidable reads inside a
+    write transaction.
+15. **Concurrency hazard audit — Red.** Look for a new code path that bypasses a
     serialization boundary — `HomeViewModel.dbWriteDispatcher` (serializes the
-    article read/star **DB** writes) or `SettingsRepository.writeDispatcher`
-    (serializes the coalesced `local_settings.json` **file** write, **not** DB
-    writes: `setGlobal` writes `global_settings` directly on the caller's
-    thread, so a concurrent global-settings write is exactly the kind of
-    unserialized path this audit should catch) — or a `Flow` that assumes a
+    article read/star and feed-list **DB** writes) or
+    `SettingsRepository.writeDispatcher` (through `writeScope`, serializes both the
+    `global_settings` writes of `setGlobal` and the coalesced
+    `local_settings.json` **file** write) — or a `Flow` that assumes a
     single collector (e.g. `SharingStarted` replay/state semantics) being
     collected from more than one place. A latent
     race is a correctness risk regardless of whether it has caused a visible
@@ -357,10 +363,10 @@ Each axis has its own method.
   "N seconds faster".
 - **Axis 3** — total elapsed time before/after the serial→parallel switch, plus
   confirmation (via a test) that DB writes remained serialized. For moving CPU work
-  out of a transaction (#15), the measurement is **transaction / lock hold duration**
+  out of a transaction ("Lock hold time"), the measurement is **transaction / lock hold duration**
   before and after — not total elapsed time, which barely moves, and not a call
   count, which does not move at all.
-- **Concurrency hazard candidates (#16)** — there is nothing to time: the
+- **Concurrency hazard candidates** — there is nothing to time: the
   "measurement" is a **regression test that deterministically exercises the
   concurrent path**, fails before the fix (reproduces the race under a test
   dispatcher / controlled interleaving) and passes after. A candidate without
@@ -370,13 +376,13 @@ Each axis has its own method.
 **Measurement code is never committed** — do not grow permanent instrumentation
 hooks in production code. Inserting, tagging, removing, and checking for leftover
 measurement code follows `.claude/etc/temporary-instrumentation.md` §3. Every candidate must carry axis-appropriate before/after
-evidence — a timed before/after, milestone timestamps, or (for a #16 concurrency
+evidence — a timed before/after, milestone timestamps, or (for a concurrency
 hazard, where there is nothing to time) a deterministic controlled-interleaving
 regression test that fails before the fix and passes after; an `EXPLAIN` diff may
 support an SQL candidate but must be paired with a repeatable query-execution
 measurement. A candidate without one is not proposed.
 
-**Tests the item keeps are not measurement code.** A #16 reproducing regression
+**Tests the item keeps are not measurement code.** A concurrency hazard's reproducing regression
 test, and an axis-3 test confirming DB writes stay serialized, are the item's
 permanent tests (CLAUDE.md constraint #7) — the keep decision
 `.claude/etc/temporary-instrumentation.md` §2 leaves to the caller. The copy run
@@ -403,7 +409,9 @@ or Red item, first write the plan file (see "Fork-phase report" below) — at le
 sections of the Yellow/Red candidates — so their proposed changes exist. Then launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
-one message, in parallel. Pass each Yellow/Red candidate's proposed change — its
+one message, in parallel — or, when the user's or local instructions (`CLAUDE.local.md`) cap how
+many agents may run at once, in groups of that size, starting the next as one finishes; never
+conclude before all six have returned. Pass each Yellow/Red candidate's proposed change — its
 location, and its **Files to modify** and **Changes** as the plan file states them — as
 the review target, and tell each specialist that these proposed changes stand in for the
 "changed files" of `.claude/etc/review/common.md` §2: it judges applicability and
@@ -633,7 +641,7 @@ distinguishing the item already committed on the confirmed branch from any uncom
 changes it still shows. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
-parallel — `review-concurrency` matters here specifically because performance work
+parallel, within any cap on concurrent agents as in Step 3 — `review-concurrency` matters here specifically because performance work
 reorders, parallelizes, and caches, `review-state-consistency` because a cache or a
 narrowed re-query can stop the UI from following the state it displays, and
 `review-architecture` catches a layering/constraint violation the per-item Step 3

@@ -20,15 +20,21 @@ cross-checking against the current source code**, then output recommended fixes 
 
 > **Restrictions travel as arguments.** The fork does not receive the conversation, so an exclusion
 > or limit agreed there (e.g. "don't read `settings.local.json`", "only `skills/`") reaches it only
-> as the skill's arguments (`$ARGUMENTS`). When Claude invokes this skill, it must put every agreed
+> as the skill's arguments. When Claude invokes this skill, it must put every agreed
 > restriction in the arguments. When the user types `/audit-claude-config` directly, the fork has
 > no way to learn of a restriction from the conversation — include it in the arguments then too.
 > An exclusion limits what the skill reads; it cannot unload the memory files the fork starts with
 > (step 0).
 
+## Restrictions
+
+Arguments: $ARGUMENTS
+
+Empty means no restriction. Otherwise it names what to leave unread, or the only things to read.
+
 ## Process
 
-0. **Apply restrictions before reading anything.** If `$ARGUMENTS` names restrictions, drop the
+0. **Apply restrictions before reading anything.** If "Restrictions" above names any, drop the
    excluded files from the `find .claude -type f` listing and **never read an excluded file** —
    no `Read`, and no `grep` or `cat` over it — not even to check one point. Name each exclusion
    in the report, and report every check that depends on an excluded file — such as the
@@ -53,7 +59,9 @@ cross-checking against the current source code**, then output recommended fixes 
    statements open to multiple interpretations, excessive duplication with other files, or missing items that should be documented.
 2. **Files to add** — skills / agents / commands that are missing but should exist.
 3. **Files to remove** — files that no longer serve a purpose or are duplicated.
-4. **Should `CLAUDE.md` be split into `rules/`?** — If bloated, split via `@` imports; otherwise keep as-is.
+4. **Should `CLAUDE.md` be split into `rules/`?** — If bloated (the official target is under 200
+   lines), move what matters only for some files or tasks into a path-scoped rule (`paths:`), a skill,
+   or a read-on-demand file. `@` imports do not help: imported files load at session start too.
 5. **Files that should change roles** — e.g. ever-loaded doc → on-demand skill, rule → agent, etc.
 6. **Model and effort assignments** — whether subagent/skill models and effort levels match their roles (see the model and effort policies below).
 

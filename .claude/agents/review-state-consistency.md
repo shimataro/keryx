@@ -21,7 +21,7 @@ me something that isn't true" — a highlight on a row that is not on screen, an
 while it is being read, a focus ring on two panes at once.
 
 `docs/app-architecture.md` records most of the invariants below and the bugs that produced them,
-but it is **not** in your context and is ~160KB — **do not read it whole**. Once you have
+but it is **not** in your context and is large — **do not read it whole**. Once you have
 established that the diff touches this perspective at all, `grep` for the "Home's adaptive pane
 layout" and "Optimistic read/star pins" headings and read only those sections.
 

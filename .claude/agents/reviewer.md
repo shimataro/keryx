@@ -53,6 +53,9 @@ evidence.
 
 Paths follow `.coderabbit.yaml`'s `path_instructions` conventions.
 
+**First read the frontmatter of `.claude/rules/sync-merge.md`**: its `paths:` list is the one list of
+the sync files, and the sync-merge row below selects by it instead of repeating it.
+
 | Changed path | Perspectives |
 | --- | --- |
 | any Kotlin or Swift file changed at all | security, quality, verification |
@@ -61,13 +64,13 @@ Paths follow `.coderabbit.yaml`'s `path_instructions` conventions.
 | `shared/src/**/core/**`, `{shared,composeApp}/src/**/di/**` | architecture, docs |
 | `shared/src/appleMain/**/sdk/**` | architecture, concurrency, docs |
 | `composeApp/src/{desktopMain,androidMain}/kotlin/**`, `androidApp/src/*/kotlin/**` | architecture, concurrency, security |
-| `**/domain/MergeSql.kt`, `**/domain/ReduceSql.kt`, `**/domain/SyncLww.kt`, `**/domain/SyncRepository.kt`, `**/domain/DeltaSync.kt`, `**/domain/DeltaSyncModels.kt`, `**/domain/SyncDownloadCache.kt`, `**/domain/LegacyCloudFile.kt`, `**/domain/TransportSchema.kt`, `**/platform/DatabaseMerger*.kt`, `**/platform/TransportFiles*.kt`, `**/platform/DeltaExporter*.kt`, `**/domain/DeltaExportSql.kt`, `{shared,composeApp,androidGms}/src/**/data/cloud/**`, `**/Fts*.kt`, `**/CloudFileTransfer*.kt`, `**/Gzip*.kt` | sync-merge |
+| any file matching a `paths:` glob of `.claude/rules/sync-merge.md`, plus `{shared,composeApp,androidGms}/src/**/data/cloud/**`, `**/Fts*.kt` | sync-merge |
 | `shared/src/**/sqldelight/**/*.sq`, `**/*.sqm`, `**/domain/MergeSchema.kt`, `**/DatabaseDriverFactory*.kt` | data-integrity, sync-merge, verification, docs |
 | `composeApp/src/**/ui/**`, `composeApp/src/**/tray/**`, `composeApp/src/**/appmenu/**`, `**/platform/NativeMenu*.kt`, `**/composeResources/values*/strings.xml`, `androidApp/src/**/res/values*/strings.xml` | ui, docs |
 | `shared/src/**/presentation/**` (user-facing behavior is decided here — least surprise) | ui |
 | `appleApp/Keryx/**/*.swift` | architecture, concurrency, ui, docs |
 | `composeApp/src/**/ui/**`, `composeApp/src/**/*ViewModel.kt`, `shared/src/**/presentation/**`, `**/data/local/LocalSettings.kt`, `appleApp/Keryx/{App,Bridge,Home,Settings,Setup,Update}/**` | state-consistency |
-| a diff that adds or changes **user-visible text** — judged by content, not path: a new `Res.string.`, `getString(`, `stringResource(`, in Swift `L("…")` / `LF("…", …)` (`Platform/Localized.swift` — the app's only lookup idiom), or a literal reaching a display path (a Compose `Text` or a SwiftUI `Text("…")`). `**/domain/NotificationMessages.kt` is the one outside `ui/` that gets missed | ui |
+| a diff that adds or changes **user-visible text** — judged by content, not path: a new `Res.string.`, `getString(`, `stringResource(`, in Swift `L("…")` / `LF("…", …)` (`Platform/Localized.swift` — the app's only lookup idiom), or a literal reaching a display path (a Compose `Text` or a SwiftUI `Text("…")`). The ones outside `ui/` get missed: a new `NotificationText` / `InfoDialogText` / `ErrorKind`, whose text each UI must add, and the new-articles OS notification (`NotificationMessages`) | ui |
 | `shared/src/commonMain/**` or `composeApp/src/commonMain/**` gaining a platform API (`java.io`, `java.awt`, `java.sql`, `javax.swing`, Ktor CIO) | architecture |
 | `{shared,composeApp}/src/**/platform/**` | architecture, concurrency, docs |
 | `appleApp/project.yml`, `appleApp/**/*.xcconfig*`, `**/*.entitlements`, `appleApp/Scripts/**` | security, verification |
@@ -160,7 +163,9 @@ Record every perspective 2b drops, with a one-phrase reason — the report lists
 ## 3. Launch
 
 Issue **every** Agent call in a single message so they run concurrently, with
-`run_in_background: false`. Give each specialist the same block:
+`run_in_background: false`. When the user's or local instructions (`CLAUDE.local.md`) cap how many
+agents may run at once, issue them in groups of that size instead, starting the next as one
+finishes; every selected perspective still runs, and the merge below waits for all of them. Give each specialist the same block:
 
 - the resolved target, as a command it can run itself (`git diff HEAD`, `git show db9b529`, …) —
   copy it exactly from what step 1 resolved; never retype a SHA or range from memory

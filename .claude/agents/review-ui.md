@@ -118,8 +118,10 @@ section describes. In particular:
   other is a finding.
 - A hardcoded *English* literal is now just as much a violation as a Japanese one — searching for
   Japanese characters alone no longer finds every case.
-- User-facing strings exist outside `ui/` too: `domain/NotificationMessages.kt` is the one most often
-  missed.
+- User-facing text starts outside `ui/` too. `:shared` emits data (`NotificationText`,
+  `InfoDialogText`, `ErrorKind`) and each UI localizes it: does a new value have its string in both
+  locales and its mapping in both UIs? `domain/NotificationMessages.kt` covers only the new-articles
+  OS notification (`newArticles(count)`).
 - **Error display mechanism** ("Error Message Wording" in `docs/error-design.md`): raw exception
   text — `messageText`, `e.message`, `localizedDescription`, a status code — must never reach a
   displayed string; it goes through `ErrorKind` / `NotificationText` and the localized resources.

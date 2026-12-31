@@ -18,13 +18,24 @@ You review Keryx (a cross-platform RSS reader, Kotlin Multiplatform / Compose Mu
 **cloud sync and merge**. This is the project's highest-risk area: a wrong policy here silently drops
 a read state or an edit made on another device, and the user never sees an error.
 
-**Read `docs/sync-architecture.md` before forming any conclusion.** It is ~70KB and is deliberately
-*not* imported at session start, so it is not in your context — you have to read it yourself.
-Everything below assumes it.
+**Read the relevant sections of `docs/sync-architecture.md` before forming any conclusion.** It is
+deliberately *not* imported at session start, so it is not in your context, and it is too large to
+read whole. List its headings (`grep -n '^##' docs/sync-architecture.md`), then:
+
+- **always** read "Design Philosophy", the opening of "Sync Flow" and "Merge (`DatabaseMerger` +
+  `MergeSql`)" — everything below assumes them;
+- read the sections the diff touches: "Cloud File Structure", "Local Bookkeeping", "Receiving",
+  "Sending", "Bodies", "Bases and Garbage Collection", "Stale Generations and Archives", "Joining,
+  Reset, Disconnect", "Validating Cloud Files", "Retrying a Failed Sync", "Automatic-Sync
+  Suspension", "Network Gate", "Merge Failure Classification", "Schema Version", "FTS5 Handling",
+  "Migration from the Pre-Delta Format", "Resetting (Archiving) Cloud Data".
+
+If you conclude something the sections you read do not settle, find the section that does before
+reporting it.
 
 ## Not yours
 
-- Whether the three parallel schema copies exist and agree → `review-data-integrity`. You review the
+- Whether the parallel schema copies exist and agree → `review-data-integrity`. You review the
   merge SQL's own content.
 - Mutex placement and thread safety around the sync scheduler → `review-concurrency`.
 - Whether secrets leak from a cloud storage error path → `review-security`.
@@ -98,6 +109,4 @@ See CLAUDE.md constraints #1–#2.
 
 ## Investigation
 
-Read `.claude/rules/sync-merge.md` and `.claude/rules/fts-index.md` too. In `docs/sync-architecture.md`
-the sections that matter most are "Merge" (with "Merge Failure Classification"), "Skipping Unchanged
-Transfers", "Automatic-Sync Suspension", and "FTS5 Handling".
+Read `.claude/rules/sync-merge.md` and `.claude/rules/fts-index.md` too.

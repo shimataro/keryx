@@ -2,8 +2,13 @@
 paths:
   - "**/PlatformModule.desktop.kt"    # where each provider's OAuthConnectFlow transport is wired
   - "**/PlatformModule.android.kt"    # same wiring on Android (Dropbox/OneDrive only)
+  - "**/ApplePlatformModule.kt"       # same wiring on Apple (macOS/iOS)
+  - "**/CloudPlatformModule.kt"       # the cloud-provider wiring the platform modules share
   - "**/OAuthRedirectTransport*.kt"   # CustomUri (keryx://) vs Loopback (127.0.0.1) transports
   - "**/OAuthConnectFlow*.kt"         # the shared, provider-agnostic PKCE orchestrator
+  - "**/AuthorizationLauncher.kt"     # who opens the authorize URL (browser / Apple's web auth session)
+  - "**/LoginPageLauncher.kt"         # Nextcloud's login page (not OAuth)
+  - "**/KeryxSdk.kt"                  # openAuthorization / handleOAuthRedirect for the SwiftUI app
   - "**/CloudStorageAvailability*.kt" # CloudStorageType enum + per-provider availability
   - "**/AndroidOAuthCallback.kt"      # Android's keryx:// redirect dispatch into the callback flow
 ---

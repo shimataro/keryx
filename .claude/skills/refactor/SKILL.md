@@ -437,7 +437,9 @@ summary what the checkout holds, distinguishing the batch already committed on t
 branch from any uncommitted changes it still shows. Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
-cannot affect:
+cannot affect. When the user's or local instructions (`CLAUDE.local.md`) cap how many agents may
+run at once, launch them in groups of that size instead, starting the next as one finishes, and
+combine the findings only after all five have returned:
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-verification`**, **`review-state-consistency`** — the last because
 splitting a composable moves `remember`/`rememberSaveable` across a new function

@@ -2,21 +2,50 @@
 paths:
   - "**/DatabaseMerger*.kt"     # the merge runs here, on a dedicated connection of its own
   - "**/MergeSql.kt"            # merge SQL statements
+  - "**/MergeSchema.kt"         # expected tables/columns per local schema version
+  - "**/MergeFailureClassifier.kt" # unusable cloud data vs. transient / local fault
+  - "**/MergedEvidence.kt"      # whether merged changes are still held by the cloud
+  - "**/FeedIdentitySql.kt"     # identity steps run by every merge, and the re-keys they record
+  - "**/V2IdentitySql.kt"
+  - "**/IdRemap*.kt"
+  - "**/TagFolderIdRekey.kt"
   - "**/ReduceSql.kt"           # folding transport files (same per-field rules, no local guards)
+  - "**/RowFold.kt"             # the explicit fold rules outside the last-write-wins groups
+  - "**/FoldLimits.kt"          # when a fold is due and how much is folded at once
   - "**/SyncLww.kt"             # the value-based tie rank every merge/fold statement uses
   - "**/SyncRepository.kt"      # mutex, gates, debounce, user-facing sync state
   - "**/DeltaSync.kt"           # pointer → list → receive (fold + merge) → send → compact
   - "**/DeltaSyncModels.kt"     # its value types: pointer, listing, merged state, stored records
+  - "**/SyncPointer.kt"
+  - "**/SyncFileNames.kt"       # the exact shapes of the ks-… file names
+  - "**/SyncFileUnpacking.kt"
+  - "**/SyncRetry.kt"           # which failures are tried again
+  - "**/SyncScheduler.kt"
+  - "**/SendGate.kt"            # stopping a long send midway
+  - "**/SendLimits.kt"          # where sent files are split
+  - "**/JoinQueueSql.kt"        # queueing everything a device holds when it joins
+  - "**/FailedDownloads.kt"
+  - "**/TrailingReceiveRecord.kt" # what was received from a generation already left
   - "**/SyncDownloadCache.kt"   # downloads kept until they are merged, and their revisions
   - "**/LegacyCloudFile.kt"     # pre-delta keryx.db.gz: migration, legacy watch, reset's stub
+  - "**/CloudBackupPath.kt"     # where the pre-delta file is archived to
   - "**/TransportFiles*.kt"     # transport validation, prepareForMerge, the stub
   - "**/TransportSchema.kt"     # the delta/base file schema and its migrations
+  - "**/SyncTableSpec.kt"       # what a synced column may hold; the checks built from it
+  - "**/SyncValidationSql.kt"
+  - "**/TransportChain.kt"      # which files are received, and what they cover
+  - "**/TransportCoverage.kt"
+  - "**/TransportBlobs.kt"
+  - "**/TransportBodyNames.kt"
   - "**/TransportConnections*.kt" # per-platform dedicated connection for export/validation
   - "**/DeltaExport*.kt"        # building deltas and a first base's snapshot (DeltaExporter / DeltaExportSql)
-  - "**/BaseExporter.kt"        # a base's segments and directory
+  - "**/BaseExport*.kt"         # a base's segments and directory (BaseExporter / BaseExportSql)
   - "**/BodyFile*.kt"           # body files: name, schema, reading and writing
   - "**/BodyUploader.kt"        # bodies into body files, before the rows naming them
   - "**/BodyFetcher.kt"         # bodies visible articles want, found and stored by hash alone
+  - "**/BodySearch.kt"          # looking for the texts of lost body files
+  - "**/ArticleBodyPiecesSql.kt"
+  - "**/UnusableBodyFiles.kt"
   - "**/OutboxPruneSql.kt"      # which outbox entries a merge makes redundant
   - "**/UnreferencedFiles.kt"   # when a segment or body file no base names may go
   - "**/CloudStorage.kt"        # the download/upload/create/list/metadata contract

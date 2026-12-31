@@ -233,9 +233,9 @@ The package root is `works.merc.keryx.app` (reverse-DNS of `keryx.merc.works`).
    device — transport files are built from the synced tables only — so nothing
    drops it and concurrent searches never hit `no such table`.
    Full mechanism (daily rebuild heal, `ensureIndexed`, `busy_timeout`) →
-   `.claude/rules/fts-index.md` (auto-loads when you *read* a file matching its
-   `paths:` — FTS / sync / driver code. Editing without reading first does not
-   trigger it, so read the rule yourself if in doubt).
+   `.claude/rules/fts-index.md` (auto-loads when the Read, Edit or Write tool touches a
+   file matching its `paths:` — FTS / sync / driver code. Changing one through a shell
+   command such as `sed -i` does not trigger it, so read the rule yourself then).
 2. **The ATTACH-DATABASE merge runs through `platform/DatabaseMerger`, NOT the
    SQLDelight driver** (the desktop driver runs each statement on any of several
    kept connections, so the next merge statement might not see an `ATTACH`).
