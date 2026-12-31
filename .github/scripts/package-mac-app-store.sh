@@ -238,7 +238,8 @@ codesign -d --entitlements - --xml "$appex" > "$appex_entitlements" 2> /dev/null
 
 # The app and its share extension hand links over through the App Group: both must carry it.
 check_app_group() {
-  local target="$1" entitlements="$work/entitlements-$(basename "$1").plist"
+  local target="$1" entitlements
+  entitlements="$work/entitlements-$(basename "$1").plist"
   codesign -d --entitlements - --xml "$target" > "$entitlements" 2> /dev/null \
     || fail "Could not read the entitlements of $target."
   grep -q '<string>group.works.merc.keryx</string>' "$entitlements" \
