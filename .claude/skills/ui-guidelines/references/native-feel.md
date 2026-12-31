@@ -328,8 +328,10 @@ side, Android's own Material 3 ripple/shapes/components on the other:
     reorder UI) → deliberately **not** `.onMove`/`.onInsert`, which have no equivalent for
     this feature's other drop kinds (move-to-folder, tag-attach). The Apple app resolves a drop
     through the same shared `FeedListDrag.kt` functions, so both UIs turn an identical drop into an
-    identical action, and lets the native sidebar view draw the insertion line and highlight (see
-    "Sidebar (macOS)" and "Sidebar (iOS)" in `docs/app-architecture.md`).
+    identical action, and leaves showing where it lands to the native sidebar view: macOS's outline
+    draws an insertion line, iOS's collection view opens a gap between the rows instead, and a row
+    dropped onto is highlighted on both (see "Sidebar (macOS)" and "Sidebar (iOS)" in
+    `docs/app-architecture.md`).
   - `homeKeyboardShortcuts` (`ui/home/KeyboardNav.kt`) — an `onPreviewKeyEvent` key trap for app
     shortcuts (⌘/Ctrl+F, J/K, U, S, arrow-key pane nav) that's invisible from outside the app → SwiftUI's
     menu-bar `Commands`/`.keyboardShortcut()`, which register real, discoverable menu items with standard
