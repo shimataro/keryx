@@ -207,6 +207,9 @@ class SharedFeedUrlTest {
         assertEquals("user:pass@example.com/rss", feedSchemeUrl("feed://user:pass@example.com/rss"))
         assertEquals("example.com/rss//x", feedSchemeUrl("feed://example.com/rss//x"), "// further along the path")
         assertEquals("example.com?a=//b", feedSchemeUrl("feed://example.com?a=//b"), "// in the query")
+        assertEquals("[::1]:8080/rss", feedSchemeUrl("feed://[::1]:8080/rss"), "an IPv6 literal with a port")
+        assertEquals("[::1]/rss", feedSchemeUrl("feed://[::1]/rss"), "an IPv6 literal")
+        assertEquals("user:pass@example.com:8080/rss", feedSchemeUrl("feed://user:pass@example.com:8080/rss"))
     }
 
     @Test
@@ -247,6 +250,14 @@ class SharedFeedUrlTest {
         assertNull(feedSchemeUrl("feed://ftp//h/x"), "another scheme, its colon dropped")
         assertNull(feedSchemeUrl("feed://example.com:8080//rss"), "a path starting with an empty segment")
         assertNull(feedSchemeUrl("feed://example.com/a b"), "whitespace inside")
+        assertNull(feedSchemeUrl("feed://javascript:alert(1)"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feeds://javascript:alert(1)"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feed://data:text/html,x"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feed://about:blank"), "a scheme with no / where the host belongs")
+        assertNull(feedSchemeUrl("feed://example.com:/rss"), "an empty port")
+        assertNull(feedSchemeUrl("feed://[::1]:x/rss"), "a port that is not digits")
+        assertNull(feedSchemeUrl("feed://[::1/rss"), "an unclosed IPv6 literal")
+        assertNull(feedSchemeUrl("feed://user@/rss"), "user information with no host")
         assertNull(feedSchemeUrl("feed:example.com/rss"), "neither // nor an inner scheme")
         assertNull(feedSchemeUrl("feedx://example.com/rss"))
     }
