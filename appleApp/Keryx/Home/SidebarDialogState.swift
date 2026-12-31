@@ -12,9 +12,10 @@ final class SidebarDialogState {
     /// The URL the Add feed sheet starts with — one handed in from outside the app (a shared link, a
     /// `feed:` link; `AddFeedRequestPresenter`), or empty.
     private(set) var addFeedInitialUrl = ""
-    /// Bumped whenever the sheet opens with a URL: the sheet is keyed on it, so a link arriving while
-    /// it is already open replaces its input instead of being ignored by the sheet's own state — the
-    /// rule of Compose's `HomeScreen.openAddFeed`.
+    /// Bumped whenever the sheet opens while closed, and whenever a URL is handed in: the sheet is keyed
+    /// on it, so a link arriving while it is already open replaces its input instead of being ignored
+    /// by the sheet's own state — the rule of Compose's `HomeScreen.openAddFeed`. Each presentation thus
+    /// has a token of its own, which `closeAddFeed(openedAs:)` checks.
     private(set) var addFeedOpenToken = 0
     var isAddingFolder = false
     var isAddingTag = false
@@ -62,8 +63,16 @@ final class SidebarDialogState {
     func openAddFeed(initialUrl: String = "") {
         if isAddingFeed && initialUrl.isEmpty { return }
         addFeedInitialUrl = initialUrl
-        if !initialUrl.isEmpty { addFeedOpenToken += 1 }
+        if !initialUrl.isEmpty || !isAddingFeed { addFeedOpenToken += 1 }
         isAddingFeed = true
+    }
+
+    /// Closes the Add feed sheet once the presentation opened with `token` has subscribed — only while
+    /// that presentation is still the one on screen. A submit that finishes after the sheet was
+    /// replaced (a link handed in, or a new open after it was cancelled) leaves the newer one open.
+    func closeAddFeed(openedAs token: Int) {
+        guard addFeedOpenToken == token else { return }
+        isAddingFeed = false
     }
 
     /// Whether a sheet or alert other than Add feed is on screen, in front of which the Add feed sheet

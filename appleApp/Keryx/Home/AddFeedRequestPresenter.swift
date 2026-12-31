@@ -33,8 +33,15 @@ struct AddFeedRequestPresenter: ViewModifier {
         let isAddingFeed = Binding(get: { dialogs.isAddingFeed }, set: { dialogs.isAddingFeed = $0 })
         return content
             .sheet(isPresented: isAddingFeed) {
-                AddFeedSheet(home: home, initialUrl: dialogs.addFeedInitialUrl, isPresented: isAddingFeed)
-                .id(dialogs.addFeedOpenToken)
+                // Captured per presentation: an older sheet's submit that succeeds late closes nothing.
+                let token = dialogs.addFeedOpenToken
+                AddFeedSheet(
+                    home: home,
+                    initialUrl: dialogs.addFeedInitialUrl,
+                    isPresented: isAddingFeed,
+                    onSubscribed: { dialogs.closeAddFeed(openedAs: token) }
+                )
+                .id(token)
             }
             .onChange(of: PresentationKey(pendingRequestId: pendingRequestId, canPresent: canPresent), initial: true) { _, key in
                 guard key.pendingRequestId != nil, key.canPresent, let url = release() else { return }

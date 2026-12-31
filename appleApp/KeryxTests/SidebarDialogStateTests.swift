@@ -208,6 +208,34 @@ struct SidebarDialogStateTests {
     }
 
     @Test
+    func aLateSubmitOfASheetALinkReplacedLeavesTheNewSheetOpen() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        let first = state.addFeedOpenToken
+
+        state.openAddFeed(initialUrl: "https://example.com/feed")
+        state.closeAddFeed(openedAs: first)
+
+        #expect(state.isAddingFeed, "the older sheet's submit closes nothing")
+        state.closeAddFeed(openedAs: state.addFeedOpenToken)
+        #expect(!state.isAddingFeed, "the sheet on screen closes on its own submit")
+    }
+
+    @Test
+    func aLateSubmitOfACancelledSheetLeavesAPlainReopenOpen() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        let first = state.addFeedOpenToken
+        state.isAddingFeed = false
+
+        state.openAddFeed()
+
+        #expect(state.addFeedOpenToken != first, "a new presentation has a token of its own")
+        state.closeAddFeed(openedAs: first)
+        #expect(state.isAddingFeed)
+    }
+
+    @Test
     func onlyOtherSheetsHoldBackALinkForTheAddFeedSheet() {
         let state = SidebarDialogState()
         state.openAddFeed()

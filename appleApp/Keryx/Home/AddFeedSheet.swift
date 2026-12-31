@@ -7,15 +7,19 @@ import SwiftUI
 struct AddFeedSheet: View {
     let home: HomeObservable
     @Binding var isPresented: Bool
+    /// Closes the sheet once a submit has subscribed — only if this sheet is still the one presented
+    /// (`SidebarDialogState.closeAddFeed(openedAs:)`), since the submit can finish after it was replaced.
+    let onSubscribed: () -> Void
 
     @State private var addFeed: AddFeedObservable
     @FocusState private var urlFieldFocused: Bool
 
     /// - Parameter initialUrl: What the URL field starts with — a link handed in from outside the app,
     ///   or empty. Not previewed until the user confirms, as if it had been typed.
-    init(home: HomeObservable, initialUrl: String = "", isPresented: Binding<Bool>) {
+    init(home: HomeObservable, initialUrl: String = "", isPresented: Binding<Bool>, onSubscribed: @escaping () -> Void) {
         self.home = home
         self._isPresented = isPresented
+        self.onSubscribed = onSubscribed
         self._addFeed = State(initialValue: AddFeedObservable(controller: home.makeAddFeedController(initialUrl)))
     }
 
@@ -263,10 +267,11 @@ struct AddFeedSheet: View {
     @MainActor
     private func submit() {
         let controller = addFeed.controller
+        let onSubscribed = onSubscribed
         Task { @MainActor in
             let closeOnSuccess = try? await controller.submit()
             if closeOnSuccess == true {
-                isPresented = false
+                onSubscribed()
             }
         }
     }
