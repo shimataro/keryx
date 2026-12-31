@@ -141,7 +141,7 @@ struct SharedLinkInbox {
     func claimLatest() -> Claim? {
         claimWaitingFiles()
         removeAbandonedTemporaries()
-        let delivered = Set(defaults.stringArray(forKey: Self.processedKey) ?? [])
+        let delivered = deliveredNames
         var latest: (name: String, entry: Entry)?
         var names: Set<String> = []
         for name in claimedFileNames() {
@@ -167,9 +167,7 @@ struct SharedLinkInbox {
     /// Records the claimed files as delivered, then deletes them: a file whose deletion fails stays
     /// recorded, so it is never delivered again and its deletion is retried by the next claim.
     func markDelivered(_ claim: Claim) {
-        var delivered = Set(defaults.stringArray(forKey: Self.processedKey) ?? [])
-        delivered.formUnion(claim.fileNames)
-        defaults.set(Array(delivered).sorted(), forKey: Self.processedKey)
+        saveDelivered(deliveredNames.union(claim.fileNames))
         for name in claim.fileNames { retryRemoval(of: name) }
     }
 
@@ -206,17 +204,24 @@ struct SharedLinkInbox {
             Self.logger.error("Could not delete a delivered shared link file: \(error.localizedDescription, privacy: .public)")
             return
         }
-        var delivered = Set(defaults.stringArray(forKey: Self.processedKey) ?? [])
-        if delivered.remove(name) != nil { defaults.set(Array(delivered).sorted(), forKey: Self.processedKey) }
+        var delivered = deliveredNames
+        if delivered.remove(name) != nil { saveDelivered(delivered) }
     }
 
     /// Gets rid of a file that cannot be delivered: recorded first, so that should its deletion fail it
     /// is skipped rather than read again on every claim.
     private func discard(_ name: String) {
-        var delivered = Set(defaults.stringArray(forKey: Self.processedKey) ?? [])
-        delivered.insert(name)
-        defaults.set(Array(delivered).sorted(), forKey: Self.processedKey)
+        saveDelivered(deliveredNames.union([name]))
         retryRemoval(of: name)
+    }
+
+    /// The claimed files already delivered (or discarded) whose deletion has not succeeded yet.
+    private var deliveredNames: Set<String> {
+        Set(defaults.stringArray(forKey: Self.processedKey) ?? [])
+    }
+
+    private func saveDelivered(_ names: Set<String>) {
+        defaults.set(Array(names).sorted(), forKey: Self.processedKey)
     }
 
     /// Deletes temporary files an extension never renamed into place (it was killed mid-write). Only
