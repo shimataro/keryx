@@ -35,6 +35,12 @@ private final class Harness {
         await waitForHanded(count: count)
     }
 
+    /// Lets any delivery task already started run to its end, so a link that should not be handed
+    /// would have been by the time the test looks.
+    func drainMainActor() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
     func waitForHanded(count: Int) async {
         while handed.count < count {
             await withCheckedContinuation { handWaiter = $0 }
@@ -134,5 +140,44 @@ struct AddFeedLinkDeliveryTests {
         await harness.start(thenWaitForHandedCount: 1)
 
         #expect(harness.handed == [.share(newer)])
+    }
+
+    @Test
+    func aShareClaimedAgainWithNothingNewDoesNotReplaceANewerFeedLink() async {
+        let harness = Harness()
+        harness.delivery.offer(.share(share))
+        await harness.start(thenWaitForHandedCount: 1)
+
+        harness.delivery.leftFront()
+        harness.delivery.offer(.feedLink(feedLink))
+        await harness.waitForHanded(count: 2)
+
+        // The next activation claims the same undelivered share again.
+        harness.delivery.leftFront()
+        harness.delivery.offer(.share(share))
+        await harness.drainMainActor()
+
+        #expect(harness.handed == [.share(share), .feedLink(feedLink)], "the feed link stays the latest")
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [share], "delivered once, with the link the sheet took")
+    }
+
+    @Test
+    func aShareClaimedAgainWithANewShareInItIsHanded() async {
+        let harness = Harness()
+        harness.delivery.offer(.share(share))
+        await harness.start(thenWaitForHandedCount: 1)
+        harness.delivery.leftFront()
+        harness.delivery.offer(.feedLink(feedLink))
+        await harness.waitForHanded(count: 2)
+        harness.delivery.leftFront()
+        harness.delivery.offer(.share(share))
+
+        let newer = SharedLinkInbox.Claim(text: "https://example.com/newer", fileNames: ["1.json", "2.json"])
+        harness.delivery.leftFront()
+        harness.delivery.offer(.share(newer))
+        await harness.waitForHanded(count: 3)
+
+        #expect(harness.handed == [.share(share), .feedLink(feedLink), .share(newer)])
     }
 }

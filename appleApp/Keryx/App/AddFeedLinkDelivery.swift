@@ -10,8 +10,11 @@ import Foundation
 ///   is what brought the app to the front; every share claimed then was made before, in another app.
 ///   The order of `onOpenURL` and the activation that claims the inbox is not defined, so "the same
 ///   time" runs from one `leftFront` to the next, never from the activation.
-/// - Otherwise the latest wins: a share claimed after the app has been away again is newer than a
+/// - Otherwise the latest wins: a new share claimed after the app has been away again is newer than a
 ///   `feed:` link opened before.
+/// - A share claimed again with nothing new in it changes nothing. The inbox returns the same
+///   undelivered share on every activation until it is marked delivered, so such a claim is neither
+///   handed to the SDK again nor taken for newer than a `feed:` link.
 ///
 /// A share is marked delivered in the inbox only once Home's sheet has taken a link (`linkTaken`) —
 /// itself, or the link that replaced it — so a share still held back (behind Setup, say) when the app
@@ -63,6 +66,7 @@ final class AddFeedLinkDelivery {
             feedLinkArrivedAt = timesLeftFront
             if case .share(let claim) = slot.waiting { setAside(claim) }
         case .share(let claim):
+            if claim.fileNames.isSubset(of: knownShareFileNames) { return }
             if feedLinkArrivedAt == timesLeftFront {
                 setAside(claim)
                 return
@@ -77,6 +81,14 @@ final class AddFeedLinkDelivery {
         let shares = sharesAwaitingSheet
         sharesAwaitingSheet = []
         shares.forEach(markDelivered)
+    }
+
+    /// The files of every share this delivery already holds: handed over or set aside and not yet
+    /// delivered, or waiting for the start. A claim made of these alone holds no new share.
+    private var knownShareFileNames: Set<String> {
+        var names = Set(sharesAwaitingSheet.flatMap(\.fileNames))
+        if case .share(let claim) = slot.waiting { names.formUnion(claim.fileNames) }
+        return names
     }
 
     /// A share a `feed:` link replaces: delivered along with it — now, if the sheet has taken that link
