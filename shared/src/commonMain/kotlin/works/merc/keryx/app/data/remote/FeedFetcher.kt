@@ -33,9 +33,10 @@ class FeedFetcher(
     private val readTimeoutSeconds: () -> Int = { READ_TIMEOUT_SECONDS_DEFAULT },
 ) {
     private companion object {
-        val HTML_TAG = Regex("<html[\\s>]", RegexOption.IGNORE_CASE)
+        /** An `<html` tag or an HTML doctype — a page may leave its `<html>` start tag out; a feed never starts with an HTML doctype. */
+        val HTML_MARKER = Regex("<!doctype\\s+html\\b|<html[\\s>]", RegexOption.IGNORE_CASE)
 
-        /** How much of a body is looked at for an `<html` tag: a page's opens within its first few lines. */
+        /** How much of a body is looked at for an `<html` tag or an HTML doctype: a page's opens within its first few lines. */
         const val HTML_SNIFF_LENGTH = 4096
     }
 
@@ -173,10 +174,10 @@ class FeedFetcher(
     }
 
     /**
-     * Whether [body] is an HTML page — an `<html` tag near its start — rather than a feed that could not
+     * Whether [body] is an HTML page — an `<html` tag or an HTML doctype near its start — rather than a feed that could not
      * be read ([FeedParseException.notAFeed]).
      */
-    private fun isHtmlPage(body: String): Boolean = HTML_TAG.containsMatchIn(body.take(HTML_SNIFF_LENGTH))
+    private fun isHtmlPage(body: String): Boolean = HTML_MARKER.containsMatchIn(body.take(HTML_SNIFF_LENGTH))
 
     /** The request got no response at all — see [FeedFetchException.noResponse]. */
     private class NoResponseException(cause: Throwable) : Exception(cause)

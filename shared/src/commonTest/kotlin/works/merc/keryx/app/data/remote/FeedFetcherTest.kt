@@ -254,6 +254,9 @@ class FeedFetcherTest {
     fun onlyAnHtmlPageIsFlaggedAsNotAFeed() = runBlocking {
         val bodies = mapOf(
             "/page" to "<!DOCTYPE html>\n<HTML lang=\"en\"><body>no feed here</body></html>",
+            // HTML lets a page leave its <html> start tag out: the doctype alone says it is a page.
+            "/no-html-tag" to "<!doctype html><head><title>Site</title></head><body>No feed</body>",
+            "/no-html-tag-upper" to "<!DOCTYPE HTML>\n<head><title>Site</title></head><body>No feed</body>",
             "/broken" to "<?xml version=\"1.0\"?><catalog><item>not a feed format</item></catalog>",
             "/text" to "just some text",
         )
@@ -265,7 +268,10 @@ class FeedFetcherTest {
             assertIs<FeedParseException>(r.exception, path).notAFeed
         }
 
-        assertEquals(mapOf("/page" to true, "/broken" to false, "/text" to false), notAFeed)
+        assertEquals(
+            mapOf("/page" to true, "/no-html-tag" to true, "/no-html-tag-upper" to true, "/broken" to false, "/text" to false),
+            notAFeed,
+        )
     }
 
     @Test

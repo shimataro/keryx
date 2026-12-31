@@ -291,6 +291,20 @@ class AddFeedPreviewResolverTest {
     }
 
     @Test
+    fun aPageWithNoHtmlStartTagWhoseSiteHasNoFeedSaysSo() = withDb { driver, db ->
+        val resolver = resolver(driver, db) { request ->
+            when (request.url.encodedPath) {
+                "/post", "/" -> respond("<!doctype html><head><title>Site</title></head><body>No feed</body>", HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val failed = assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertIs<NoFeedOnSiteException>(failed.exception, "an HTML page known by its doctype alone is a page, not a broken feed")
+    }
+
+    @Test
     fun aRootUrlWithAQueryStillHasItsTopPageLookedAt() = withDb { driver, db ->
         val requested = Collections.synchronizedList(mutableListOf<String>())
         val resolver = resolver(driver, db) { request ->
