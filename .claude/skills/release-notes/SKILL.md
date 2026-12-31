@@ -1,6 +1,8 @@
 ---
 name: release-notes
 description: Analyze the diff between the latest tag on the current version branch (v*) and HEAD, then generate a Markdown release-notes draft. Suggests version-bump candidates (major / minor / patch / pre-release) based on the analyzed changes, lets the user pick one, and outputs the final release notes in a copy-pasteable code block. Never modifies files, commits, or tags.
+model: sonnet
+effort: medium
 ---
 
 # Release Notes

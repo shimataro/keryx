@@ -9,15 +9,13 @@ effort: medium
 
 > This skill involves **high-accuracy judgments** — deciding that a defect is really gone, or
 > that a recorded constraint no longer holds, from the code alone. Its frontmatter pins
-> `model: opus` at `effort: medium` for the turn that starts the skill — the investigation, the
-> classification and the per-entry commits are all judgment-heavy — but the pin does not survive
-> the turn: a later turn that resumes this run (a manual re-check's result, a picked-up plan,
-> any mid-run reply) runs on the session's own model and effort. This text stays in context
-> across those turns, which is what carries the check: verify the session model is opus before
-> executing — as a belt-and-braces check against a harness that ignores the pin — and again
-> whenever a later turn resumes this run, where no pin applies; if it is not, tell the user and
-> ask whether to continue (unless the user has already chosen to continue on this session's
-> non-opus model).
+> `model: opus` at `effort: medium` only for the turn in which the user types
+> `/tidy-known-issues`: when Claude invokes the skill from a phrase, and in every later turn, the
+> session's own model and effort apply. So the judgment does not rest on the pin: the
+> investigation and classification (Step 1) and the plan for the fixable entries (Step 4) are
+> delegated through the Agent tool with `model: "opus"` and `effort: "medium"`, to a
+> general-purpose agent. The main conversation keeps the guard, the approval, applying the edits
+> the agent returned, verifying and committing them.
 
 `docs/known-issues.md` records defects deliberately left unfixed. Over time it collects entries that
 were fixed, descriptions that no longer match the code, changelog narrative, and deferred defects
@@ -50,6 +48,16 @@ This is `.claude/rules/docs-translation.md`.
 
 ## Step 1 — Investigate (no doc changes)
 
+**Delegated** (see the note at the top). Give the agent this step, "Translations" and Step 0.3's
+criteria to read from this file, the Step 0 baseline, and the instruction to change no doc and
+commit nothing. It returns, per entry: the category, the evidence, the planned action with the
+**exact replacement text** for the English file and every translation (and for each design doc or
+inbound reference the action touches), and what it could not settle. The agent cannot ask the
+user: for a step that needs manual interaction it returns the steps, the main conversation asks
+with `AskUserQuestion`, and the result goes back to the same agent with `SendMessage` for the
+verdict. Once it returns, confirm `git status --porcelain` is still clean and `git rev-parse HEAD`
+is still the baseline; if not, stop and report what differs without reverting it.
+
 Read `docs/known-issues.md` and every translation. For each entry (`##` heading), cross-check every
 identifier, file, function, commit, version and procedure it cites against the current source with
 Grep/Read — never from memory. Classify it as exactly one of the categories below, and record the
@@ -77,8 +85,8 @@ Also check:
    - Mark every temporary change (removing an `@Ignore`, reverting a mitigation, taking out a
      workaround) per `.claude/etc/temporary-instrumentation.md` §3, remove it afterwards whatever the
      outcome, and confirm `git status --porcelain` is back to the Step 0 baseline before going on.
-   - A step that needs manual interaction (a simulator gesture, real hardware): give the user the
-     steps and ask for the result; if it cannot be run, the entry is **Unconfirmed**.
+   - A step that needs manual interaction (a simulator gesture, real hardware): the user is given
+     the steps and asked for the result, as above; if it cannot be run, the entry is **Unconfirmed**.
    - Fixed upstream → **Fixable** (removing the workaround and the entry is planned in Step 4).
      Still broken → **Incorrect** (update the re-check date and versions in Step 3).
 2. **Template.** The entry has a `**Triage**` line (its translation's equivalent, e.g. `**区分**`), a
@@ -121,7 +129,9 @@ Step 4's planning. If the user rejects it, change nothing and go to Step 5.
 
 For each approved entry, in table order (one item's failure never stops the rest, except a run-ending stop of `.claude/etc/per-item-commit.md` §4 ("Run-ending stops"), which ends the run and is reported in Step 5 with the items it left unprocessed):
 
-1. Edit `docs/known-issues.md` and every listed translation identically:
+1. Edit `docs/known-issues.md` and every listed translation identically, using the replacement text
+   Step 1 returned (if it no longer fits, or a check below fails for its wording, send it back to
+   that agent rather than rewording it here):
    - **Removable** — delete the whole entry. In the same item, move its reason into the design doc
      (Step 1-6) and fix every inbound reference (Step 1-5): drop or rewrite the "see known-issues"
      wording, and update the lists in agents and skills.
@@ -155,13 +165,16 @@ For each approved entry, in table order (one item's failure never stops the rest
    On a `v*` branch, §4 runs `/feature-branch` before the first commit.
 
 After the last item, dispatch the `review-docs` agent directly (as `refactor` and `perf-tune` do)
-over this run's commits. Fix each finding it reports the same way, one commit per finding.
+over this run's commits. Fix each finding it reports the same way, one commit per finding
+(the Step 1 agent writes the replacement text).
 
 ## Step 4 — Plan the Fixable entries
 
 If at least one approved entry is **Fixable**:
 
-1. Call `EnterPlanMode` and write the plan to `~/.claude/plans/tidy-known-issues-<YYYY-MM-DD>.md`:
+1. **Before entering Plan Mode** — a subagent inherits it and could not write the file — delegate
+   writing the plan to the Step 1 agent with `SendMessage` (or a new one pinned the same way, given
+   its findings), to `~/.claude/plans/tidy-known-issues-<YYYY-MM-DD>.md`:
    - **Context** — which entries, and why each is fixable now.
    - **One section per entry** — files to modify; the changes; deleting the entry from
      `docs/known-issues.md` and every translation and fixing its inbound references; moving its
@@ -169,8 +182,9 @@ If at least one approved entry is **Fixable**:
      constraint #7 and `docs/testing.md` (a race fix is tested by forcing the interleaving). Note
      when another skill fits an entry better (`perf-tune` for performance work, say).
    - **Verification** and **Commit Strategy** (one commit per entry).
-2. Apply the `refine-plan` skill to the plan file, resolve any question it raises, then call
-   `ExitPlanMode`.
+2. Have the same agent apply the `refine-plan` skill to the plan file. Ask the user any question it
+   returns with `AskUserQuestion` and pass the answer back with `SendMessage`, until it reports
+   convergence. Then call `EnterPlanMode` and `ExitPlanMode` to present the refined plan.
 3. **Do not implement**, even once the plan is approved: that approval is not an instruction to start.
    Say the plan is ready and that implementation starts when the user asks for it.
 
