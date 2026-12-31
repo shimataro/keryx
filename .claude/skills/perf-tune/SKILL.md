@@ -186,7 +186,8 @@ contact with a tempting optimization.
 - New user-visible strings (e.g. a progress label) go through Compose Resources
   (#3). `expect`/`actual` boundaries (#4) and the layered architecture (#6) are
   unchanged.
-- When a change touches `ui/`, read the **`ui-guidelines` skill** first.
+- When a change touches `ui/`, read the **`ui-guidelines` skill** first, with the
+  `references/` files its "Where the rest is" table names for the change.
 
 ## Risk tiers
 

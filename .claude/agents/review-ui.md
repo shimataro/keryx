@@ -32,7 +32,8 @@ You review Keryx (a cross-platform RSS reader, Kotlin Multiplatform / Compose Mu
 
 ## Checklist — ui-guidelines conformance
 
-Read `.claude/skills/ui-guidelines/SKILL.md` and flag deviations from its conventions: pane tonal
+Read `.claude/skills/ui-guidelines/SKILL.md` and the `references/` files its "Where the rest is" table names for the change,
+and flag deviations from their conventions: pane tonal
 roles, divider policy, sticky section headers, article card style, layout stability, gaps and node
 count, metadata lines, flat native-feel components, standard components over custom drawing (on
 Android: a Material 3 component replaced by a hand-built look-alike), context-menu and dialog/popup

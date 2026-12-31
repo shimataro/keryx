@@ -112,8 +112,9 @@ Also check:
 
    plus a search for the heading text itself — code KDoc/comments, the other `docs/*.md` and all
    their translations, and the lists in `.claude/agents/review-ui.md` /
-   `.claude/agents/review-concurrency.md` and the `ui-guidelines` skill (e.g. its "Gaps and node
-   count" section, which exists only for one entry's workaround).
+   `.claude/agents/review-concurrency.md` and the `ui-guidelines` skill, its `references/`
+   included (e.g. the "Gaps and node count" section of `references/lists-and-panes.md`, which exists
+   only for one entry's workaround).
 6. **Where the reason goes.** If an entry to be deleted is the only record of *why* the current code
    looks the way it does, plan to fold that reason into the design doc it explains (e.g.
    `app-architecture.md` and all its translations) in one to three lines, as review-docs requires.

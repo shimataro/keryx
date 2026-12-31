@@ -174,8 +174,8 @@ reading:
    layered UI → ViewModel → Repository → DataSource shape, and use SQLDelight
    generated classes as-is (no separate domain model classes).
 
-When a batch touches `ui/`, read the **`ui-guidelines` skill** first (pane tones,
-divider policy, article card style, flat native-feel components, dialog rules).
+When a batch touches `ui/`, read the **`ui-guidelines` skill** first, with the
+`references/` files its "Where the rest is" table names for the change.
 
 ## Steps
 

@@ -27,7 +27,8 @@ you finished.
   then build. SQLDelight generates data classes with snake_case property names
   (e.g. `feed.site_url`) and query accessors like `db.feed_tagsQueries`.
 - Before adding or modifying Compose UI under `ui/` or SwiftUI under `appleApp/`, read
-  `.claude/skills/ui-guidelines/SKILL.md` and follow it.
+  `.claude/skills/ui-guidelines/SKILL.md` and the `references/` files its "Where the rest is" table names for the change,
+  and follow them.
 
 ## Post-implementation checklist
 

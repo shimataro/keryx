@@ -62,7 +62,7 @@ reviews:
         outside composition such as tray/notification text. Compose style (pane tonal roles,
         divider policy, article card style, layout stability under conditional state, flat
         native-feel components, dialog/popup conventions) should follow the ui-guidelines skill
-        at .claude/skills/ui-guidelines/SKILL.md.
+        at .claude/skills/ui-guidelines/SKILL.md and its references/ files.
 
     - path: "composeApp/src/**/ui/home/**"
       instructions: &state_consistency_note >
@@ -187,6 +187,8 @@ knowledge_base:
       - files: ".claude/rules/cloud-oauth-transport.md"
         applyTo: "{shared,composeApp,testing}/src/**"
       - files: ".claude/skills/ui-guidelines/SKILL.md"
+        applyTo: "composeApp/src/**/ui/**"
+      - files: ".claude/skills/ui-guidelines/references/*.md"
         applyTo: "composeApp/src/**/ui/**"
 
 code_generation:
