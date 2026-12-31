@@ -36,6 +36,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 private const val RSS = """<?xml version="1.0"?><rss version="2.0"><channel>
 <title>Feed</title><link>https://ex.com</link>
@@ -226,6 +227,25 @@ class AddFeedPreviewResolverTest {
             setOf("/post", "/", "/feed", "/rss", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml"),
             requested.toSet(),
         )
+    }
+
+    @Test
+    fun aTopPageHoldingAnElementNamedLikeAFeedRootIsNotTakenForAFeed() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/" -> respond("<html><body><feedback-form></feedback-form></body></html>", HttpStatusCode.OK)
+                "/feed" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                "/post" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/feed"), multiple.candidates.map { it.url }, "the top page is not a candidate")
+        assertTrue("/feed" in requested, "the usual feed paths are still tried")
     }
 
     @Test
