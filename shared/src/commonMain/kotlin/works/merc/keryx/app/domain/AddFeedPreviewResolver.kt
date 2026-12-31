@@ -113,11 +113,11 @@ class AddFeedPreviewResolver(
         if (!hadScheme && result is Result.Err && result.exception !is FeedDiscoveryException) {
             val httpUrl = "http://$trimmed"
             val httpResult = feedRepository.previewFeed(httpUrl)
-            // A page that answered over https keeps its https site for the site search below, also when
-            // http served a page too.
-            val httpsAnsweredPage = result.exception is FeedParseException &&
-                httpResult is Result.Err && httpResult.exception is FeedParseException
-            if (!httpsAnsweredPage) result = httpResult
+            // A page that answered over https keeps its https site for the site search below unless http
+            // served a feed or a page linking to one — also when http served a page too, or failed.
+            val httpFoundFeed = httpResult is Result.Ok ||
+                (httpResult is Result.Err && httpResult.exception is FeedDiscoveryException)
+            if (result.exception !is FeedParseException || httpFoundFeed) result = httpResult
             if (httpResult is Result.Ok) attemptUrl = httpUrl
         }
         return when (val r = result) {

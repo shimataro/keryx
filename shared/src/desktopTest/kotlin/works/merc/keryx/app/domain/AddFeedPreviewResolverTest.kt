@@ -360,6 +360,38 @@ class AddFeedPreviewResolverTest {
     }
 
     @Test
+    fun aSchemelessPageServedOverHttpsIsGuessedOnOverHttpsWhenTheHttpRetryFails() = withDb { driver, db ->
+        val httpFailures: Map<String, MockRequestHandler> = mapOf(
+            "404" to { respond("", HttpStatusCode.NotFound) },
+            "connection refused" to { throw java.io.IOException("connection refused") },
+            "timeout" to { request -> throw io.ktor.client.plugins.HttpRequestTimeoutException(request) },
+        )
+        for ((failure, httpHandler) in httpFailures) {
+            val requested = Collections.synchronizedList(mutableListOf<String>())
+            val resolver = resolver(driver, db) { request ->
+                requested += request.url.toString()
+                if (request.url.protocol.name == "http") return@resolver httpHandler(request)
+                when (request.url.encodedPath) {
+                    "/feed" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                    "/post", "/" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("ex.com/post"), failure)
+
+            assertEquals(listOf("https://ex.com/feed"), multiple.candidates.map { it.url }, failure)
+            assertEquals(listOf("https://ex.com/post", "http://ex.com/post"), requested.take(2), failure)
+            // A timeout is tried once more (FEED_TIMEOUT_RETRY_COUNT), so the http attempts are left out here.
+            assertEquals(
+                listOf(true),
+                requested.drop(2).filter { it != "http://ex.com/post" }.map { it.startsWith("https://ex.com/") }.distinct(),
+                "the https page's site is searched, not replaced by the failed http retry ($failure)",
+            )
+        }
+    }
+
+    @Test
     fun aSchemelessPageOnlyHttpServesIsGuessedOnOverHttp() = withDb { driver, db ->
         val requested = Collections.synchronizedList(mutableListOf<String>())
         val resolver = resolver(driver, db) { request ->
