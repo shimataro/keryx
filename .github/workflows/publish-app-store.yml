@@ -367,4 +367,5 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/app-store.keychain-db" || true
           rm -rf "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/installer-certificate.p12" \
-            "$RUNNER_TEMP/provisioning-profile" "$RUNNER_TEMP/private_keys"
+            "$RUNNER_TEMP/provisioning-profile" "$RUNNER_TEMP/share-extension-provisioning-profile" \
+            "$RUNNER_TEMP/private_keys"
