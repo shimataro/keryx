@@ -613,39 +613,8 @@ becomes a problem once several independently-fine items are combined. Optionally
 review the accumulated changes (`git diff "$BASE_SHA" <last committed sha>`,
 using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as this run's
 last `Committed <sha>`, and carried by the hand-off) for invariants broken by the optimization.
-Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
-(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed `git commit-tree` or
-failed compare-and-swap, on §4 step 5's empty staged diff or staged diff holding unrelated
-changes, or on §4 step 5's post-update branch and HEAD check — every run-ending stop of §4 —
-review
-two targets instead, labelled, and give each specialist both: (a) the committed items as
-`git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
-skipped when none committed — and (b) the retained uncommitted item, from two labelled sources — `git diff --cached`
-(staged: the index against HEAD) and `git diff` (unstaged: the working tree against the
-index), so a staged change whose working-tree copy was reverted afterwards is still
-reviewed — plus the untracked (`??`) files `git status --porcelain` lists, noting that the
-staged source is shown against the current HEAD and the unstaged one against the index,
-rather than against the last committed item. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
-compare-and-swap, or a staged diff holding unrelated changes (all leave the item's changes
-uncommitted) — and after §4 step 5's
-empty staged diff too: the item is staged for nothing there, so the staged source
-(`git diff --cached`) shows nothing and the unstaged one (`git diff`) shows the item's edits
-only when the working tree still holds them, so review what target (b)'s definition sources
-(the staged and unstaged sources and the untracked (`??`) item files) show then, and when
-they all show nothing (no staged or unstaged edits and no untracked item file), nothing of the item remains
-to review and the closing summary still reports that nothing of it was staged. A
-post-update branch and HEAD check leaves the stopped item committed when §4 step 5's
-containment check still finds its commit on the confirmed branch, where it is (a)'s last
-committed item — but
-the checkout can still hold the item's uncommitted changes: another process can switch the
-checkout from the confirmed branch to another branch at the same commit before `update-ref`
-(a switch at the same commit carries the staged changes along), the commit still lands on the
-confirmed branch, and the post-update branch or HEAD check stops the run with the staged item
-still in the switched checkout's index. When the run stopped on the post-update branch or HEAD
-check, check
-`git status --porcelain` and report in the closing summary what the checkout holds,
-distinguishing the item already committed on the confirmed branch from any uncommitted
-changes it still shows. Launch
+Skipped when the run recorded no commit. When a run-ending stop ended the run, review the two
+targets `.claude/etc/per-item-commit.md` §5 defines instead. Launch
 **`review-architecture`**, **`review-data-integrity`**, **`review-sync-merge`**,
 **`review-concurrency`**, **`review-security`**, and **`review-state-consistency`** in
 parallel, within any cap on concurrent agents as in Step 3 — `review-concurrency` matters here specifically because performance work
@@ -680,35 +649,7 @@ produce here — finish by outputting the closing summary (see `## How to report
 - For any applied Red change: the sync-compatibility impact (`user_version`
   change and what older devices will do).
 - Docs updated — naming both languages of each pair.
-- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
-  on §4 step 5's failed `git commit-tree` or failed compare-and-swap, or on §4 step 5's empty
-  staged diff or staged diff holding unrelated changes: the expected and the current branch, the expected SHA and the
-  checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the item left
-  uncommitted, the items left unprocessed, and which diff ranges Step 8's review covered. For
-  a failed compare-and-swap, report the reference value the confirmed branch held at the
-  failure — the value the update-ref failure message names — as the confirmed branch's ref
-  value, not as the checkout's HEAD (the checkout may have switched to another branch before
-  the failure). For a failed `git commit-tree`, report its error output (no usable signing
-  key, say) and that the item's changes are still staged. For a staged-diff stop, also report what
-  `git status --porcelain` shows in the checkout — for the empty staged diff, that nothing of
-  the item was staged (its edits may still be in the working tree, unstaged), and for one
-  holding unrelated changes, what the staged diff held beyond the item's changes.
-- If the run stopped on §4 step 5's post-update branch and HEAD check because the checkout no
-  longer names the branch the run commits on: the branch the run commits on and
-  the one the checkout named as the mismatch, the stopped item's `Committed <sha>` (its commit
-  landed on the confirmed branch only if §4 step 5's containment check still finds it there;
-  when it does not, report the commit's SHA and the branch's state as two separate facts and do
-  not say the branch includes it), the items left unprocessed, which diff ranges Step 8's
-  review covered, and what `git status --porcelain` shows in the checkout — any uncommitted
-  residue of the committed item in the checkout, reported as such.
-- If the run stopped on §4 step 5's post-update branch and HEAD check because `git rev-parse
-  HEAD` no longer equals the commit just created: the expected commit (the stopped item's
-  `Committed <sha>`; its commit landed on the confirmed branch only if §4 step 5's containment
-  check still finds it there — when it does not, report the commit's SHA and the branch's
-  state as two separate facts and do not say the branch includes it) and the actual HEAD, the
-  items left unprocessed, which diff ranges Step 8's review covered, and what
-  `git status --porcelain` shows in the checkout — any uncommitted residue of the committed
-  item in the checkout, reported as such.
+- If a run-ending stop ended the run: everything `.claude/etc/per-item-commit.md` §5 lists.
 - Anything deferred, with the reason (integrity risk / no measurable win /
   schema-compatibility cost not worth it / not worth overturning an existing
   deliberate trade).

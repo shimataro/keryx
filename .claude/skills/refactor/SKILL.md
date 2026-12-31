@@ -410,37 +410,8 @@ using the `BASE_SHA` captured in Step 1, the `<last committed sha>` recorded as 
 last `Committed <sha>`, and carried by the hand-off) for constraint violations
 before finishing — that range, not a plain `git diff`, which shows nothing once every
 batch has committed itself, is the one each specialist reviews.
-Skipped when the run recorded no commit. When the run stopped on a branch or HEAD mismatch
-(`.claude/etc/per-item-commit.md` §4 step 2), on §4 step 5's failed `git commit-tree` or
-failed compare-and-swap, on §4 step 5's empty staged diff or staged diff holding unrelated
-changes, or on §4 step 5's post-update branch and HEAD check — every run-ending stop of §4 —
-review
-two targets instead, labelled, and give each specialist both: (a) the committed batches as
-`git diff "$BASE_SHA" <last committed sha>` — the last `Committed <sha>` of this run;
-skipped when none committed — and (b) the retained uncommitted batch, from two labelled sources — `git diff --cached`
-(staged: the index against HEAD) and `git diff` (unstaged: the working tree against the
-index), so a staged change whose working-tree copy was reverted afterwards is still
-reviewed — plus the untracked (`??`) files `git status --porcelain` lists, noting that the
-staged source is shown against the current HEAD and the unstaged one against the index,
-rather than against the last committed batch. Target (b) exists after a step 2 mismatch, a failed `git commit-tree`, a failed
-compare-and-swap, or a staged diff holding unrelated changes (all leave the batch's changes
-uncommitted) — and after §4 step 5's
-empty staged diff too: the batch is staged for nothing there, so the staged source
-(`git diff --cached`) shows nothing and the unstaged one (`git diff`) shows the batch's edits
-only when the working tree still holds them, so review what target (b)'s definition sources
-(the staged and unstaged sources and the untracked (`??`) batch files) show then, and when
-they all show nothing (no staged or unstaged edits and no untracked batch file), nothing of the batch remains
-to review and the closing summary still reports that nothing of it was staged. A
-post-update branch and HEAD check leaves the stopped batch committed when §4 step 5's
-containment check still finds its commit on the confirmed branch, where it is (a)'s last
-committed batch — but the checkout can still hold the batch's uncommitted changes: another
-process can switch the checkout from the confirmed branch to another branch at the same commit
-before `update-ref` (a switch at the same commit carries the staged changes along), the commit
-still lands on the confirmed branch, and the post-update branch or HEAD check stops the run
-with the staged batch still in the switched checkout's index. When the run stopped on the
-post-update branch or HEAD check, check `git status --porcelain` and report in the closing
-summary what the checkout holds, distinguishing the batch already committed on the confirmed
-branch from any uncommitted changes it still shows. Launch these five
+Skipped when the run recorded no commit. When a run-ending stop ended the run, review the two
+targets `.claude/etc/per-item-commit.md` §5 defines instead (its "item" is a batch). Launch these five
 specialist agents **in parallel, in one message** — not the `reviewer` orchestrator,
 whose dispatch table would also pull in perspectives a behavior-preserving refactor
 cannot affect. When the user's or local instructions (`CLAUDE.local.md`) cap how many agents may
@@ -471,34 +442,7 @@ message to produce here — finish by outputting the closing summary (see
   test set is intact (e.g. "all baseline tests pass, 0 failures, N added").
 - Any doc files updated for consistency (Step 6) — which file and what drifted.
 - Anything deferred or skipped, with the reason.
-- If the run stopped on a branch or HEAD mismatch (`.claude/etc/per-item-commit.md` §4 step 2),
-  on §4 step 5's failed `git commit-tree` or failed compare-and-swap, or on §4 step 5's empty
-  staged diff or staged diff holding unrelated changes: the expected and the current branch, the expected SHA and the
-  checkout's actual HEAD SHA (`git rev-parse HEAD`, against the expected SHA), the batch left
-  uncommitted, the batches left unprocessed, and which diff ranges Step 7's review covered. For
-  a failed compare-and-swap, report the reference value the confirmed branch held at the
-  failure — the value the update-ref failure message names — as the confirmed branch's ref
-  value, not as the checkout's HEAD (the checkout may have switched to another branch before
-  the failure). For a failed `git commit-tree`, report its error output (no usable signing
-  key, say) and that the batch's changes are still staged. For a staged-diff stop, also report what `git status --porcelain` shows in the
-  checkout — for the empty staged diff, that nothing of the batch was staged (its edits may
-  still be in the working tree, unstaged), and for one holding unrelated changes, what the
-  staged diff held beyond the batch's changes.
-- If the run stopped on §4 step 5's post-update branch and HEAD check: the branch the run
-  commits on and the one the checkout named as the mismatch, the stopped batch's
-  `Committed <sha>` (its commit landed on the confirmed branch only if §4 step 5's containment
-  check still finds it there; when it does not, report the commit's SHA and the branch's state
-  as two separate facts and do not say the branch includes it), the batches left unprocessed,
-  which diff ranges Step 7's review covered, and what `git status --porcelain` shows in the
-  checkout — any uncommitted residue of the committed batch in the checkout, reported as such.
-- If the run stopped on §4 step 5's post-update branch and HEAD check because `git rev-parse
-  HEAD` no longer equals the commit just created: the expected commit (the stopped batch's
-  `Committed <sha>`; its commit landed on the confirmed branch only if §4 step 5's containment
-  check still finds it there — when it does not, report the commit's SHA and the branch's
-  state as two separate facts and do not say the branch includes it) and the actual HEAD, the
-  batches left unprocessed, which diff ranges Step 7's review covered, and what
-  `git status --porcelain` shows in the checkout — any uncommitted residue of the committed
-  batch in the checkout, reported as such.
+- If a run-ending stop ended the run: everything `.claude/etc/per-item-commit.md` §5 lists.
 - A **"Performance opportunities (report-only, not applied)"** list — each item:
   location + the suspected speed/memory win + why it was left out
   (behavior-affecting / needs a benchmark / on a protected hot path). This is the

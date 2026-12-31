@@ -194,3 +194,43 @@ labels and report too:
    require (a second `-m` after the subject's, which inserts the blank line). Never batch
    several items into one commit, never amend a commit made earlier in the same run, and never
    push.
+
+## 5. Reporting a run that a stop ended
+
+For a caller that closes with a review of the accumulated diff and a report (`perf-tune`,
+`refactor`). It applies after **every** run-ending stop of §4. "Item" is the caller's unit.
+
+**What to review.** Instead of the one accumulated range, review two targets, labelled, and give each
+specialist both:
+
+- **(a) The committed items** — `git diff "$BASE_SHA" <last committed sha>`, the last `Committed <sha>`
+  of this run; skipped when none was committed.
+- **(b) The retained uncommitted item** — two labelled sources, `git diff --cached` (staged: the index
+  against the current HEAD) and `git diff` (unstaged: the working tree against the index), so a staged
+  change whose working-tree copy was reverted afterwards is still reviewed, plus the untracked (`??`)
+  files `git status --porcelain` lists. Note that neither is shown against the last committed item.
+
+| Stop (§4) | What (b) holds |
+| --- | --- |
+| Step 2's branch or HEAD check; step 5's failed `git commit-tree`, failed compare-and-swap, or staged diff holding unrelated changes | The item's changes, uncommitted |
+| Step 5's empty staged diff | Only what the working tree still holds of the item. When all sources show nothing, nothing of it remains to review; the report still says that nothing of it was staged |
+| Step 5's post-update branch or HEAD check | Usually nothing: the item is committed, and is (a)'s last one when the containment check finds its commit on the confirmed branch. The checkout can still hold its changes, since another process can switch to another branch at the same commit before `update-ref`, carrying the staged changes along. Check `git status --porcelain` |
+
+**What to report.** Always: the items left unprocessed, which diff ranges the review covered, and what
+`git status --porcelain` shows in the checkout. Then, by stop:
+
+- **Step 2, or step 5 before the commit**: the expected and the current branch, the expected SHA and
+  the checkout's actual HEAD (`git rev-parse HEAD`), and the item left uncommitted. In addition:
+  - failed compare-and-swap: the value the confirmed branch held, which the `update-ref` failure
+    message names — as that branch's ref value, not as the checkout's HEAD (the checkout may have
+    switched to another branch before the failure);
+  - failed `git commit-tree`: its error output (no usable signing key, say), and that the item's
+    changes are still staged;
+  - empty staged diff: that nothing of the item was staged (its edits may still be in the working
+    tree, unstaged);
+  - unrelated changes: what the staged diff held beyond the item's changes.
+- **Step 5's post-update check**: the stopped item's `Committed <sha>`, and the mismatch — the branch
+  the run commits on and the one the checkout names, or the expected commit and the actual HEAD. Say
+  that the commit landed on the confirmed branch only if the containment check still finds it there;
+  otherwise report the commit's SHA and the branch's state as two separate facts. Report any
+  uncommitted residue of the item in the checkout as such, apart from the committed item.

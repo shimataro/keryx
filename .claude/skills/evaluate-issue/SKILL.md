@@ -403,16 +403,9 @@ at the end of the report.
   **Decline** → `Declined by user`.
 - **Awaiting evidence** — name the evidence to gather (what to observe, and where), and point to
   `.claude/etc/temporary-instrumentation.md` for how. At the step 9.2 names, the main
-  conversation delegates gathering and judging it to the `implementer` agent, passing the item's
-  claim, its Reasoning, the evidence to observe, that file, and this instruction: remove every
-  probe, then return what was inserted and what was observed (any mock, what it replaced, and why
-  it does not affect the conclusion), every path it created, edited or deleted (probes,
-  reproducing tests), repo-relative — 9.2's modified-files check excludes them — and a
-  verdict — confirms, refutes or neither. When a manual run is needed (that file's §1), the agent
-  returns the steps; the main conversation asks the user for the result with `AskUserQuestion`
-  and passes it back to the same agent with `SendMessage` for the verdict. The main conversation
-  never judges the evidence itself, since this skill does not pin its model; it only maps the
-  verdict: **confirms** → Fix & commit (an item also awaiting the 7.3 decision still goes through
+  conversation has the `implementer` agent gather and judge it
+  (`.claude/etc/evidence-gathering.md`). It never judges the evidence itself, since this skill does
+  not pin its model; it only maps the verdict: **confirms** → Fix & commit (an item also awaiting the 7.3 decision still goes through
   that decision), except an item 7.2 recorded Invalid, which becomes **awaiting the user's
   decision** — the evidence shows its claim holds, not that the change is worth making — and is
   asked like a 7.3 item (the bullet above: **Adopt** → Fix & commit, **Decline** →
@@ -538,67 +531,9 @@ conversation.
      the main conversation, whose model this skill does not pin (`audit-claude-config`'s "Pin
      coverage after a hand-off"); an overlap that turns out harmless — a broad directory entry
      included — costs only a re-evaluation by the pinned fork.
-   - If any item is awaiting evidence (8.2), first — before any is gathered — check that the
-     HEAD reflog has entries: when `git reflog show HEAD | wc -l` prints 0 (the reflog is
-     disabled or missing), the run cannot prove that no branch round trip happens while
-     gathering, so treat it as a failure of the checkout-identity check above — say why, and the
-     same stop applies: commit nothing, draft no reply (8.3), end this URL
-     (`Needs checkout alignment`) and re-run. Otherwise record the HEAD reflog digest and print
-     it, so it stays in the transcript:
-     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`.
-     Alongside it, create the first item's marker file at a fresh path in the session scratchpad
-     (`touch "$marker"`) and print its path. Each item gets its own marker at a fresh path, never
-     a reused one: one shared marker would leave an earlier item's probed files and directories,
-     edited and restored, newer than it and not excluded in a later item's check.
-     Then, for each such item, have the `implementer` agent gather and judge the evidence per 8.2
-     (a manual run through `AskUserQuestion` and `SendMessage`, as 8.2 says). Once the item's
-     agent has returned its final verdict (after any manual run passed back through
-     `SendMessage`), and before this item's checks, create the next item's marker at a fresh path
-     and print it, when another item follows — so an edit made between this item's checks and the
-     next item's gathering is newer than the next marker, leaving no gap between markers, while
-     this item's own probe edits, all made before its agent returned, are not. Then, before any
-     verdict is applied, check the tree three times:
-     - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
-       reply (8.3), and leave the changes as they are — never revert them: they may be the user's
-       edits or a probe the agent left behind, which the user should inspect. End this URL
-       (`Working tree not clean`) and re-run once the tree is clean.
-     - Run the checkout-identity check again (above), and confirm the HEAD reflog digest,
-       recomputed with the same command, equals the one recorded before gathering — a manual run
-       leaves time for a reset or a switch to another clean branch, which the status check alone
-       does not catch, and a round trip (switch away, run there, switch back) leaves the branch
-       and HEAD unchanged but still appends HEAD reflog entries. (A digest, not an entry count:
-       reflog expiry during gathering could remove as many entries as a round trip adds; with the
-       digest, expiry only causes a safe stop.) The digest sees only this checkout: a run the user
-       makes in another checkout is outside what this skill can observe. Likewise, the
-       modified-files check below cannot tell another edit to a file the `implementer` itself
-       probed from its own, and a manual run's result is the user's own report (edits the user
-       makes during it are theirs). Nor can it see a transient file another process creates and
-       deletes in a directory holding a path this item's `implementer` reported: that directory is
-       excluded from this item's marker check, and the exclusion cannot be narrowed, since the
-       agent's own Edit/Write replaces a file atomically and bumps its directory's mtime even for
-       an in-place probe edit. A real fix would need filesystem event monitoring (no portable tool
-       installed by default) or an isolated checkout (not adopted, see the modified-files check
-       below). If the identity check or the digest comparison fails, the same stop applies —
-       commit nothing, draft no reply (8.3), end this URL (`Needs checkout alignment`) and re-run.
-     - List the tracked files, and the directories containing tracked files, modified after this
-       item's own marker — another process or session in this checkout can edit a tracked file,
-       run something and restore it, leaving the status, HEAD and the digest unchanged, and a
-       directory's mtime catches a transient file created and deleted in it:
-
-       ```bash
-       git ls-files -z | MARKER="$marker" xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$MARKER"; done' _
-       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | MARKER="$marker" xargs -0 sh -c 'for d; do find "$d" -prune -newer "$MARKER"; done' _
-       ```
-
-       The marker reaches `sh -c` through `MARKER`, never as a positional parameter: skill
-       loading replaces positional parameters in this text with the skill's arguments. They print
-       `./`-prefixed paths (the repository root as `./.`), with `$marker` holding this item's
-       marker. Remove from the output only the paths this item's `implementer` reported (8.2)
-       and their parent directories (the root for a top-level file). If anything is left, commit
-       nothing, draft no reply (8.3), and leave the tree as it is, as for the status check; end
-       this URL (`Working tree not clean`) naming the paths, and re-run. Gathering in an isolated checkout instead is not adopted: a fresh
-       worktree lacks the gitignored `local.properties` (cloud API keys, see `docs/build.md`) and
-       `appleApp/Local.xcconfig`, so the evidence would describe a different build.
+   - If any item is awaiting evidence (8.2), read `.claude/etc/evidence-gathering.md` and follow it
+     for all of them, with the clean baseline and the checkout-identity check above. Its stops draft
+     no reply (8.3) and end this URL with the label it names; re-run it then.
 
      Only then apply its verdict (8.2's outcomes). Drop the plan section of a refuted
      (`Not valid`) or unconfirmed (`Needs info`) item and give it its reply in 8.3's form. If no

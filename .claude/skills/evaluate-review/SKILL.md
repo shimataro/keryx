@@ -1043,68 +1043,9 @@ conversation.
      whose model this skill does not pin (`audit-claude-config`'s "Pin coverage after a
      hand-off"); an overlap that turns out harmless — a broad directory entry included — costs
      only a re-evaluation by the pinned fork.
-   - If any item is **Awaiting evidence**: confirm `git status --porcelain` still matches 8.4's
-     clean baseline (if not, commit nothing, draft no reply (8.2), and end this URL —
-     `Working tree not clean`), and run the checkout-identity check, so evidence is never
-     gathered on another tree. If it passes, check that the HEAD reflog has entries: when
-     `git reflog show HEAD | wc -l` prints 0 (the reflog is disabled or missing), the run cannot
-     prove that no branch round trip happens while gathering, so treat it as a failure of that
-     check — say why, commit nothing, draft no reply (8.2), and end this URL
-     (`Needs checkout alignment`) before gathering. Otherwise record the HEAD reflog digest and
-     print it, so it stays in the transcript:
-     `git reflog show HEAD --date=raw --format='%H %gd %gs' | git hash-object --stdin`. Also
-     create a marker file at a fresh path in the session scratchpad (`touch "$marker"`) and print
-     its path; the third check below compares modification times against it. Then delegate
-     gathering and judging each such item's evidence to the `implementer` agent,
-     passing the item's claim, its Reasoning, the evidence Step 7 recorded to observe,
-     `.claude/etc/temporary-instrumentation.md`, and this instruction: remove every probe, then
-     return what was inserted and what was observed (any mock, what it replaced, and why it does
-     not affect the conclusion), every path it created, edited or deleted (probes, reproducing
-     tests), repo-relative, and a verdict — confirms, refutes or neither. When a manual run
-     is needed (that file's §1), the agent returns the steps; ask the user for the result with
-     `AskUserQuestion` and pass it back to the same agent with `SendMessage` for the verdict.
-     Then, before applying any verdict, check the tree three times:
-     - Confirm `git status --porcelain` is back to the baseline. If not, commit nothing, draft no
-       reply (8.2), and leave the changes as they are — never revert them: they may be the user's
-       edits or a probe the agent left behind, which the user should inspect. End this URL
-       (`Working tree not clean`) and re-run once the tree is clean.
-     - Run the checkout-identity check again, and confirm the HEAD reflog digest, recomputed
-       with the same command, equals the one recorded before gathering — a manual run leaves time
-       for a reset or a switch to another clean branch, which the status check alone does not
-       catch, and a round trip (switch away, run there, switch back) leaves the branch, HEAD and
-       the PR-head ancestry unchanged but still appends HEAD reflog entries. (A digest, not an
-       entry count: reflog expiry during gathering could remove as many entries as a round trip
-       adds; with the digest, expiry only causes a safe stop.) The digest sees only this checkout:
-       a run the user makes in another checkout is outside what this skill can observe. Nor can
-       the marker check below tell an edit to a file the `implementer` itself probed from its own,
-       and a manual run's result is the user's own report (edits the user makes during it are
-       theirs). Likewise it cannot see a transient file another process creates and deletes in a
-       directory holding a path the `implementer` reported: that directory is excluded, and the
-       exclusion cannot be narrowed, since the agent's own Edit/Write replaces a file atomically
-       and bumps its directory's mtime even for an in-place probe edit. A real fix would need
-       filesystem event monitoring (no portable tool installed by default) or an isolated
-       checkout (not adopted, see the marker check below). If the identity check or the digest
-       comparison fails, commit nothing, draft no reply (8.2), and end this URL
-       (`Needs checkout alignment`).
-     - List the tracked files, and the directories holding tracked files, modified after the
-       marker — another process or session in this checkout can edit a tracked file, run
-       something and restore it, leaving the status, HEAD and the digest unchanged, and a
-       directory's mtime also catches a transient file created and deleted in it:
-
-       ```bash
-       git ls-files -z | MARKER="$marker" xargs -0 sh -c 'for f; do find "./$f" -prune -newer "$MARKER"; done' _
-       git ls-files -z | xargs -0 sh -c 'for f; do case "$f" in */*) d=${f%/*};; *) d=.;; esac; printf "%s\0" "./$d"; done' _ | sort -zu | MARKER="$marker" xargs -0 sh -c 'for d; do find "$d" -prune -newer "$MARKER"; done' _
-       ```
-
-       The marker reaches `sh -c` through `MARKER`, never as a positional parameter: skill
-       loading replaces positional parameters in this text with the skill's arguments. They print
-       `./`-prefixed paths (the repository root as `./.`). Remove from the output the
-       paths the `implementer` reported and their parent directories (the root for a top-level
-       file). If anything is left, commit nothing, draft no reply (8.2), and end this URL
-       (`Working tree not clean`) naming those paths, leaving the tree as it is, as for the
-       status check. (Gathering in an isolated checkout instead was not adopted: a fresh worktree
-       lacks the gitignored `local.properties` — cloud API keys, see `docs/build.md` — and
-       `appleApp/Local.xcconfig`, so the evidence would describe a different build.)
+   - If any item is **Awaiting evidence**: read `.claude/etc/evidence-gathering.md` and follow it for
+     all of them, with 8.4's clean baseline, the checkout-identity check above, and Step 7's recorded
+     evidence. Its stops draft no reply (8.2) and end this URL with the label it names.
 
      Only then apply the verdict (Step 7's outcomes). Drop the plan section of a refuted or
      unconfirmed item and draft its reviewer reply in 8.2's form. For each Invalid item the
