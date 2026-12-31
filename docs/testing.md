@@ -97,7 +97,12 @@
   inside SwiftUI" in [known-issues.md](known-issues.md).
   `SharedLinkInboxTests` drives the share extension's inbox (`Platform/SharedLinkInbox.swift`) on a
   temporary directory, forcing a share written mid-claim through its `beforeClaim` hook, a failed
-  deletion through `removeItem`, and a clock set back between two shares through `now`.
+  deletion through `removeItem`, and a clock set back between two shares through `now`; its
+  `beforePublish` hook checks that a share keeps the sequence lock until it is in the inbox.
+  `AddFeedLinkDeliveryTests` drives the one slot shares and `feed:` links go through
+  (`App/AddFeedLinkDelivery.swift`) with the app's start held back, so a share and a `feed:` link arriving in
+  either order before it are both tried. `SidebarDialogStateTests` checks that each sheet, popover and alert,
+  the notification center and the tag color picker included, holds a link back from the "Add feed" sheet.
 
 New tests are placed at the same relative path as the code under test.
 
@@ -2060,8 +2065,9 @@ by `OpmlTransferObservableTests`); confirm on macOS:
 
 ### Links sent to Keryx
 
-The URL handling is covered by `SharedFeedUrlTest`, `AddFeedRequestsTest`, `AddFeedPreviewResolverTest`
-(the site's feed search) and `SharedLinkInboxTests`; the routes themselves need a device. On iOS (Simulator
+The URL handling is covered by `SharedFeedUrlTest`, `AddFeedRequestsTest`, `IncomingLinkTest` (Android's
+routing), `AddFeedRequestOpenerTest` (Compose reopening the dialog for a request), `AddFeedPreviewResolverTest`
+(the site's feed search), `SharedLinkInboxTests` and `AddFeedLinkDeliveryTests`; the routes themselves need a device. On iOS (Simulator
 or device), on macOS (both a running and a quit Keryx), and on Android:
 
 - Share an article's page from Safari (Android: from a browser) to Keryx. iOS and macOS show "Sent to
@@ -2070,13 +2076,18 @@ or device), on macOS (both a running and a quit Keryx), and on Android:
 - Share a page whose URL ends in `!` or `.` (`https://example.com/news/wow!`): the URL is filled in with it.
 - Share two pages before opening Keryx: only the second is shown, and it is not shown again on the next
   launch or activation.
+- On iOS and macOS, share plain text with no link (from Notes, say): the extension says there is no link to send,
+  and Keryx shows nothing. Share a page, then such text: the page is still shown.
+- On iOS and macOS, share a page, then open a `feed:` link before bringing Keryx to the front: the `feed:` link is
+  shown.
 - Share while "Add feed" is open: what was typed is replaced. Share during first-run Setup: the dialog
   appears once Setup is done. On iOS, share while Settings or "New folder" is open: the dialog appears
-  once that sheet is closed.
+  once that sheet is closed; the same with the notification center or a tag's color picker open.
 - Open a `feed://example.com/feed` and a `feed:https://example.com/feed` link (Safari on iOS and macOS, a
   browser on Android): "Add feed" opens with `example.com/feed` and `https://example.com/feed`.
 - Enter an article URL of a site whose article pages link to no feed: candidates found on its top page or
-  at the usual feed paths are offered.
+  at the usual feed paths are offered. On a site with no feed at all, the dialog says so and to enter the feed's
+  URL, rather than that the feed format could not be parsed.
 - The existing routes still open "Add feed" (the feed list's menu, the empty list's button, ⌘N); ⌘N with
   the dialog open keeps what was typed, and ⌘N just after launch leaves the focus in the URL field.
 

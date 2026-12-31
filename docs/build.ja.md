@@ -1253,6 +1253,13 @@ Compose 版はもうリリースしない。インストール済みの Compose 
 欠けているものの名前をエラーに出し、何もビルドせずにジョブが失敗する。このジョブを待つ `deploy-pages` も動かないため、macOS のパッケージが無いまま、
 あるいは未署名のパッケージでリリースが出ることはない。
 
+**初回のセットアップ。** developer.apple.com → Identifiers で、アプリの `works.merc.keryx` に加えて共有拡張の App ID
+`works.merc.keryx.share` を登録し、両方で App Group `group.works.merc.keryx` を有効にする。そのうえで、Developer ID
+Application 証明書を使う **Developer ID** の provisioning profile を 2 つの App ID それぞれに作り（どちらにも App Group を
+含める）、下記の Secrets を設定する。共有拡張を含むコミットからリリースするには、これがすべて必要になる。拡張の App ID、
+プロファイル、`APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION` のどれかが無いと、ジョブはビルドの前に失敗する（App Store 用の
+拡張のプロファイル 2 つは「App Store への公開」で用意する）。
+
 | Secret | 内容 |
 | --- | --- |
 | `APPLE_DEVELOPER_ID_CERT_P12` | 秘密鍵つきの **Developer ID Application** 証明書を `.p12` で書き出して base64 にしたもの（`base64 -i certificate.p12`） |
@@ -1269,8 +1276,8 @@ Compose 版はもうリリースしない。インストール済みの Compose 
 
 設定が揃うと、ジョブは次を行う（スクリプトは `.github/scripts/` にあり、認証情報を除けば手元でも実行できる）:
 
-1. 証明書を使い捨てのキーチェーンに取り込み、プロファイルと公証用キーをランナーの一時ディレクトリに書く
-   （どれも最後に削除する）。スクリプトはプロファイルを Xcode の provisioning profile ディレクトリにも
+1. 証明書を使い捨てのキーチェーンに取り込み、アプリと共有拡張のプロファイルと公証用キーをランナーの一時ディレクトリに書く
+   （どれも最後に削除する）。スクリプトはそれぞれのプロファイルを Xcode の provisioning profile ディレクトリにも
    （`<uuid>.provisionprofile` として）入れ、終了時に削除する（同じものが元からあった場合は残す）。公証用キーは、
    base64 の本体から組み立て直し（`prepare-api-key.sh`）、秘密鍵として読めることを確認する。
 2. `package-macos-swiftui.sh` を実行する。まず Apple の公証サービスに提出履歴を問い合わせる——読み取りだけの呼び出しで、
@@ -1324,7 +1331,8 @@ Snap Store、`deploy-pages` など）が動く。そのため、GitHub での初
   発行されたかは、Keychain Access で証明書を開いて発行元（Issuer）を確認する。期限だけでは確定できない。
 - `.p12` には、証明書とその**秘密鍵**の両方が入っている必要がある。使い捨てのキーチェーンに取り込んで、
   `security find-identity -v -p codesigning <keychain>` に出てくれば、署名に使える。
-- provisioning profile に入っている証明書は、`.p12` の証明書と同じものでなければならない（SHA-1 で比較できる）。
+- それぞれの provisioning profile（アプリ用と共有拡張用）に入っている証明書は、`.p12` の証明書と同じものでなければ
+  ならない（SHA-1 で比較できる）。
 - `.p12` のパスワードは、短い（せいぜい数十文字の）ASCII の英数字にするのがよい。非常に長いパスワードでは、
   原因不明のまま失敗することがある。証明書を取り込めない・署名できないときは、ほかを疑う前に短いパスワードで書き出し直す。
 
@@ -1531,7 +1539,7 @@ API 呼び出しを確かめる方法は本番の実行しかない。`submit` �
    「新機能」に使う）。`macos` を選んだときは `ref` に `KeryxMacAppStore` ターゲットがあることも確認し、Mac App Store 版より
    前の tag は何もビルドしないうちに拒否する。ビルドするジョブは、そのコミットをそのままチェックアウトする。
 2. 下記の Secrets がすべて設定されているかを確認し（`check-release-config.sh`）、証明書を使い捨てのキーチェーンに
-   取り込み、プロファイルと API キーをランナーの一時ディレクトリに書く（どれも最後に削除する）。
+   取り込み、アプリと共有拡張のプロファイルと API キーをランナーの一時ディレクトリに書く（どれも最後に削除する）。
 3. `app-store-connect.sh next-build-number` がビルド番号を決める: そのプラットフォームについて App Store Connect に
    ある、全バージョンを通して最大のビルド番号に 1 を足したもの（ワークフローの実行番号はワークフローごとに 1 から
    数え直すため使わない）。そのバージョンだけでなく全バージョンを見るのは、macOS ではバージョンにかかわらず、それまでに
@@ -1576,10 +1584,11 @@ API 呼び出しを確かめる方法は本番の実行しかない。`submit` �
    `.p12` に書き出す。Xcode の自動署名が使うクラウド管理の証明書は書き出せない。
 3. developer.apple.com → Profiles で、その証明書を使う `works.merc.keryx` 向けの iOS **App Store Connect** 配布用
    プロファイルを作り（例: "Keryx iOS App Store"。スクリプトが名前に受け付けるのは英数字、空白、`.`、`_`、`-`）、
-   `.mobileprovision` をダウンロードする。
+   `.mobileprovision` をダウンロードする。共有拡張の App ID `works.merc.keryx.share` 向けにも同じように作る。2 つの App ID の
+   両方で App Group `group.works.merc.keryx` を有効にしておくこと（上の Developer ID の「初回のセットアップ」を参照）。
 4. Mac App Store 向けには、**Mac Installer Distribution** 証明書も同じ手順で作って `.p12` に書き出し、Apple Distribution
    証明書を使う `works.merc.keryx` 向けの **Mac App Store Connect** 配布用プロファイルも作る（名前の規則は同じ。
-   `.provisionprofile` をダウンロードする）。Apple Distribution 証明書と API キーは iOS と共用する。
+   `.provisionprofile` をダウンロードする）。`works.merc.keryx.share` 向けにももう 1 つ作る。Apple Distribution 証明書と API キーは iOS と共用する。
    App Store Connect のアプリに macOS を先に追加しておくこと。追加するとユニバーサル購入になり、macOS だけを外せなくなる。
 5. リポジトリの Secrets を設定する:
 

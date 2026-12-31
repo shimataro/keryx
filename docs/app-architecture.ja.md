@@ -316,7 +316,7 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 | 記事 URL のコピー（Compose） | `ui/home/ArticleUrlCopier.kt` の `ArticleUrlCopier.copy`（クリップボード、リーダーの ✓ の pulse、Android のスナックバー） | リーダーのコピーボタン、⌘/Ctrl+Shift+C、メニューバー、記事行のコンテキストメニュー |
 | 記事の共有（Compose、Android） | `ui/home/ArticleSharer.kt` の `ArticleSharer`（`canShare` / `share`。どちらも `:shared` の `canShareArticleUrl` に従い、後者は `platform/ShareSheet` の expect を呼ぶ。Android は `ACTION_SEND` を `Intent.createChooser` で包む）。`platformSupportsShare` が `false` のプラットフォーム（デスクトップ）では `rememberArticleSharer` が `null` を返し、どの経路も表示しない | リーダーの共有ボタン、記事行の長押しメニュー |
 | 記事行のスワイプ | `presentation/home/ArticleSwipeActions.kt` の `articleSwipeLeadingAction` / `articleSwipeTrailingAction`（各辺に出す操作）と `HomeViewModel.performSwipeAction`（`setRead` / `setStarred` で実行する） | iOS の `.swipeActions` と macOS のテーブルの行アクション（どちらも `ArticleSwipeActionStyle` 経由）、Android の `articleRowSwipe` と TalkBack のカスタムアクション |
-| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`request`。Home が表示されるまで保留し、Home だけが取り出す——Compose の `HomeScreen` と SwiftUI の `AddFeedRequestPresenter`。後者はほかのシートやアラートの表示中も待つ）と `presentation/home/SharedFeedUrl.kt`（`extractSharedFeedUrl` が共有テキストから、`feedSchemeUrl` が `feed:`/`feeds:` リンクから URL を取り出す） | 他の Android アプリから Keryx へ共有されたリンクと、Android で開いた `feed:` リンク（`AndroidSharedLink.kt`）。Apple では、`KeryxShare` 拡張で共有されたリンク（`SharedLinkInbox` に置かれ、`AppModel.takeSharedLinks` が `KeryxSdk.requestAddFeedFromSharedText` で渡す）と、`onOpenURL` に届いた `feed:` リンク（`KeryxSdk.requestAddFeedFromFeedUrl`） |
+| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`requestFromSharedText` / `requestFromFeedLink`。Home が表示されるまで保留する。要求ごとに専用の id を持つので、同じ URL をもう一度要求してもダイアログを開き直す。Home だけが取り出す——Compose の `HomeScreen` の `AddFeedRequestOpener` と SwiftUI の `AddFeedRequestPresenter`。後者はほかのシート、ポップオーバー、アラートの表示中も待つ）、`presentation/home/SharedFeedUrl.kt`（`extractSharedFeedUrl` が共有テキストから、`feedSchemeUrl` が `feed:`/`feeds:` リンクから URL を取り出す）と `presentation/home/IncomingLink.kt`（`isFeedLinkScheme` と、Android の `MainActivity` に、インテントが共有か、`feed:` リンクか、履歴からの再起動か、OPML ファイルのようなそれ以外かを伝える `incomingLinkRoute`） | 他の Android アプリから Keryx へ共有されたリンクと、Android で開いた `feed:` リンク（`AndroidSharedLink.kt`）。Apple では、`KeryxShare` 拡張で共有されたリンク（`SharedLinkInbox` に置かれ、`AppModel.takeSharedLinks` が `KeryxSdk.requestAddFeedFromSharedText` で渡す）と、`onOpenURL` に届いた `feed:` リンク（`KeryxSdk.requestAddFeedFromFeedUrl`） |
 
 **既存の操作に経路を足す**ときは、既存のハンドラ/述語を呼ぶ。共通のものがまだない（操作の処理が 1 つの経路の中に
 ある）場合は、先にそれを切り出して他の経路をそこへ移し、それから新しい経路を足す。
@@ -2067,9 +2067,13 @@ appleApp/
   排他的な `flock` のもとで受け取る連番で決める。取得したファイル名を
   アプリの `UserDefaults` に処理済みとして記録するのは、Home の `AddFeedRequestPresenter` がリンクを受け取ったときだけなので、
   アプリが終了する前に取得したものは次回また取得される。処理済みのファイルの削除に失敗しても二度と表示せず、削除は次の
-  取得のときにやり直す。アプリが取得するのは前面に出たとき（iOS は `scenePhase == .active`、macOS は
+  取得のときにやり直す。リンクを含まない共有（`extractSharedFeedUrl` が何も見つけない）は、取得したその場で削除し、
+  リンクを含む共有を置き換えることもない。拡張も、`http(s)://` を含まないテキストはその旨を表示して受け取らない。
+  アプリが取得するのは前面に出たとき（iOS は `scenePhase == .active`、macOS は
   `didBecomeActiveNotification`）だけで、バックグラウンドでの起動では取得しない。`feed:`/`feeds:` リンクは `onOpenURL` に
-  届く（`KeryxApp` テンプレートの `CFBundleURLTypes`）。「フィードを追加」シートはサイドバーではなく `HomeView` に付けて
+  届く（`KeryxApp` テンプレートの `CFBundleURLTypes`）。どちらも 1 つの受け渡し口 `App/AddFeedLinkDelivery.swift` を通る
+  （土台の `App/DeliveryAfterStart.swift` が、アプリの起動を待って最新の値を 1 回だけ渡す）。新しいリンクが古いものを
+  置き換えるが、同じ前面の期間（`AppModel.leftFront` で数える）に取得した共有は、届いた順によらず `feed:` リンクを置き換えない。「フィードを追加」シートはサイドバーではなく `HomeView` に付けて
   あり、コンパクト幅でリーダーを表示中でも開ける。どの経路も `SidebarDialogState.openAddFeed` で開き、Compose の
   `HomeScreen` と同じく、URL なしで開くときは入力中の内容を残し、リンクを渡すときは作り直す。拡張は、それを組み込む
   アプリより先にビルドされるので、自分のビルド前処理で、自分がコンパイルする文字列カタログを生成する

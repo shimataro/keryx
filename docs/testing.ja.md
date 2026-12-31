@@ -103,7 +103,10 @@
   間に落とすと SwiftUI の中でクラッシュする」を参照。
   `SharedLinkInboxTests` は共有拡張の受信箱（`Platform/SharedLinkInbox.swift`）を一時ディレクトリーで動かし、
   取得の途中に書かれる共有を `beforeClaim` フックで、削除の失敗を `removeItem` で、2 回の共有の間に戻された時計を
-  `now` で強制する。
+  `now` で強制する。`beforePublish` フックでは、共有が受信箱に入るまで連番のロックを持ち続けることを確かめる。
+  `AddFeedLinkDeliveryTests` は、共有と `feed:` リンクが通る 1 つの受け渡し口（`App/AddFeedLinkDelivery.swift`）を、
+  アプリの起動を待たせたまま動かし、起動前に届く共有と `feed:` リンクを両方の順番で試す。`SidebarDialogStateTests` は、
+  通知センターやタグの色選択を含め、どのシート、ポップオーバー、アラートも「フィードを追加」シートへのリンクを待たせることを確かめる。
 
 新しいテストは対象コードと同じ相対パスに置く。
 
@@ -2047,8 +2050,9 @@ SwiftUI のファイルメニューのインポート／エクスポートは要
 
 ### Keryx へ送られたリンク
 
-URL の扱いは `SharedFeedUrlTest`、`AddFeedRequestsTest`、`AddFeedPreviewResolverTest`（サイトのフィードを探す処理）、
-`SharedLinkInboxTests` がカバーする。経路そのものは実機などで確かめる。iOS（Simulator か実機）、macOS（Keryx が起動中の
+URL の扱いは `SharedFeedUrlTest`、`AddFeedRequestsTest`、`IncomingLinkTest`（Android の振り分け）、
+`AddFeedRequestOpenerTest`（要求のたびに Compose がダイアログを開き直すこと）、`AddFeedPreviewResolverTest`（サイトのフィードを探す処理）、
+`SharedLinkInboxTests`、`AddFeedLinkDeliveryTests` がカバーする。経路そのものは実機などで確かめる。iOS（Simulator か実機）、macOS（Keryx が起動中の
 場合と終了している場合の両方）、Android で確認する:
 
 - Safari（Android ではブラウザー）から記事のページを Keryx へ共有する。iOS と macOS では「Keryx に送りました」と出て、
@@ -2056,11 +2060,17 @@ URL の扱いは `SharedFeedUrlTest`、`AddFeedRequestsTest`、`AddFeedPreviewRe
   Android ではすぐにダイアログが開く。
 - URL が `!` や `.` で終わるページ（`https://example.com/news/wow!`）を共有する。その記号も付いたまま URL が入る。
 - Keryx を開く前に 2 つのページを共有する。2 つ目だけが出て、次の起動やアクティブ化で再び出ることはない。
+- iOS と macOS で、リンクのない普通のテキストを（メモなどから）共有する。拡張は送れるリンクがないと表示し、Keryx には
+  何も出ない。ページを共有してからそうしたテキストを共有しても、ページが出る。
+- iOS と macOS で、ページを共有してから、Keryx を前面に出す前に `feed:` リンクを開く。`feed:` リンクが出る。
 - 「フィードを追加」を開いている間に共有すると、入力中の内容が置き換わる。初回セットアップ中に共有すると、セットアップが
   終わってからダイアログが出る。iOS で設定や「新規フォルダ」を開いている間に共有すると、そのシートを閉じてからダイアログが出る。
+  通知センターやタグの色選択を開いている場合も同じ。
 - `feed://example.com/feed` と `feed:https://example.com/feed` のリンクを開く（iOS と macOS は Safari、Android はブラウザー）。
   「フィードを追加」が `example.com/feed` と `https://example.com/feed` の入った状態で開く。
 - 記事ページからフィードへのリンクが無いサイトの記事 URL を入力する。トップページや定番のフィードのパスで見つかった候補が出る。
+  フィードがまったく無いサイトでは、フィードの形式を解析できないとではなく、フィードが見つからないことと、フィードの URL を
+  入力することが表示される。
 - 既存の経路（フィード一覧のメニュー、空の一覧のボタン、⌘N）でも「フィードを追加」が開く。開いている間に ⌘N を押しても
   入力は消えず、起動直後に ⌘N を押しても URL 欄からフォーカスが外れない。
 
