@@ -17,6 +17,9 @@ import Foundation
 /// - A share claimed again with nothing new in it changes nothing. The inbox returns the same
 ///   undelivered share on every activation until it is marked delivered, so such a claim is neither
 ///   handed to the SDK again nor taken for newer than a `feed:` link.
+/// - A share older than one already held (by sequence) changes nothing. The inbox can return an older
+///   share whose read failed before, once it reads, after a newer one was claimed; it stays undelivered
+///   in the inbox, and the delivered mark the newer one raises once the sheet takes it supersedes it.
 ///
 /// A share is marked delivered in the inbox only once Home's sheet has taken a link (`linkTaken`) —
 /// itself, or the link that replaced it — so a share still held back (behind Setup, say) when the app
@@ -76,6 +79,9 @@ final class AddFeedLinkDelivery {
             if case .share(let claim) = slot.waiting { setAside(claim) }
         case .share(let claim):
             if claim.fileNames.isSubset(of: knownShareFileNames) { return }
+            // Skipped, not set aside: marking it delivered here would hide nothing, but holding it
+            // would let it replace the newer share in the SDK.
+            if let highest = highestHeldShareSequence, claim.sequence < highest { return }
             if feedLinkArrivedAt == timesLeftFront {
                 setAside(claim)
                 return
@@ -98,6 +104,14 @@ final class AddFeedLinkDelivery {
         var names = Set(sharesAwaitingSheet.flatMap(\.fileNames))
         if case .share(let claim) = slot.waiting { names.formUnion(claim.fileNames) }
         return names
+    }
+
+    /// The highest sequence among the shares this delivery holds (`knownShareFileNames`' shares), or
+    /// `nil` when it holds none.
+    private var highestHeldShareSequence: UInt64? {
+        var sequences = sharesAwaitingSheet.map(\.sequence)
+        if case .share(let claim) = slot.waiting { sequences.append(claim.sequence) }
+        return sequences.max()
     }
 
     /// A share a `feed:` link replaces: delivered along with it — now, if the sheet has taken that link

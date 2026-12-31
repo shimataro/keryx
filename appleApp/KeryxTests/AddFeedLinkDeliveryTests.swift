@@ -232,4 +232,38 @@ struct AddFeedLinkDeliveryTests {
         #expect(harness.handed == [.feedLink(feedLink)])
         #expect(harness.delivered == [share])
     }
+
+    @Test
+    func anOlderShareClaimedAfterANewerOneWasHandedChangesNothing() async {
+        let harness = Harness()
+        let older = SharedLinkInbox.Claim(text: "https://example.com/a", fileNames: ["a.json"], sequence: 1)
+        let newer = SharedLinkInbox.Claim(text: "https://example.com/b", fileNames: ["b.json"], sequence: 2)
+        harness.delivery.offer(.share(newer))
+        await harness.start(thenWaitForHandedCount: 1)
+
+        // The older share's read failed before; it reads now.
+        harness.delivery.offer(.share(older))
+        await harness.drainMainActor()
+
+        #expect(harness.handed == [.share(newer)], "the newer share stays in the SDK")
+        #expect(harness.delivered.isEmpty)
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [newer], "the older one is left for the delivered mark to supersede")
+    }
+
+    @Test
+    func anOlderShareClaimedAfterANewerOneWaitingForTheStartChangesNothing() async {
+        let harness = Harness()
+        let older = SharedLinkInbox.Claim(text: "https://example.com/a", fileNames: ["a.json"], sequence: 1)
+        let newer = SharedLinkInbox.Claim(text: "https://example.com/b", fileNames: ["b.json"], sequence: 2)
+        harness.delivery.offer(.share(newer))
+        harness.delivery.offer(.share(older))
+
+        await harness.start(thenWaitForHandedCount: 1)
+        await harness.drainMainActor()
+
+        #expect(harness.handed == [.share(newer)])
+        harness.delivery.linkTaken()
+        #expect(harness.delivered == [newer])
+    }
 }
