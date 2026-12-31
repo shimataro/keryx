@@ -201,12 +201,24 @@ connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
   On Android, such a link opens in a Custom Tab — the default browser's in-app tab, themed to the app's
   light/dark setting and offering the browser's share action; Back returns straight to the app — or in the
   default browser where none supports Custom Tabs.
-- **Sharing links (Android only).** An article's link can be sent through the system share sheet from the
+- **Sharing links.** On Android, an article's link can be sent through the system share sheet from the
   reader's toolbar or the row's long-press menu, enabled like "Copy URL", with the article's title as the
-  subject; desktop has no share action. A link shared *to* Keryx opens the "Add feed" dialog with the first
-  `http`/`https` URL in the shared text filled in (the rest is ignored); nothing is subscribed until the
-  user confirms. One shared during first-run Setup waits until Setup is done; one shared while the dialog
-  is open replaces what was typed there.
+  subject; desktop has no share action.
+- **Links sent to Keryx.** A page or link shared to Keryx — Android's share sheet, and "Keryx" in the share
+  sheet of iOS / iPadOS and the Share menu of macOS — and a `feed:` / `feeds:` link opened on Android, iOS,
+  iPadOS or macOS, opens the "Add feed" dialog with the URL filled in: the first `http`/`https` URL in
+  shared text (the rest is ignored), or the address a `feed:` link carries (`feed://example.com/rss` is
+  tried as `example.com/rss` would be when typed). Nothing is subscribed until the user confirms. On iOS,
+  iPadOS and macOS the share only hands the link over and says so: the dialog appears when Keryx is next
+  opened or brought to the front; of several links shared before then, the latest is shown. A link that
+  arrives during first-run Setup waits until Setup is done, on iOS, iPadOS and macOS one that arrives while
+  another dialog or sheet is open waits until it closes, and one that arrives while the "Add feed" dialog is open replaces what
+  was typed there.
+- **Finding a site's feed.** When the URL entered in the "Add feed" dialog is neither a feed nor a page that
+  links to one (an article's page, say), Keryx looks at the same site's top page and at the usual feed
+  addresses there (`/feed`, `/rss`, `/feed.xml`, `/rss.xml`, `/atom.xml`, `/index.xml`), and offers what it
+  finds as candidates to choose from, even when there is only one. This happens in that dialog's preview
+  only, never in a refresh.
 - Local full-text search with SQLite FTS5, scoped to the currently selected subscription-list item
   (all feeds, starred, a feed, folder, or tag). Search terms and ranking details are in
   [db-schema.md](db-schema.md).

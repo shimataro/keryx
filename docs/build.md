@@ -340,6 +340,11 @@ signing (`CODE_SIGN_IDENTITY=-`) cannot produce a runnable sandboxed build, even
 3. `appleApp/Config/Shared.xcconfig` `#include?`s this file, so XcodeGen/Xcode picks it up on the
    next `xcodegen generate` with no other change.
 
+The share extension (`KeryxShare`, `works.merc.keryx.share`) is signed too, with a development profile
+of its own that carries the App Group `group.works.merc.keryx`. Xcode's automatic signing makes it the
+first time the project is built in Xcode; from the command line, the first build needs
+`-allowProvisioningUpdates` to let `xcodebuild` make it.
+
 Without a `Local.xcconfig`, `Shared.xcconfig`'s ad-hoc defaults apply, which compile and link but
 cannot codesign a sandboxed binary. CI skips signing entirely instead (below); neither yields a
 binary you can launch.
@@ -1251,6 +1256,7 @@ one.
 | `APPLE_DEVELOPER_ID_CERT_PASSWORD` | The password the `.p12` was exported with |
 | `APPLE_TEAM_ID` | The 10-character Team ID |
 | `APPLE_PROVISIONING_PROFILE` | The **Developer ID provisioning profile** for `works.merc.keryx`, base64-encoded. The `keychain-access-groups` entitlement is restricted: without a profile that authorizes it the signed app is refused at launch |
+| `APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION` | The Developer ID provisioning profile for the share extension, `works.merc.keryx.share`, base64-encoded. Both App IDs must have the App Group `group.works.merc.keryx` enabled, and both profiles must include it |
 | `APPLE_NOTARY_KEY` | The text of an App Store Connect API key (`AuthKey_<id>.p8`) used by `notarytool`. Lost line breaks (and stray spaces or CRLFs) are restored; a value that is not a private key fails the job at once (the log shows its shape, never its content) |
 | `APPLE_NOTARY_KEY_ID` / `APPLE_NOTARY_ISSUER_ID` | That key's ID and its issuer ID |
 | `SPARKLE_PRIVATE_KEY` | The release EdDSA private key, as exported by Sparkle's `generate_keys -x`. Its public half is `SPARKLE_PUBLIC_ED_KEY` in `appleApp/Config/Shared.xcconfig` |
@@ -1609,6 +1615,7 @@ attached build.
 | `APPLE_DISTRIBUTION_CERT_PASSWORD` | The password the `.p12` was exported with |
 | `APPLE_APP_STORE_PROVISIONING_PROFILE` | The iOS App Store Connect profile, base64-encoded |
 | `APPLE_MAC_APP_STORE_PROVISIONING_PROFILE` | The Mac App Store Connect profile, base64-encoded (`macos` only) |
+| `APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION` / `APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION` | The same two profiles for the share extension, `works.merc.keryx.share` (the latter `macos` only). As for the Developer ID build, both App IDs carry the App Group `group.works.merc.keryx` |
 | `APPLE_MAC_INSTALLER_CERT_P12` | The Mac Installer Distribution certificate with its private key, as `.p12`, base64-encoded (`macos` only) |
 | `APPLE_MAC_INSTALLER_CERT_PASSWORD` | The password that `.p12` was exported with (`macos` only) |
 | `APP_STORE_CONNECT_KEY` | The text of the App Manager key's `AuthKey_<id>.p8` (line breaks are restored, as for `APPLE_NOTARY_KEY`) |

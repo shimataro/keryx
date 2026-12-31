@@ -316,7 +316,7 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 | 記事 URL のコピー（Compose） | `ui/home/ArticleUrlCopier.kt` の `ArticleUrlCopier.copy`（クリップボード、リーダーの ✓ の pulse、Android のスナックバー） | リーダーのコピーボタン、⌘/Ctrl+Shift+C、メニューバー、記事行のコンテキストメニュー |
 | 記事の共有（Compose、Android） | `ui/home/ArticleSharer.kt` の `ArticleSharer`（`canShare` / `share`。どちらも `:shared` の `canShareArticleUrl` に従い、後者は `platform/ShareSheet` の expect を呼ぶ。Android は `ACTION_SEND` を `Intent.createChooser` で包む）。`platformSupportsShare` が `false` のプラットフォーム（デスクトップ）では `rememberArticleSharer` が `null` を返し、どの経路も表示しない | リーダーの共有ボタン、記事行の長押しメニュー |
 | 記事行のスワイプ | `presentation/home/ArticleSwipeActions.kt` の `articleSwipeLeadingAction` / `articleSwipeTrailingAction`（各辺に出す操作）と `HomeViewModel.performSwipeAction`（`setRead` / `setStarred` で実行する） | iOS の `.swipeActions` と macOS のテーブルの行アクション（どちらも `ArticleSwipeActionStyle` 経由）、Android の `articleRowSwipe` と TalkBack のカスタムアクション |
-| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`request`。Home が表示されるまで保留し、`HomeScreen` だけが取り出す） | 他の Android アプリから Keryx へ共有されたリンク（`AndroidSharedLink.kt`。URL は `:shared` の `extractSharedFeedUrl` が取り出す） |
+| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`request`。Home が表示されるまで保留し、Home だけが取り出す——Compose の `HomeScreen` と SwiftUI の `AddFeedRequestPresenter`。後者はほかのシートやアラートの表示中も待つ）と `presentation/home/SharedFeedUrl.kt`（`extractSharedFeedUrl` が共有テキストから、`feedSchemeUrl` が `feed:`/`feeds:` リンクから URL を取り出す） | 他の Android アプリから Keryx へ共有されたリンクと、Android で開いた `feed:` リンク（`AndroidSharedLink.kt`）。Apple では、`KeryxShare` 拡張で共有されたリンク（`SharedLinkInbox` に置かれ、`AppModel.takeSharedLinks` が `KeryxSdk.requestAddFeedFromSharedText` で渡す）と、`onOpenURL` に届いた `feed:` リンク（`KeryxSdk.requestAddFeedFromFeedUrl`） |
 
 **既存の操作に経路を足す**ときは、既存のハンドラ/述語を呼ぶ。共通のものがまだない（操作の処理が 1 つの経路の中に
 ある）場合は、先にそれを切り出して他の経路をそこへ移し、それから新しい経路を足す。
@@ -2009,7 +2009,8 @@ SQLDelight・Compose Resources がリポジトリの他の場所で自分のソ�
 （`supportedDestinations: [macOS, iOS]`）、同期を保つべき別の iOS ターゲットは存在しない。
 `KeryxMacAppStore` は同じ macOS アプリから Sparkle を除いたものである（上記「配布と共存」参照）。どちらも `project.yml` の
 ターゲットテンプレート `KeryxApp` から作り、自分だけのものを足す。そのため `[sdk=macosx*]` のエンタイトルメント指定のように
-App Store ビルドへ渡ってはならない設定は、テンプレートに置かない。
+App Store ビルドへ渡ってはならない設定は、テンプレートに置かない。どちらも共有拡張 `KeryxShare`（iOS と macOS。下の「Keryx へ送られたリンク」参照）を
+組み込む。
 
 ```text
 appleApp/
@@ -2024,6 +2025,7 @@ appleApp/
     Platform/                 L()/LF() による文字列の取得、OAuth セッション、バックグラウンド更新、バッジ、VoiceOver
     Update/                   Sparkle によるアップデート（macOS）
     Resources/                アセット、アプリアイコン、PrivacyInfo.xcprivacy
+  KeryxShare/                 共有拡張: ShareViewController とそのエンタイトルメント
   KeryxTests/                 Swift Testing。単独（non-hosted）のバンドル
 ```
 
@@ -2054,6 +2056,24 @@ appleApp/
   `CODE_SIGNING_ALLOWED=NO` でビルドする——これはコンパイルとリンクは行うがコード署名は一切行わないので、
   ビルドが通ることだけを確認し、実行可能なサンドボックスアプリまでは確認しない（`docs/testing.ja.md`
   参照）。
+- **Keryx へ送られたリンク。** `KeryxShare`（`works.merc.keryx.share`。`com.apple.share-services` の拡張）は、
+  共有された Web の URL か、無ければ共有テキストを受け取り、そのまま App Group コンテナ（`group.works.merc.keryx`。
+  アプリと拡張の両方が持つ）の受信箱に置く。受信箱は `Keryx/Platform/SharedLinkInbox.swift` で、拡張がアプリと共有する
+  ファイルは `L()` による文字列の取得のほかにはこれだけである。`KeryxShared` はリンクせず（拡張のメモリ上限に収まらない）、
+  何も解釈しない。URL は、Android の共有と同じくアプリの `:shared` のコードが取り出す。共有 1 回につき 1 ファイルを
+  隠し名で書いてから `Inbox/` へ rename する。アプリはファイルを `Claimed/` へ rename して取得するので、読んでいる間に
+  書かれた共有は丸ごと取得されるか次回の取得に残り、失われることも二重に取得されることもない。表示するのは
+  最新のもので、それより古いものも一緒に処理する。最新かどうかは、時計（戻されることがある）ではなく、各共有がコンテナ内の
+  排他的な `flock` のもとで受け取る連番で決める。取得したファイル名を
+  アプリの `UserDefaults` に処理済みとして記録するのは、Home の `AddFeedRequestPresenter` がリンクを受け取ったときだけなので、
+  アプリが終了する前に取得したものは次回また取得される。処理済みのファイルの削除に失敗しても二度と表示せず、削除は次の
+  取得のときにやり直す。アプリが取得するのは前面に出たとき（iOS は `scenePhase == .active`、macOS は
+  `didBecomeActiveNotification`）だけで、バックグラウンドでの起動では取得しない。`feed:`/`feeds:` リンクは `onOpenURL` に
+  届く（`KeryxApp` テンプレートの `CFBundleURLTypes`）。「フィードを追加」シートはサイドバーではなく `HomeView` に付けて
+  あり、コンパクト幅でリーダーを表示中でも開ける。どの経路も `SidebarDialogState.openAddFeed` で開き、Compose の
+  `HomeScreen` と同じく、URL なしで開くときは入力中の内容を残し、リンクを渡すときは作り直す。拡張は、それを組み込む
+  アプリより先にビルドされるので、自分のビルド前処理で、自分がコンパイルする文字列カタログを生成する
+  （`build-shared.sh` に `KERYX_STRING_CATALOG_ONLY=1`）。拡張の署名には専用の Profile が要る（`docs/build.ja.md` 参照）。
 - **About の置き場所。** macOS はアプリメニューの About ウィンドウ（`App/AboutView.swift`）で表示する。iOS には
   そのメニューがないので、設定に About の行（`Settings/AboutSettingsPage.swift`）を置く——バージョンと、Web サイト・
   プロジェクトページ・連絡先・利用規約・プライバシーポリシー・ライセンスへのリンク（App Review はアプリ内から

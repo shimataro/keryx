@@ -338,6 +338,10 @@ mach-lookup の例外を加えたもの。どちらも `app-sandbox`、`keychain
 3. `appleApp/Config/Shared.xcconfig` がこのファイルを `#include?` しているので、次に
    `xcodegen generate` を実行すれば他の変更なしに反映される。
 
+共有拡張（`KeryxShare`、`works.merc.keryx.share`）も署名する。App Group `group.works.merc.keryx` を含む、拡張専用の
+開発用プロファイルを使う。Xcode の自動署名は、Xcode でプロジェクトを初めてビルドしたときにこれを作る。コマンドラインでは、
+最初のビルドに `-allowProvisioningUpdates` を付けて `xcodebuild` に作らせる。
+
 `Local.xcconfig` が無い場合、`Shared.xcconfig` のアドホックな既定値が使われる——これはコンパイルと
 リンクはできるが、サンドボックス化されたバイナリの署名はできない。CI は署名自体を省く（下記）。どちらも
 起動できるバイナリにはならない。
@@ -1254,6 +1258,7 @@ Compose 版はもうリリースしない。インストール済みの Compose 
 | `APPLE_DEVELOPER_ID_CERT_PASSWORD` | `.p12` の書き出し時のパスワード |
 | `APPLE_TEAM_ID` | 10 文字の Team ID |
 | `APPLE_PROVISIONING_PROFILE` | `works.merc.keryx` 用の **Developer ID provisioning profile** を base64 にしたもの。`keychain-access-groups` エンタイトルメントは制限付きで、これを認可するプロファイルが無いと署名済みアプリは起動時に拒否される |
+| `APPLE_PROVISIONING_PROFILE_SHARE_EXTENSION` | 共有拡張 `works.merc.keryx.share` 用の Developer ID provisioning profile を base64 にしたもの。2 つの App ID の両方で App Group `group.works.merc.keryx` を有効にし、両方のプロファイルにそれを含める |
 | `APPLE_NOTARY_KEY` | `notarytool` が使う App Store Connect API キー（`AuthKey_<id>.p8`）の中身。登録の際に改行が失われていたり（スペースや CRLF が混ざっていたり）しても、ジョブが復元する。秘密鍵として読めない値は、ジョブがすぐに失敗し、その形（内容ではなく）を示す |
 | `APPLE_NOTARY_KEY_ID` / `APPLE_NOTARY_ISSUER_ID` | そのキーの ID と Issuer ID |
 | `SPARKLE_PRIVATE_KEY` | Sparkle の `generate_keys -x` で書き出したリリース用 EdDSA 秘密鍵。対になる公開鍵は `appleApp/Config/Shared.xcconfig` の `SPARKLE_PUBLIC_ED_KEY` |
@@ -1583,6 +1588,7 @@ API 呼び出しを確かめる方法は本番の実行しかない。`submit` �
 | `APPLE_DISTRIBUTION_CERT_PASSWORD` | `.p12` を書き出したときのパスワード |
 | `APPLE_APP_STORE_PROVISIONING_PROFILE` | iOS の App Store Connect 配布用プロファイルを base64 にしたもの |
 | `APPLE_MAC_APP_STORE_PROVISIONING_PROFILE` | Mac の App Store Connect 配布用プロファイルを base64 にしたもの（`macos` のみ） |
+| `APPLE_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION` / `APPLE_MAC_APP_STORE_PROVISIONING_PROFILE_SHARE_EXTENSION` | 共有拡張 `works.merc.keryx.share` 用の同じ 2 つのプロファイル（後者は `macos` のみ）。Developer ID ビルドと同じく、2 つの App ID が App Group `group.works.merc.keryx` を持つ |
 | `APPLE_MAC_INSTALLER_CERT_P12` | Mac Installer Distribution 証明書（秘密鍵つき）の `.p12` を base64 にしたもの（`macos` のみ） |
 | `APPLE_MAC_INSTALLER_CERT_PASSWORD` | その `.p12` を書き出したときのパスワード（`macos` のみ） |
 | `APP_STORE_CONNECT_KEY` | App Manager キーの `AuthKey_<id>.p8` のテキスト（`APPLE_NOTARY_KEY` と同じく、崩れた改行は復元する） |

@@ -95,6 +95,9 @@
   `NSDraggingInfo`. It checks what the sidebar's drop guard assumes about SwiftUI's internals, so a
   new SDK or macOS that changes them fails CI — see "macOS: dropping a folder between folders crashes
   inside SwiftUI" in [known-issues.md](known-issues.md).
+  `SharedLinkInboxTests` drives the share extension's inbox (`Platform/SharedLinkInbox.swift`) on a
+  temporary directory, forcing a share written mid-claim through its `beforeClaim` hook, a failed
+  deletion through `removeItem`, and a clock set back between two shares through `now`.
 
 New tests are placed at the same relative path as the code under test.
 
@@ -2054,6 +2057,27 @@ by `OpmlTransferObservableTests`); confirm on macOS:
   panel opens once it is released, or not at all if the window was closed meanwhile. With a scratch database, a POSIX
   write lock on bytes 120–127 of `keryx.db-shm` (SQLite's WAL locks; Python's `fcntl.lockf`) does this — `BEGIN
   EXCLUSIVE` does not, since it never blocks a reader in WAL mode.
+
+### Links sent to Keryx
+
+The URL handling is covered by `SharedFeedUrlTest`, `AddFeedRequestsTest`, `AddFeedPreviewResolverTest`
+(the site's feed search) and `SharedLinkInboxTests`; the routes themselves need a device. On iOS (Simulator
+or device), on macOS (both a running and a quit Keryx), and on Android:
+
+- Share an article's page from Safari (Android: from a browser) to Keryx. iOS and macOS show "Sent to
+  Keryx"; after "Done", bringing Keryx to the front opens "Add feed" with the URL filled in. On an iPhone
+  this works with the reader showing too. Android opens the dialog at once.
+- Share two pages before opening Keryx: only the second is shown, and it is not shown again on the next
+  launch or activation.
+- Share while "Add feed" is open: what was typed is replaced. Share during first-run Setup: the dialog
+  appears once Setup is done. On iOS, share while Settings or "New folder" is open: the dialog appears
+  once that sheet is closed.
+- Open a `feed://example.com/feed` and a `feed:https://example.com/feed` link (Safari on iOS and macOS, a
+  browser on Android): "Add feed" opens with `example.com/feed` and `https://example.com/feed`.
+- Enter an article URL of a site whose article pages link to no feed: candidates found on its top page or
+  at the usual feed paths are offered.
+- The existing routes still open "Add feed" (the feed list's menu, the empty list's button, ⌘N); ⌘N with
+  the dialog open keeps what was typed, and ⌘N just after launch leaves the focus in the URL field.
 
 ### Quitting during Setup
 

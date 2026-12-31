@@ -184,6 +184,10 @@ developer:
   the background (at roughly the interval you set in Settings, if the system allows it); new-article
   notifications are created on the device itself and no push-notification service is involved.
 - **Each feed's own site/favicon** — to display a small site icon next to the feed.
+- **The address you enter in "Add feed"** — to preview the feed before you subscribe. When that address is
+  neither a feed nor a page linking to one, also the same site's top page and its usual feed addresses
+  (such as `/feed` and `/rss`), to find the site's feed. A link shared to Keryx or a `feed:` link only fills
+  in the address; nothing is fetched until you preview it.
 - **GitHub** (`api.github.com` for an unauthenticated, anonymous release check; `github.com` and
   `*.githubusercontent.com` when you actually download an update) — so the app can tell you when an
   update is available, and fetch it if you choose to install it. No account information, telemetry, or

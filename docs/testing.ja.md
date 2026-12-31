@@ -101,6 +101,9 @@
   サイドバーのドロップのガードが SwiftUI の内部について前提としていることを確かめるので、それを変える新しい
   SDK や macOS は CI で落ちる。[known-issues.ja.md](known-issues.ja.md) の「macOS: フォルダーをフォルダーの
   間に落とすと SwiftUI の中でクラッシュする」を参照。
+  `SharedLinkInboxTests` は共有拡張の受信箱（`Platform/SharedLinkInbox.swift`）を一時ディレクトリーで動かし、
+  取得の途中に書かれる共有を `beforeClaim` フックで、削除の失敗を `removeItem` で、2 回の共有の間に戻された時計を
+  `now` で強制する。
 
 新しいテストは対象コードと同じ相対パスに置く。
 
@@ -2041,6 +2044,24 @@ SwiftUI のファイルメニューのインポート／エクスポートは要
   パネルが開く（その間にウィンドウを閉じていれば開かない）。仮のデータベースで、`keryx.db-shm` の 120〜127 バイト目（SQLite の WAL の
   ロック）に POSIX の書き込みロックをかけると（Python の `fcntl.lockf`）、この状態になる。`BEGIN EXCLUSIVE` ではならない。WAL モードでは
   読み取りを止めないためである。
+
+### Keryx へ送られたリンク
+
+URL の扱いは `SharedFeedUrlTest`、`AddFeedRequestsTest`、`AddFeedPreviewResolverTest`（サイトのフィードを探す処理）、
+`SharedLinkInboxTests` がカバーする。経路そのものは実機などで確かめる。iOS（Simulator か実機）、macOS（Keryx が起動中の
+場合と終了している場合の両方）、Android で確認する:
+
+- Safari（Android ではブラウザー）から記事のページを Keryx へ共有する。iOS と macOS では「Keryx に送りました」と出て、
+  「完了」のあと Keryx を前面に出すと、URL が入った「フィードを追加」が開く。iPhone ではリーダーを表示中でも開く。
+  Android ではすぐにダイアログが開く。
+- Keryx を開く前に 2 つのページを共有する。2 つ目だけが出て、次の起動やアクティブ化で再び出ることはない。
+- 「フィードを追加」を開いている間に共有すると、入力中の内容が置き換わる。初回セットアップ中に共有すると、セットアップが
+  終わってからダイアログが出る。iOS で設定や「新規フォルダ」を開いている間に共有すると、そのシートを閉じてからダイアログが出る。
+- `feed://example.com/feed` と `feed:https://example.com/feed` のリンクを開く（iOS と macOS は Safari、Android はブラウザー）。
+  「フィードを追加」が `example.com/feed` と `https://example.com/feed` の入った状態で開く。
+- 記事ページからフィードへのリンクが無いサイトの記事 URL を入力する。トップページや定番のフィードのパスで見つかった候補が出る。
+- 既存の経路（フィード一覧のメニュー、空の一覧のボタン、⌘N）でも「フィードを追加」が開く。開いている間に ⌘N を押しても
+  入力は消えず、起動直後に ⌘N を押しても URL 欄からフォーカスが外れない。
 
 ### セットアップ中の終了
 
