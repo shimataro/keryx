@@ -102,7 +102,8 @@
   `AddFeedLinkDeliveryTests` drives the one slot shares and `feed:` links go through
   (`App/AddFeedLinkDelivery.swift`) with the app's start held back, so a share and a `feed:` link arriving in
   either order before it are both tried. `SidebarDialogStateTests` checks that each sheet, popover and alert,
-  the notification center and the tag color picker included, holds a link back from the "Add feed" sheet.
+  the notification center and the tag color picker included, holds a link back from the "Add feed" sheet, and
+  that a color picker whose tag is gone (deleted, or re-keyed by a merge) is forgotten so it holds nothing back.
 
 New tests are placed at the same relative path as the code under test.
 

@@ -271,5 +271,20 @@ struct SidebarDialogStateTests {
 
         #expect(!state.isPresentingOtherThanAddFeed)
     }
-}
 
+    @Test
+    func theTagColorPickerClosesWhenItsTagIsGone() {
+        let state = SidebarDialogState()
+        state.colorPickerTagId = "t1"
+
+        state.closeColorPickerIfTagGone(tagIds: ["t1", "t2"])
+        #expect(state.colorPickerTagId == "t1", "its tag is still shown")
+
+        state.closeColorPickerIfTagGone(tagIds: ["t2"])
+        #expect(state.colorPickerTagId == nil, "deleted or re-keyed")
+        #expect(!state.isPresentingOtherThanAddFeed, "no longer holds a link back")
+
+        state.closeColorPickerIfTagGone(tagIds: [])
+        #expect(state.colorPickerTagId == nil, "nothing to close stays nothing")
+    }
+}

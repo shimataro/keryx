@@ -95,6 +95,12 @@ struct FeedListView: View {
         // folder onto another id gives its row another key, and that is the same row, not a vanished one.
         .onChange(of: sidebar.orderedRowKeys) { _, keys in endRenameIfRowGone(keys: keys) }
         .onChange(of: home.idRemap) { _, _ in endRenameIfRowGone(keys: sidebar.orderedRowKeys) }
+        // Forgets a tag color picker whose tag is gone (deleted, or re-keyed by a merge), which
+        // would otherwise hold back every link for the Add feed sheet. Judged from the tag list
+        // itself, not the row's own disappearance, which scrolling would trigger too.
+        .onChange(of: sidebar.sortedTags.map(\.id)) { _, ids in
+            dialogs.closeColorPickerIfTagGone(tagIds: Set(ids))
+        }
         .modifier(SidebarDeleteAlerts(home: home, dialogs: dialogs))
         #if os(iOS)
         .modifier(SidebarRenameSheet(home: home, dialogs: dialogs))

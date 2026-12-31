@@ -57,6 +57,17 @@ final class SidebarDialogState {
     var confirmingCloudReset: AppNotification?
     /// The tag whose color picker popover is open, if any (`FeedListView+SourceList`).
     var colorPickerTagId: String?
+
+    /// Closes the tag color picker when its tag is no longer among `tagIds` — the tags the sidebar
+    /// shows — because it was deleted or a sync merge re-keyed it. Its popover is gone with its row,
+    /// and a picker left recorded as open would hold back every link for the Add feed sheet
+    /// (`isPresentingOtherThanAddFeed`). A re-keyed tag's popover already reads as closed (it
+    /// compares the new id), so clearing rather than following the re-key matches what is on screen.
+    func closeColorPickerIfTagGone(tagIds: Set<String>) {
+        guard let tagId = colorPickerTagId, !tagIds.contains(tagId) else { return }
+        colorPickerTagId = nil
+    }
+
     /// Opens the Add feed sheet — every route goes through here. A plain open (`initialUrl` empty: the
     /// menu, a button, ⌘N) of a sheet already open keeps what has been typed; one with a URL starts the
     /// sheet afresh with it.
