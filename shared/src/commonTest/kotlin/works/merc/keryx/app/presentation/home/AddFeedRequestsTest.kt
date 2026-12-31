@@ -77,6 +77,28 @@ class AddFeedRequestsTest {
     }
 
     @Test
+    fun sharedTextRequestsTheUrlInItAndTextWithoutOneIsIgnored() {
+        val requests = AddFeedRequests()
+        requests.requestFromSharedText("Read this: https://example.com/feed.")
+        assertEquals("https://example.com/feed", requests.release())
+
+        requests.requestFromSharedText("no link here")
+        requests.requestFromSharedText(null)
+        assertNull(requests.pending.value)
+    }
+
+    @Test
+    fun aFeedLinkRequestsTheFeedItNamesAndOneNamingNoneIsIgnored() {
+        val requests = AddFeedRequests()
+        requests.requestFromFeedLink("feed://example.com/rss")
+        assertEquals("example.com/rss", requests.release())
+
+        requests.requestFromFeedLink("feed://file:///etc/passwd")
+        requests.requestFromFeedLink(null)
+        assertNull(requests.pending.value)
+    }
+
+    @Test
     fun nothingIsReleasedWithoutARequest() {
         assertNull(AddFeedRequests().release())
     }

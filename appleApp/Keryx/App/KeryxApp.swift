@@ -114,7 +114,7 @@ struct KeryxApp: App {
         // opened during Setup — or before `sdk` even finishes starting — isn't silently dropped.
         .onOpenURL { url in
             // A feed: / feeds: link ("subscribe in your reader"): the Add feed sheet, pre-filled.
-            if let scheme = url.scheme?.lowercased(), scheme == "feed" || scheme == "feeds" {
+            if IncomingLinkKt.isFeedLinkScheme(scheme: url.scheme) {
                 model.openFeedLink(url)
                 #if os(macOS)
                 appDelegate.revealMainWindow()

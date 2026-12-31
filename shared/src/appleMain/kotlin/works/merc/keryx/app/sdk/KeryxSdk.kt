@@ -189,7 +189,7 @@ class KeryxSdk private constructor(private val koin: Koin) {
      * Android. Nothing is subscribed until the user confirms in the dialog.
      */
     fun requestAddFeedFromSharedText(text: String) {
-        extractSharedFeedUrl(text)?.let { addFeedRequests.request(it) }
+        addFeedRequests.requestFromSharedText(text)
     }
 
     /**
@@ -197,7 +197,7 @@ class KeryxSdk private constructor(private val koin: Koin) {
      * ([feedSchemeUrl]); a link naming none is ignored. Nothing is subscribed until the user confirms.
      */
     fun requestAddFeedFromFeedUrl(url: String) {
-        feedSchemeUrl(url)?.let { addFeedRequests.request(it) }
+        addFeedRequests.requestFromFeedLink(url)
     }
 
     private var notificationAlertsCreated = false

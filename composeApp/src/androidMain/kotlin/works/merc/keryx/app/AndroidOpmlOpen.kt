@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import org.koin.core.Koin
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.platform.readTextFromUri
+import works.merc.keryx.app.presentation.home.isFeedLinkScheme
 import works.merc.keryx.app.presentation.settings.requestOpenedOpmlImport
 
 private const val LOG_TAG = "AndroidOpmlOpen"
@@ -38,8 +39,8 @@ fun handleOpmlOpenIfPresent(koin: Koin, intent: Intent?): Boolean {
     // intent-filter (distinct scheme) dispatched separately by dispatchOAuthCallbackIfPresent —
     // this function only claims what that one doesn't.
     if (uri.scheme == "keryx") return false
-    // A feed: / feeds: link is the Add feed dialog's (handleFeedSchemeLinkIfPresent), never a file.
-    if (isFeedSchemeLink(intent)) return false
+    // A feed: / feeds: link is the Add feed dialog's (handleAddFeedLinkIfPresent), never a file.
+    if (isFeedLinkScheme(uri.scheme)) return false
 
     koin.get<CoroutineScope>().launch {
         val xml = readTextFromUri(uri)

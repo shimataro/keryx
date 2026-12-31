@@ -32,6 +32,22 @@ class AddFeedRequests {
         _pending.value = AddFeedRequest(url, lastId.updateAndGet { it + 1 })
     }
 
+    /**
+     * Asks for the Add feed dialog pre-filled with the first http(s) URL in [text], shared to Keryx from
+     * another app ([extractSharedFeedUrl]); text holding none is ignored.
+     */
+    fun requestFromSharedText(text: String?) {
+        extractSharedFeedUrl(text)?.let(::request)
+    }
+
+    /**
+     * Asks for the Add feed dialog pre-filled with the feed a `feed:` / `feeds:` [link] names
+     * ([feedSchemeUrl]); a link naming none is ignored.
+     */
+    fun requestFromFeedLink(link: String?) {
+        feedSchemeUrl(link)?.let(::request)
+    }
+
     /** Hands out (and clears) the pending URL; `null` when there is none. */
     fun release(): String? = _pending.getAndUpdate { null }?.url
 }
