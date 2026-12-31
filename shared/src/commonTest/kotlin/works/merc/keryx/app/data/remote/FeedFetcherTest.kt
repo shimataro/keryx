@@ -251,6 +251,24 @@ class FeedFetcherTest {
     }
 
     @Test
+    fun onlyAnHtmlPageIsFlaggedAsNotAFeed() = runBlocking {
+        val bodies = mapOf(
+            "/page" to "<!DOCTYPE html>\n<HTML lang=\"en\"><body>no feed here</body></html>",
+            "/broken" to "<?xml version=\"1.0\"?><catalog><item>not a feed format</item></catalog>",
+            "/text" to "just some text",
+        )
+        val f = fetcherWith { request -> respond(bodies.getValue(request.url.encodedPath), HttpStatusCode.OK) }
+
+        val notAFeed = bodies.keys.associateWith { path ->
+            val r = f.fetch("https://ex.com$path")
+            assertIs<Result.Err>(r, path)
+            assertIs<FeedParseException>(r.exception, path).notAFeed
+        }
+
+        assertEquals(mapOf("/page" to true, "/broken" to false, "/text" to false), notAFeed)
+    }
+
+    @Test
     fun cancellationPropagatesNotConvertedToError() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()

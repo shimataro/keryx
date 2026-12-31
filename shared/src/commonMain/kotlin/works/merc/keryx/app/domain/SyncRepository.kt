@@ -44,6 +44,7 @@ import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.LOCAL_WRITES_FLUSH_WAIT_MS
 import works.merc.keryx.app.core.Log
 import works.merc.keryx.app.core.NextcloudServerException
+import works.merc.keryx.app.core.NoFeedOnSiteException
 import works.merc.keryx.app.core.NotificationText
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.SETTINGS_TAB_CLOUD_SYNC
@@ -1035,7 +1036,7 @@ class SyncRepository(
         is SchemaVersionException -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_UPDATES)
         is FeedFetchException, is FeedParseException, is FeedDiscoveryException, is FeedTimeoutException,
         is FeedNotFoundException, is CloudAuthException, is CloudStorageException, is SyncConflictException,
-        is UpdateException, is NextcloudServerException,
+        is UpdateException, is NextcloudServerException, is NoFeedOnSiteException,
         -> AppNotificationAction.ShowSettingsTab(SETTINGS_TAB_CLOUD_SYNC)
     }
 

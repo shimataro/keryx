@@ -8,6 +8,7 @@ import works.merc.keryx.app.core.FeedDiscoveryException
 import works.merc.keryx.app.core.FEED_GUESS_PATHS
 import works.merc.keryx.app.core.KeryxException
 import works.merc.keryx.app.core.NextcloudServerException
+import works.merc.keryx.app.core.NoFeedOnSiteException
 import works.merc.keryx.app.core.Result
 import works.merc.keryx.app.core.CloudAuthException
 import works.merc.keryx.app.core.CloudDataIncompatibleException
@@ -122,8 +123,9 @@ class AddFeedPreviewResolver(
                 is FeedDiscoveryException -> AddFeedPreview.Multiple(ex.candidates)
                 is FeedParseException ->
                     guessSiteFeeds(UrlResolver.withDefaultScheme(trimmed))?.let { AddFeedPreview.Multiple(it) }
-                        ?: AddFeedPreview.Failed(ex)
-                is FeedFetchException, is FeedTimeoutException, is FeedNotFoundException,
+                        // A web page with no feed on its site says so; a broken feed keeps its own error.
+                        ?: AddFeedPreview.Failed(if (ex.notAFeed) NoFeedOnSiteException() else ex)
+                is FeedFetchException, is NoFeedOnSiteException, is FeedTimeoutException, is FeedNotFoundException,
                 is CloudAuthException, is CloudStorageException, is SyncConflictException,
                 is SchemaVersionException, is CloudDataIncompatibleException, is UpdateException,
                 is NextcloudServerException,

@@ -81,6 +81,7 @@ enum class ErrorKind {
     FEED_TIMEOUT,
     FEED_FETCH,
     FEED_PARSE,
+    NO_FEED_ON_SITE,
     FEED_GONE,
     FEED_NOT_FOUND,
     CLOUD_AUTH,
@@ -102,6 +103,7 @@ val KeryxException.errorKind: ErrorKind
         is FeedTimeoutException -> ErrorKind.FEED_TIMEOUT
         is FeedFetchException -> ErrorKind.FEED_FETCH
         is FeedParseException -> ErrorKind.FEED_PARSE
+        is NoFeedOnSiteException -> ErrorKind.NO_FEED_ON_SITE
         is FeedNotFoundException -> if (isGone) ErrorKind.FEED_GONE else ErrorKind.FEED_NOT_FOUND
         is CloudAuthException -> ErrorKind.CLOUD_AUTH
         is CloudDataIncompatibleException -> ErrorKind.CLOUD_DATA_INCOMPATIBLE

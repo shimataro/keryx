@@ -268,9 +268,24 @@ class AddFeedPreviewResolverTest {
 
         val failed = assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/"))
 
-        assertIs<works.merc.keryx.app.core.FeedParseException>(failed.exception, "nothing found: the page's own error")
+        assertIs<works.merc.keryx.app.core.NoFeedOnSiteException>(failed.exception, "a web page whose site has no feed says so")
         assertEquals(1, requested.count { it == "/" }, "the page given was the top page already")
         assertEquals(7, requested.size, "the page, then the six guessed paths")
+    }
+
+    @Test
+    fun aBrokenFeedWithNoOtherFeedOnItsSiteKeepsItsOwnError() = withDb { driver, db ->
+        val resolver = resolver(driver, db) { request ->
+            when (request.url.encodedPath) {
+                "/feed.xml" -> respond("<?xml version=\"1.0\"?><catalog><item>not a feed format</item></catalog>", HttpStatusCode.OK)
+                "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val failed = assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/feed.xml"))
+
+        assertIs<works.merc.keryx.app.core.FeedParseException>(failed.exception, "a broken feed, not a page without one")
     }
 
     @Test

@@ -32,6 +32,13 @@ class FeedFetcher(
     private val client: HttpClient,
     private val readTimeoutSeconds: () -> Int = { READ_TIMEOUT_SECONDS_DEFAULT },
 ) {
+    private companion object {
+        val HTML_TAG = Regex("<html[\\s>]", RegexOption.IGNORE_CASE)
+
+        /** How much of a body is looked at for an `<html` tag: a page's opens within its first few lines. */
+        const val HTML_SNIFF_LENGTH = 4096
+    }
+
     private val permanentRedirects = setOf(301, 308)
     private val temporaryRedirects = setOf(302, 303, 307)
 
@@ -136,7 +143,7 @@ class FeedFetcher(
                 return if (candidates.isNotEmpty()) {
                     Result.Err(FeedDiscoveryException(candidates))
                 } else {
-                    Result.Err(FeedParseException("Unknown feed format"))
+                    Result.Err(FeedParseException("Unknown feed format", notAFeed = isHtmlPage(body)))
                 }
             }
 
@@ -153,6 +160,12 @@ class FeedFetcher(
         val loc = location?.takeIf { it.isNotBlank() } ?: return null
         return UrlResolver.resolve(base, loc) ?: loc
     }
+
+    /**
+     * Whether [body] is an HTML page — an `<html` tag near its start — rather than a feed that could not
+     * be read ([FeedParseException.notAFeed]).
+     */
+    private fun isHtmlPage(body: String): Boolean = HTML_TAG.containsMatchIn(body.take(HTML_SNIFF_LENGTH))
 
     /** The request got no response at all — see [FeedFetchException.noResponse]. */
     private class NoResponseException(cause: Throwable) : Exception(cause)

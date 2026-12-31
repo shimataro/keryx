@@ -435,6 +435,7 @@
     <string name="error_feed_timeout">Fetching the feed timed out</string>
     <string name="error_feed_fetch">Failed to fetch the feed</string>
     <string name="error_feed_parse">Couldn’t parse the feed format</string>
+    <string name="error_no_feed_on_site">No feed found on this site. If you know the feed’s URL, enter it directly.</string>
     <string name="error_cloud_auth">Cloud storage authentication failed</string>
     <string name="error_cloud_storage">Sync failed. Please try again later</string>
     <string name="error_cloud_storage_full">Your cloud storage is full. Free up space there, then sync again. If you can make room for another copy of the sync data, “Reset sync data” also removes what is no longer needed, usually after two months or more</string>

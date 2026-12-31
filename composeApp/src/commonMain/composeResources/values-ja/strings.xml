@@ -422,6 +422,7 @@
     <string name="error_feed_timeout">フィードの取得がタイムアウトしました</string>
     <string name="error_feed_fetch">フィードの取得に失敗しました</string>
     <string name="error_feed_parse">フィードの形式を解析できませんでした</string>
+    <string name="error_no_feed_on_site">このサイトではフィードが見つかりませんでした。フィードの URL がわかれば、直接入力してください。</string>
     <string name="error_cloud_auth">クラウドストレージの認証に失敗しました</string>
     <string name="error_cloud_storage">同期に失敗しました。後でもう一度お試しください</string>
     <string name="error_cloud_storage_full">クラウドストレージの空き容量が足りません。空きを作ってから、もう一度同期してください。同期データをもう 1 つ置ける空きを作れるなら、「同期データをリセット」で不要になったデータも減らせます（通常は 2 か月以上かかります）</string>

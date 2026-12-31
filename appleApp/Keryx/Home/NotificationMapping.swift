@@ -65,6 +65,7 @@ func errorKindMessage(_ kind: ErrorKind) -> String {
     case .feedTimeout: return L("error_feed_timeout")
     case .feedFetch: return L("error_feed_fetch")
     case .feedParse: return L("error_feed_parse")
+    case .noFeedOnSite: return L("error_no_feed_on_site")
     case .feedGone: return L("error_feed_gone")
     case .feedNotFound: return L("error_feed_not_found")
     case .cloudAuth: return L("error_cloud_auth")

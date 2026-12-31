@@ -10,6 +10,7 @@ class ErrorKindTest {
         assertEquals(ErrorKind.FEED_TIMEOUT, FeedTimeoutException().errorKind)
         assertEquals(ErrorKind.FEED_FETCH, FeedFetchException("500", statusCode = 500).errorKind)
         assertEquals(ErrorKind.FEED_PARSE, FeedParseException("bad xml").errorKind)
+        assertEquals(ErrorKind.NO_FEED_ON_SITE, NoFeedOnSiteException().errorKind)
         assertEquals(ErrorKind.FEED_GONE, FeedNotFoundException("410", isGone = true).errorKind)
         assertEquals(ErrorKind.FEED_NOT_FOUND, FeedNotFoundException("404").errorKind)
         assertEquals(ErrorKind.CLOUD_AUTH, CloudAuthException("401").errorKind)
