@@ -15,6 +15,7 @@ import works.merc.keryx.app.dispatchOAuthCallbackIfPresent
 import works.merc.keryx.app.domain.AppForeground
 import works.merc.keryx.app.domain.SyncRepository
 import works.merc.keryx.app.handleOpmlOpenIfPresent
+import works.merc.keryx.app.handleFeedSchemeLinkIfPresent
 import works.merc.keryx.app.handleSharedLinkIfPresent
 import works.merc.keryx.app.platform.AndroidAuthorizationHost
 import works.merc.keryx.app.platform.AndroidFilePickerHost
@@ -132,9 +133,9 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Forwards this Activity's current intent to [dispatchOAuthCallbackIfPresent] and
-     * [handleOpmlOpenIfPresent] (the two `ACTION_VIEW` cases `AndroidManifest.xml` declares
-     * intent-filters for), then clears the intent's data if either claimed it; and to
+     * Forwards this Activity's current intent to [dispatchOAuthCallbackIfPresent],
+     * [handleFeedSchemeLinkIfPresent] and [handleOpmlOpenIfPresent] (the `ACTION_VIEW` cases
+     * `AndroidManifest.xml` declares intent-filters for), then clears the intent's data if one claimed it; and to
      * [handleSharedLinkIfPresent] (the `ACTION_SEND` share filter), clearing the action and the
      * shared text if it claimed the intent. The clear matters
      * because a screen rotation recreates the Activity with the *same* [getIntent] object (no new
@@ -142,7 +143,7 @@ class MainActivity : ComponentActivity() {
      * these would resubmit it. For the OAuth case that's harmless but pointless (nothing is still
      * listening for that `state` by then); for the OPML case it would re-import the same file and
      * duplicate real data, so this clearing is required rather than just a courtesy. For a shared
-     * link it would reopen the Add feed dialog over whatever the user had moved on to.
+     * link or a feed: link it would reopen the Add feed dialog over whatever the user had moved on to.
      */
     private fun dispatchIncomingViewIntent(koin: Koin) {
         val current = intent ?: return
@@ -152,6 +153,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val handled = dispatchOAuthCallbackIfPresent(koin, current.data?.toString()) ||
+            handleFeedSchemeLinkIfPresent(koin, current) ||
             handleOpmlOpenIfPresent(koin, current)
         if (handled) current.data = null
     }

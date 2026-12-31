@@ -114,6 +114,19 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+
+            <!-- A feed: / feeds: link opened from a web page or another app ("Subscribe in your
+                 reader"): opens the Add feed dialog pre-filled with the feed it names, never
+                 subscribing on its own — see AndroidSharedLink.kt's handleFeedSchemeLinkIfPresent.
+                 A filter of its own, so its schemes never pool with the OPML filters' MIME types
+                 (see the comment above them). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="feed" />
+                <data android:scheme="feeds" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

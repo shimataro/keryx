@@ -38,6 +38,8 @@ fun handleOpmlOpenIfPresent(koin: Koin, intent: Intent?): Boolean {
     // intent-filter (distinct scheme) dispatched separately by dispatchOAuthCallbackIfPresent —
     // this function only claims what that one doesn't.
     if (uri.scheme == "keryx") return false
+    // A feed: / feeds: link is the Add feed dialog's (handleFeedSchemeLinkIfPresent), never a file.
+    if (isFeedSchemeLink(intent)) return false
 
     koin.get<CoroutineScope>().launch {
         val xml = readTextFromUri(uri)

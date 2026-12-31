@@ -3,6 +3,7 @@ package works.merc.keryx.app
 import android.content.Intent
 import org.koin.core.Koin
 import works.merc.keryx.app.presentation.home.extractSharedFeedUrl
+import works.merc.keryx.app.presentation.home.feedSchemeUrl
 import works.merc.keryx.app.presentation.home.AddFeedRequests
 
 /**
@@ -27,5 +28,28 @@ fun handleSharedLinkIfPresent(koin: Koin, intent: Intent?): Boolean {
     if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return true
     val url = extractSharedFeedUrl(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
     if (url != null) koin.get<AddFeedRequests>().request(url)
+    return true
+}
+
+/** Whether [intent] is a `feed:` / `feeds:` link opened with Keryx (`AndroidManifest.xml`'s VIEW filter for them). */
+fun isFeedSchemeLink(intent: Intent?): Boolean =
+    intent?.action == Intent.ACTION_VIEW && intent.data?.scheme?.lowercase() in FEED_LINK_SCHEMES
+
+private val FEED_LINK_SCHEMES = setOf("feed", "feeds")
+
+/**
+ * Accepts a `feed:` / `feeds:` link opened with Keryx (a web page's "subscribe in your reader" link —
+ * see `AndroidManifest.xml`'s VIEW filter for those schemes): the feed it names ([feedSchemeUrl])
+ * opens the Add feed dialog pre-filled, through [AddFeedRequests], exactly as a shared link does. A
+ * link naming no http(s) feed is ignored, and an intent relaunched from Recents is claimed but not
+ * acted on, as in [handleSharedLinkIfPresent].
+ *
+ * @return `true` if [intent] was such a link (whether or not it named a feed), so the caller clears
+ *   its data and a recreation of the Activity does not replay it.
+ */
+fun handleFeedSchemeLinkIfPresent(koin: Koin, intent: Intent?): Boolean {
+    if (!isFeedSchemeLink(intent)) return false
+    if (intent!!.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return true
+    feedSchemeUrl(intent.dataString)?.let { koin.get<AddFeedRequests>().request(it) }
     return true
 }
