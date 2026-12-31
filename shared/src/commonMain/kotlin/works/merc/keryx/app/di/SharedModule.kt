@@ -53,6 +53,7 @@ import works.merc.keryx.app.platform.SelfUpdateCheckSupport
 import works.merc.keryx.app.platform.detectInstallLocation
 import works.merc.keryx.app.platform.platformNetworkConditionMonitor
 import works.merc.keryx.app.platform.selfUpdateCheckSupported
+import works.merc.keryx.app.presentation.home.AddFeedRequests
 import works.merc.keryx.app.presentation.home.HomeLaunchSources
 import works.merc.keryx.app.presentation.home.HomeViewModel
 import works.merc.keryx.app.presentation.home.NotificationAlerts
@@ -229,4 +230,6 @@ fun presentationModule(): Module = module {
     // Every OPML route (Data tab, File menu, opened .opml file) shares this one busy/result state.
     // Imports run on the app scope (above), so KeryxSdk.close() waits for/cancels one from any UI.
     single { OpmlTransferController(get(), get()) }
+    // A link shared to Keryx or a feed: link the app was opened with, held for Home's Add feed dialog.
+    single { AddFeedRequests() }
 }

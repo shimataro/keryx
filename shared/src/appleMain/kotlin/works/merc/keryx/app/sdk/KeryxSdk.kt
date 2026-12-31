@@ -68,6 +68,9 @@ import works.merc.keryx.app.presentation.settings.NextcloudServerController
 import works.merc.keryx.app.presentation.settings.CloudSyncController
 import works.merc.keryx.app.presentation.settings.OpmlTransfer
 import works.merc.keryx.app.presentation.settings.OpmlTransferController
+import works.merc.keryx.app.presentation.home.AddFeedRequests
+import works.merc.keryx.app.presentation.home.extractSharedFeedUrl
+import works.merc.keryx.app.presentation.home.feedSchemeUrl
 import works.merc.keryx.app.presentation.settings.requestOpenedOpmlImport
 import works.merc.keryx.app.presentation.settings.withdrawOpenedOpmlImport
 import works.merc.keryx.app.presentation.settings.PreferencesController
@@ -173,6 +176,30 @@ class KeryxSdk private constructor(private val koin: Koin) {
      */
     val opmlController: OpmlTransferController get() = koin.get()
 
+    /**
+     * The URL waiting for Home's Add feed dialog (a link shared to Keryx, or a `feed:` link the app was
+     * opened with) — the same holder Android's share route uses. Home watches its `pending` and calls
+     * `release(homeShowing = true)` once it can show the dialog.
+     */
+    val addFeedRequests: AddFeedRequests get() = koin.get()
+
+    /**
+     * Asks Home's Add feed dialog to open pre-filled with the first http(s) URL in [text] — what the
+     * share extension received ([extractSharedFeedUrl]). Text holding no such URL is ignored, as on
+     * Android. Nothing is subscribed until the user confirms in the dialog.
+     */
+    fun requestAddFeedFromSharedText(text: String) {
+        extractSharedFeedUrl(text)?.let { addFeedRequests.request(it) }
+    }
+
+    /**
+     * Asks Home's Add feed dialog to open pre-filled with the feed a `feed:` / `feeds:` link names
+     * ([feedSchemeUrl]); a link naming none is ignored. Nothing is subscribed until the user confirms.
+     */
+    fun requestAddFeedFromFeedUrl(url: String) {
+        feedSchemeUrl(url)?.let { addFeedRequests.request(it) }
+    }
+
     private var notificationAlertsCreated = false
 
     /** Which warning/error still needs announcing in a transient surface with no queue of its own —
@@ -222,10 +249,18 @@ class KeryxSdk private constructor(private val koin: Koin) {
         selectedFeedSiteCanOpenInBrowser = selectedFeedSiteCanOpenInBrowser,
     )
 
-    /** A fresh add-feed state machine, one per add-feed sheet. */
-    fun newAddFeedController(): AddFeedController {
+    /** A fresh add-feed state machine, one per add-feed sheet, starting with an empty input. */
+    fun newAddFeedController(): AddFeedController = newAddFeedController(initialUrl = "")
+
+    /**
+     * A fresh add-feed state machine, one per add-feed sheet. An overload rather than a default
+     * argument, which does not reach Swift.
+     *
+     * @param initialUrl The URL the input starts with — one released from [addFeedRequests], or empty.
+     */
+    fun newAddFeedController(initialUrl: String): AddFeedController {
         val home = homeViewModel
-        return AddFeedController(home::resolvePreview, home::subscribeFeeds)
+        return AddFeedController(home::resolvePreview, home::subscribeFeeds, initialUrl)
     }
 
     /**

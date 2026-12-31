@@ -3,7 +3,7 @@ package works.merc.keryx.app
 import android.content.Intent
 import org.koin.core.Koin
 import works.merc.keryx.app.presentation.home.extractSharedFeedUrl
-import works.merc.keryx.app.ui.navigation.AddFeedRequests
+import works.merc.keryx.app.presentation.home.AddFeedRequests
 
 /**
  * Accepts a link another app shared to Keryx (`ACTION_SEND` of `text/plain` — see

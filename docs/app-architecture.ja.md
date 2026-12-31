@@ -316,7 +316,7 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 | 記事 URL のコピー（Compose） | `ui/home/ArticleUrlCopier.kt` の `ArticleUrlCopier.copy`（クリップボード、リーダーの ✓ の pulse、Android のスナックバー） | リーダーのコピーボタン、⌘/Ctrl+Shift+C、メニューバー、記事行のコンテキストメニュー |
 | 記事の共有（Compose、Android） | `ui/home/ArticleSharer.kt` の `ArticleSharer`（`canShare` / `share`。どちらも `:shared` の `canShareArticleUrl` に従い、後者は `platform/ShareSheet` の expect を呼ぶ。Android は `ACTION_SEND` を `Intent.createChooser` で包む）。`platformSupportsShare` が `false` のプラットフォーム（デスクトップ）では `rememberArticleSharer` が `null` を返し、どの経路も表示しない | リーダーの共有ボタン、記事行の長押しメニュー |
 | 記事行のスワイプ | `presentation/home/ArticleSwipeActions.kt` の `articleSwipeLeadingAction` / `articleSwipeTrailingAction`（各辺に出す操作）と `HomeViewModel.performSwipeAction`（`setRead` / `setStarred` で実行する） | iOS の `.swipeActions` と macOS のテーブルの行アクション（どちらも `ArticleSwipeActionStyle` 経由）、Android の `articleRowSwipe` と TalkBack のカスタムアクション |
-| アプリ外からのフィード追加の入力済み表示 | `ui/navigation/AddFeedRequests.kt`（`request`。Home が表示されるまで保留し、`HomeScreen` だけが取り出す） | 他の Android アプリから Keryx へ共有されたリンク（`AndroidSharedLink.kt`。URL は `:shared` の `extractSharedFeedUrl` が取り出す） |
+| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`request`。Home が表示されるまで保留し、`HomeScreen` だけが取り出す） | 他の Android アプリから Keryx へ共有されたリンク（`AndroidSharedLink.kt`。URL は `:shared` の `extractSharedFeedUrl` が取り出す） |
 
 **既存の操作に経路を足す**ときは、既存のハンドラ/述語を呼ぶ。共通のものがまだない（操作の処理が 1 つの経路の中に
 ある）場合は、先にそれを切り出して他の経路をそこへ移し、それから新しい経路を足す。

@@ -1,4 +1,4 @@
-package works.merc.keryx.app.ui.navigation
+package works.merc.keryx.app.presentation.home
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,11 +15,11 @@ class AddFeedRequestsTest {
         val requests = AddFeedRequests()
         requests.request("https://example.com/feed")
 
-        assertNull(requests.release(Screen.Setup), "the dialog must never open over Setup")
-        assertNull(requests.release(Screen.Setup), "still held across recompositions on Setup")
+        assertNull(requests.release(homeShowing = false), "the dialog must never open over Setup")
+        assertNull(requests.release(homeShowing = false), "still held across recompositions on Setup")
         assertEquals("https://example.com/feed", requests.pending.value, "the request stays latched")
 
-        assertEquals("https://example.com/feed", requests.release(Screen.Home))
+        assertEquals("https://example.com/feed", requests.release(homeShowing = true))
     }
 
     @Test
@@ -27,9 +27,9 @@ class AddFeedRequestsTest {
         val requests = AddFeedRequests()
         requests.request("https://example.com/feed")
 
-        assertEquals("https://example.com/feed", requests.release(Screen.Home))
+        assertEquals("https://example.com/feed", requests.release(homeShowing = true))
         assertNull(requests.pending.value)
-        assertNull(requests.release(Screen.Home))
+        assertNull(requests.release(homeShowing = true))
     }
 
     @Test
@@ -38,23 +38,23 @@ class AddFeedRequestsTest {
         requests.request("https://first.example/feed")
         requests.request("https://second.example/feed")
 
-        assertEquals("https://second.example/feed", requests.release(Screen.Home))
-        assertNull(requests.release(Screen.Home))
+        assertEquals("https://second.example/feed", requests.release(homeShowing = true))
+        assertNull(requests.release(homeShowing = true))
     }
 
     @Test
     fun theSameUrlSharedAgainAfterReleaseIsDeliveredAgain() {
         val requests = AddFeedRequests()
         requests.request("https://example.com/feed")
-        requests.release(Screen.Home)
+        requests.release(homeShowing = true)
 
         requests.request("https://example.com/feed")
 
-        assertEquals("https://example.com/feed", requests.release(Screen.Home))
+        assertEquals("https://example.com/feed", requests.release(homeShowing = true))
     }
 
     @Test
     fun nothingIsReleasedWithoutARequest() {
-        assertNull(AddFeedRequests().release(Screen.Home))
+        assertNull(AddFeedRequests().release(homeShowing = true))
     }
 }

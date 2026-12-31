@@ -71,8 +71,7 @@ import works.merc.keryx.app.ui.i18n.infoDialogText
 import works.merc.keryx.app.ui.i18n.resolveNotificationText
 import works.merc.keryx.app.ui.menu.MenuCommand
 import works.merc.keryx.app.ui.menu.MenuController
-import works.merc.keryx.app.ui.navigation.AddFeedRequests
-import works.merc.keryx.app.ui.navigation.Screen
+import works.merc.keryx.app.presentation.home.AddFeedRequests
 
 /**
  * Renders the home screen and coordinates feed selection, article actions, pane focus, keyboard shortcuts, menu commands, feed subscriptions, and pending notification actions.
@@ -121,7 +120,7 @@ fun HomeScreen() {
     val addFeedRequests = koinInject<AddFeedRequests>()
     val pendingAddFeedUrl by addFeedRequests.pending.collectAsState()
     LaunchedEffect(pendingAddFeedUrl) {
-        addFeedRequests.release(Screen.Home)?.let { openAddFeed(it) }
+        addFeedRequests.release(homeShowing = true)?.let { openAddFeed(it) }
     }
     // The feed list's drag ghost is hosted here, not in FeedListPane: the chip has to be able to
     // float across the whole window (past the feed pane's right edge, over the article list), and a

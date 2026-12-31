@@ -77,3 +77,42 @@ private fun trimmedEnd(text: String, from: Int, runEnd: Int): Int {
     }
     return end
 }
+
+/**
+ * Turns a `feed:` / `feeds:` link the app was opened with (Android's `ACTION_VIEW`, the Apple app's
+ * `onOpenURL`) into the URL the Add feed dialog is pre-filled with, or `null` when it holds none.
+ *
+ * The link is untrusted input from any web page or app, so, as with [extractSharedFeedUrl], only an
+ * http(s) URL — or a bare `host/path` — ever comes out of it:
+ * - `feed:https://…` / `feed:http://…` (and the same after `feeds:` or `feed://`) yield the URL inside;
+ * - `feed://host/path` yields `host/path`: with no scheme, the dialog's preview tries https first and
+ *   then http, as for any URL typed without one (external-spec §10), rather than this guessing one;
+ * - `feeds://host/path` yields `https://host/path`.
+ *
+ * The scheme is matched case-insensitively. A link with no host, with whitespace in it, or wrapping
+ * any other scheme yields `null`. The result only pre-fills the dialog; nothing is fetched or
+ * subscribed until the user confirms it there.
+ */
+fun feedSchemeUrl(uri: String?): String? {
+    val link = uri?.trim().orEmpty()
+    if (link.isEmpty() || link.any { it.isWhitespace() || it.isISOControl() }) return null
+    val (rest, secure) = when {
+        link.startsWith("feeds:", ignoreCase = true) -> link.substring("feeds:".length) to true
+        link.startsWith("feed:", ignoreCase = true) -> link.substring("feed:".length) to false
+        else -> return null
+    }
+    // feed:https://host/…, or the occasional feed://https://host/…: the URL inside is used as is.
+    val inner = rest.removePrefix("//")
+    URL_SCHEMES.firstOrNull { inner.startsWith(it, ignoreCase = true) }?.let { scheme ->
+        val hostAndPath = inner.substring(scheme.length)
+        return if (hasHost(hostAndPath)) scheme + hostAndPath else null
+    }
+    // feed://host/… or feeds://host/…: the link names no inner scheme of its own.
+    if (!rest.startsWith("//")) return null
+    val hostAndPath = rest.substring(2)
+    if (!hasHost(hostAndPath)) return null
+    return if (secure) "https://$hostAndPath" else hostAndPath
+}
+
+/** Whether [hostAndPath] (what follows `scheme://`) starts with a host rather than ending the authority. */
+private fun hasHost(hostAndPath: String): Boolean = hostAndPath.isNotEmpty() && hostAndPath[0] !in "/?#:@"

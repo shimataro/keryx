@@ -163,4 +163,54 @@ class SharedFeedUrlTest {
         assertNull(extractSharedFeedUrl("x".repeat(huge)))
         assertEquals("http://a.example/", extractSharedFeedUrl("http://a.example/ " + "ftp://x ".repeat(huge / 8)))
     }
+
+    // feedSchemeUrl: a feed:/feeds: link the app was opened with.
+
+    @Test
+    fun aFeedLinkWrappingAnHttpUrlYieldsThatUrl() {
+        assertEquals("https://example.com/feed.xml", feedSchemeUrl("feed:https://example.com/feed.xml"))
+        assertEquals("http://example.com/rss", feedSchemeUrl("feed:http://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("feeds:https://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("feed://https://example.com/rss"))
+    }
+
+    @Test
+    fun aFeedLinkNamingOnlyAHostLeavesTheSchemeToThePreview() {
+        assertEquals("example.com/feed.xml?x=1#top", feedSchemeUrl("feed://example.com/feed.xml?x=1#top"))
+        assertEquals("example.com:8080/rss", feedSchemeUrl("feed://example.com:8080/rss"))
+    }
+
+    @Test
+    fun aFeedsLinkNamingOnlyAHostIsHttps() {
+        assertEquals("https://example.com/rss", feedSchemeUrl("feeds://example.com/rss"))
+    }
+
+    @Test
+    fun theFeedSchemeIsMatchedCaseInsensitively() {
+        assertEquals("example.com/rss", feedSchemeUrl("FEED://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("Feeds://example.com/rss"))
+        assertEquals("https://example.com/rss", feedSchemeUrl("feed:HTTPS://example.com/rss"))
+    }
+
+    @Test
+    fun surroundingWhitespaceOfAFeedLinkIsIgnored() {
+        assertEquals("example.com/rss", feedSchemeUrl("  feed://example.com/rss\n"))
+    }
+
+    @Test
+    fun aFeedLinkWithoutAUsableHttpUrlYieldsNull() {
+        assertNull(feedSchemeUrl(null))
+        assertNull(feedSchemeUrl(""))
+        assertNull(feedSchemeUrl("https://example.com/rss"), "not a feed: link")
+        assertNull(feedSchemeUrl("feed:"))
+        assertNull(feedSchemeUrl("feed://"))
+        assertNull(feedSchemeUrl("feed:///rss"), "no host")
+        assertNull(feedSchemeUrl("feed:https://"), "no host inside")
+        assertNull(feedSchemeUrl("feed:https:///rss"), "no host inside")
+        assertNull(feedSchemeUrl("feed:javascript:alert(1)"), "another scheme inside")
+        assertNull(feedSchemeUrl("feed:file:///etc/passwd"), "another scheme inside")
+        assertNull(feedSchemeUrl("feed://example.com/a b"), "whitespace inside")
+        assertNull(feedSchemeUrl("feed:example.com/rss"), "neither // nor an inner scheme")
+        assertNull(feedSchemeUrl("feedx://example.com/rss"))
+    }
 }
