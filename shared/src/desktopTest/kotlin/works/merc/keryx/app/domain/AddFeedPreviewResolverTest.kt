@@ -6,6 +6,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -486,8 +487,12 @@ class AddFeedPreviewResolverTest {
     @Test
     fun aSiteSearchRequestNothingAnswersIsGivenUpOnceWithoutHoldingThePreview() = withDb { driver, db ->
         val requested = Collections.synchronizedList(mutableListOf<String>())
+        // The request timeout each request carries, so the short one is checked to reach the engine:
+        // without it, the requests nothing answers would wait for the read timeout and still pass.
+        val timeouts = Collections.synchronizedMap(mutableMapOf<String, Long?>())
         val resolver = resolver(driver, db, guessTimeoutMillis = 200) { request ->
             requested += request.url.encodedPath
+            timeouts[request.url.encodedPath] = request.getCapabilityOrNull(HttpTimeoutCapability)?.requestTimeoutMillis
             when (request.url.encodedPath) {
                 "/post" -> respond(PAGE_WITHOUT_FEEDS, HttpStatusCode.OK)
                 // The top page and one guess never answer.
@@ -502,6 +507,11 @@ class AddFeedPreviewResolverTest {
         assertEquals(listOf("https://ex.com/rss"), multiple.candidates.map { it.url }, "the other guesses still count")
         assertEquals(1, requested.count { it == "/" }, "the top page is not tried again")
         assertEquals(1, requested.count { it == "/feed" }, "a guess is not tried again")
+        assertEquals(200L, timeouts["/"], "the top page uses the short timeout")
+        assertEquals(200L, timeouts["/feed"], "a guess uses the short timeout")
+        FEED_GUESS_PATHS.filter { it in timeouts }.forEach { path ->
+            assertEquals(200L, timeouts[path], "every guess uses the short timeout: $path")
+        }
     }
 
     @Test
