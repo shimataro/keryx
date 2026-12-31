@@ -32,6 +32,9 @@ final class AppModel {
     /// The device-local settings as saved by the previous run, read from their file alone: what has to
     /// be right before the database is open (the theme, "start minimized").
     private let savedSettings = KeryxSdk.companion.savedLocalSettings(dataDirectory: AppModel.dataDirectory)
+    /// The link waiting for Home's Add feed sheet — `KeryxSdk.addFeedRequests.pending`, mirrored for
+    /// `AddFeedRequestPresenter`.
+    private(set) var pendingAddFeedUrl: String?
     /// Whether the first-launch Setup screen should show instead of Home — read once at startup;
     /// `SetupView`'s `onDone` flips this directly rather than this property re-polling
     /// `isSetupComplete()` reactively (there is nothing else that would change it mid-session).
@@ -104,7 +107,7 @@ final class AppModel {
             // `newAddFeedController` in Kotlin — Swift sees `doNewAddFeedController()` because
             // ObjC's "new"-prefix method-family convention (implicitly-owned return) requires
             // Kotlin/Native's ObjC export to rename any Kotlin method literally named `newXxx`.
-            makeAddFeedController: { sdk.doNewAddFeedController() }
+            makeAddFeedController: { sdk.doNewAddFeedController(initialUrl: $0) }
         )
         let preferences = PreferencesObservable(controller: sdk.preferences)
         self.preferences = preferences
@@ -121,6 +124,10 @@ final class AppModel {
         // The one observation of the shared OPML state, for the app's lifetime: the File menu,
         // the Settings window and Home's request presenter all read it.
         Task { await opmlTransfer.startObserving(sdk.opmlController) }
+        // The one observation of the link waiting for the Add feed sheet, for the app's lifetime.
+        Task {
+            for await url in sdk.addFeedRequests.pending { pendingAddFeedUrl = url }
+        }
         self.notifications = NotificationCenterObservable(center: sdk.notificationCenter, alerts: sdk.notificationAlerts)
         self.needsSetup = !sdk.settingsRepository.isSetupComplete()
         // Requesting authorization is `KeryxApp`'s job now, gated on `notificationEnabled`
@@ -148,6 +155,74 @@ final class AppModel {
     private var pendingOpenedDocument: String??
     /// The one task waiting for the start to deliver `pendingOpenedDocument`.
     private var openedDocumentDelivery: Task<Void, Never>?
+
+    /// Where the share extension leaves what was shared to Keryx; `nil` without the App Group.
+    private let sharedLinkInbox = SharedLinkInbox.appGroup()
+    /// The latest share claimed from the inbox and not yet handed to the SDK.
+    private var pendingSharedLink: SharedLinkInbox.Claim?
+    /// The share handed to the SDK and not yet taken by Home's Add feed sheet: marked delivered in the
+    /// inbox only once it is, so a share still latched (behind Setup, say) when the app ends is shown
+    /// by the next launch instead of being lost.
+    private var handedOverSharedLink: SharedLinkInbox.Claim?
+    /// The one task waiting for the start to deliver `pendingSharedLink`.
+    private var sharedLinkDelivery: Task<Void, Never>?
+    /// The latest `feed:` link opened and not yet handed to the SDK.
+    private var pendingFeedLink: String?
+    /// The one task waiting for the start to deliver `pendingFeedLink`.
+    private var feedLinkDelivery: Task<Void, Never>?
+
+    /// Takes what was shared to Keryx through the share extension since the last look, and opens the
+    /// latest in the Add feed sheet once the SDK has started (see `SharedLinkInbox`). Called whenever
+    /// the app comes to the front (launch included), which is when a share made in another app can
+    /// have arrived — never from a background launch, which shows no Home to take it. A claim replaces
+    /// one still waiting: it stands for the older shares too.
+    func takeSharedLinks() {
+        guard let claim = sharedLinkInbox?.claimLatest() else { return }
+        pendingSharedLink = claim
+        if sharedLinkDelivery == nil {
+            sharedLinkDelivery = Task { await deliverSharedLink() }
+        }
+    }
+
+    /// Hands the waiting share to the SDK once it has started. It is marked delivered in the inbox only
+    /// when Home's sheet takes it (`releaseAddFeedRequest`): a launch that ends before then leaves it
+    /// for the next one.
+    private func deliverSharedLink() async {
+        let sdk = await startup.value()
+        sharedLinkDelivery = nil
+        guard let sdk, let claim = pendingSharedLink else { return }
+        pendingSharedLink = nil
+        handedOverSharedLink = claim
+        sdk.requestAddFeedFromSharedText(text: claim.text)
+    }
+
+    /// Takes the link waiting for Home's Add feed sheet (`AddFeedRequests.release`), and marks the share
+    /// handed over for it delivered — taken now, or replaced by a newer link that is.
+    func releaseAddFeedRequest() -> String? {
+        guard let url = sdk?.addFeedRequests.release(homeShowing: true) else { return nil }
+        if let claim = handedOverSharedLink {
+            handedOverSharedLink = nil
+            sharedLinkInbox?.markDelivered(claim)
+        }
+        return url
+    }
+
+    /// Opens a `feed:` / `feeds:` link the app was opened with in the Add feed sheet, once the SDK has
+    /// started; only the latest waits.
+    func openFeedLink(_ url: URL) {
+        pendingFeedLink = url.absoluteString
+        if feedLinkDelivery == nil {
+            feedLinkDelivery = Task { await deliverFeedLink() }
+        }
+    }
+
+    private func deliverFeedLink() async {
+        let sdk = await startup.value()
+        feedLinkDelivery = nil
+        guard let sdk, let link = pendingFeedLink else { return }
+        pendingFeedLink = nil
+        sdk.requestAddFeedFromFeedUrl(url: link)
+    }
 
     /// Reports whether the app is in front (`KeryxSdk.setAppForeground`), now or as soon as there is an
     /// SDK to tell: the latest state counts, not the one the start began with.

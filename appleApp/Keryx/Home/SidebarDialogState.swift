@@ -9,6 +9,13 @@ import Observation
 @Observable
 final class SidebarDialogState {
     var isAddingFeed = false
+    /// The URL the Add feed sheet starts with — one handed in from outside the app (a shared link, a
+    /// `feed:` link; `AddFeedRequestPresenter`), or empty.
+    private(set) var addFeedInitialUrl = ""
+    /// Bumped whenever the sheet opens with a URL: the sheet is keyed on it, so a link arriving while
+    /// it is already open replaces its input instead of being ignored by the sheet's own state — the
+    /// rule of Compose's `HomeScreen.openAddFeed`.
+    private(set) var addFeedOpenToken = 0
     var isAddingFolder = false
     var isAddingTag = false
     /// The `feedListRowSelectionKey` of the one row whose name is being edited in place — a key
@@ -40,6 +47,29 @@ final class SidebarDialogState {
     /// The feed a feed-row's "Assign tags ▸ New tag…" menu item was chosen for — the created tag is
     /// attached to this feed on confirm (`FeedListDialogs.kt`'s own `creatingTagForFeedId`).
     var creatingTagForFeed: Feeds?
+    /// Opens the Add feed sheet — every route goes through here. A plain open (`initialUrl` empty: the
+    /// menu, a button, ⌘N) of a sheet already open keeps what has been typed; one with a URL starts the
+    /// sheet afresh with it.
+    func openAddFeed(initialUrl: String = "") {
+        if isAddingFeed && initialUrl.isEmpty { return }
+        addFeedInitialUrl = initialUrl
+        if !initialUrl.isEmpty { addFeedOpenToken += 1 }
+        isAddingFeed = true
+    }
+
+    /// Whether a sheet or alert other than Add feed is on screen, in front of which the Add feed sheet
+    /// could not be presented (`AddFeedRequestPresenter` waits for it to close). On iOS this includes
+    /// the rename sheet; on macOS the in-place editor is no sheet.
+    var isPresentingOtherThanAddFeed: Bool {
+        var presenting = isAddingFolder || isAddingTag
+            || deletingFolder != nil || deletingTag != nil || unsubscribingFeed != nil
+            || creatingFolderForFeed != nil || creatingTagForFeed != nil
+        #if os(iOS)
+        presenting = presenting || renamingRowKey != nil
+        #endif
+        return presenting
+    }
+
     /// Starts editing `instance`'s name in place. All and Starred have no name to edit, so they do
     /// nothing.
     func startRename(_ instance: FeedListRowSelection) {

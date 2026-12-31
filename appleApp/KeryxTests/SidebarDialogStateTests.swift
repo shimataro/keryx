@@ -167,4 +167,62 @@ struct SidebarDialogStateTests {
         state.endRename()
         #expect(state.renamingTarget == nil)
     }
+
+    // MARK: Add feed
+
+    @Test
+    func aPlainOpenOfTheOpenAddFeedSheetKeepsWhatWasTyped() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        #expect(state.isAddingFeed)
+        let token = state.addFeedOpenToken
+
+        state.openAddFeed()
+
+        #expect(state.addFeedOpenToken == token, "the sheet is not rebuilt, so its input stays")
+        #expect(state.addFeedInitialUrl == "")
+    }
+
+    @Test
+    func aLinkHandedInRebuildsTheSheetWithIt() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        let token = state.addFeedOpenToken
+
+        state.openAddFeed(initialUrl: "https://example.com/feed")
+
+        #expect(state.isAddingFeed)
+        #expect(state.addFeedInitialUrl == "https://example.com/feed")
+        #expect(state.addFeedOpenToken != token, "an open sheet starts afresh with the new link")
+    }
+
+    @Test
+    func aPlainOpenAfterALinkStartsEmpty() {
+        let state = SidebarDialogState()
+        state.openAddFeed(initialUrl: "https://example.com/feed")
+        state.isAddingFeed = false
+
+        state.openAddFeed()
+
+        #expect(state.addFeedInitialUrl == "")
+    }
+
+    @Test
+    func onlyOtherSheetsHoldBackALinkForTheAddFeedSheet() {
+        let state = SidebarDialogState()
+        state.openAddFeed()
+        #expect(!state.isPresentingOtherThanAddFeed, "the Add feed sheet itself takes the link")
+
+        state.isAddingFolder = true
+        #expect(state.isPresentingOtherThanAddFeed)
+        state.isAddingFolder = false
+
+        state.startRename(FeedListRowSelectionTag(tagId: "t1"))
+        #if os(iOS)
+        #expect(state.isPresentingOtherThanAddFeed, "iOS renames in a sheet")
+        #else
+        #expect(!state.isPresentingOtherThanAddFeed, "macOS renames in place")
+        #endif
+    }
 }
+

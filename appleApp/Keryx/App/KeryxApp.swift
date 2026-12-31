@@ -92,6 +92,10 @@ struct KeryxApp: App {
                 } else if let notifications = model.notifications, let opmlTransfer = model.opmlTransfer {
                     HomeView(home: home, sidebarDialogs: model.sidebarDialogs, notifications: notifications, settingsNavigation: model.settingsNavigation, preferences: preferences)
                         .modifier(OpmlRequestPresenter(opmlTransfer: opmlTransfer, settingsNavigation: model.settingsNavigation))
+                        .modifier(AddFeedRequestPresenter(
+                            home: home, dialogs: model.sidebarDialogs, settingsNavigation: model.settingsNavigation,
+                            pendingUrl: model.pendingAddFeedUrl, release: { model.releaseAddFeedRequest() }
+                        ))
                         .modifier(UnreadCountObserver(home: home) { count in
                             #if os(macOS)
                             appDelegate.updateUnreadIndicators(unreadCount: count)
@@ -109,6 +113,14 @@ struct KeryxApp: App {
         // Handled at this level (not nested inside the Home-only branch above) so a document
         // opened during Setup — or before `sdk` even finishes starting — isn't silently dropped.
         .onOpenURL { url in
+            // A feed: / feeds: link ("subscribe in your reader"): the Add feed sheet, pre-filled.
+            if let scheme = url.scheme?.lowercased(), scheme == "feed" || scheme == "feeds" {
+                model.openFeedLink(url)
+                #if os(macOS)
+                appDelegate.revealMainWindow()
+                #endif
+                return
+            }
             guard url.pathExtension.lowercased() == "opml" else { return }
             model.importOpenedOpml(url: url)
             #if os(macOS)
@@ -145,6 +157,14 @@ struct KeryxApp: App {
         ), initial: true) { _, shouldRequest in
             if shouldRequest { OsNotificationPoster.requestAuthorization() }
         }
+        #if os(macOS)
+        // What was shared to Keryx from another app arrives while Keryx is in the background, so it is
+        // looked for each time the app comes to the front (launch included). iOS looks on the scene
+        // becoming active, below.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.takeSharedLinks()
+        }
+        #endif
         #if os(iOS)
         // iOS runs its maintenance once the scene first becomes active (not from `AppModel.init`,
         // which a background launch also runs), keeps its refresh loop to the foreground, and keeps
@@ -157,6 +177,7 @@ struct KeryxApp: App {
             case .active:
                 ExternalAppLaunch.shared.clear()
                 model.startForegroundWorkIfNeeded()
+                model.takeSharedLinks()
             case .background:
                 scheduleBackgroundRefresh()
                 model.stopForegroundLoop()

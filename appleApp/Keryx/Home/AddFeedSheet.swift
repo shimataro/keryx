@@ -11,10 +11,12 @@ struct AddFeedSheet: View {
     @State private var addFeed: AddFeedObservable
     @FocusState private var urlFieldFocused: Bool
 
-    init(home: HomeObservable, isPresented: Binding<Bool>) {
+    /// - Parameter initialUrl: What the URL field starts with — a link handed in from outside the app,
+    ///   or empty. Not previewed until the user confirms, as if it had been typed.
+    init(home: HomeObservable, initialUrl: String = "", isPresented: Binding<Bool>) {
         self.home = home
         self._isPresented = isPresented
-        self._addFeed = State(initialValue: AddFeedObservable(controller: home.makeAddFeedController()))
+        self._addFeed = State(initialValue: AddFeedObservable(controller: home.makeAddFeedController(initialUrl)))
     }
 
     private var alreadySubscribed: Bool {

@@ -111,6 +111,15 @@ targetTemplates:
         # importOpenedOpml), so iOS needn't copy it into the app's Inbox first. Declaring it also
         # answers upload validation's ITMS-90737 for the CFBundleDocumentTypes below.
         LSSupportsOpeningDocumentsInPlace: true
+        # feed: / feeds: links ("subscribe in your reader") open the Add feed sheet pre-filled
+        # (KeryxApp's onOpenURL → KeryxSdk.requestAddFeedFromFeedUrl); nothing is subscribed until the
+        # user confirms.
+        CFBundleURLTypes:
+          - CFBundleURLName: works.merc.keryx.feed
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes:
+              - feed
+              - feeds
         CFBundleDocumentTypes:
           - CFBundleTypeName: OPML Document
             LSHandlerRank: Default
@@ -253,6 +262,7 @@ targets:
       - path: Keryx/Settings/NextcloudServerCheckGate.swift
       - path: Keryx/Bridge/OpmlTransferObservable.swift
       - path: Keryx/Platform/Localized.swift
+      - path: Keryx/Platform/SharedLinkInbox.swift
       - path: Keryx/Platform/DockBadge.swift
       - path: Keryx/Update/UpdateCheckFailure.swift
       - path: Keryx/Platform/AppIconBadge.swift

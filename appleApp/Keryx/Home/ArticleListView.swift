@@ -393,7 +393,7 @@ struct ArticleListView: View {
             ContentUnavailableView {
                 Label(L("home_no_feeds"), systemImage: "tray")
             } actions: {
-                Button(L("home_add_feed")) { dialogs.isAddingFeed = true }
+                Button(L("home_add_feed")) { dialogs.openAddFeed() }
             }
         case .searchTooShort:
             ContentUnavailableView(

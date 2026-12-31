@@ -1,0 +1,159 @@
+import Foundation
+import Testing
+
+/// `SharedLinkInbox` is how a link shared to Keryx gets from the share extension to the app. A share
+/// must never be lost — not when the extension writes while the app is claiming, nor when the app
+/// ends before Home has shown it — and never shown twice, even when deleting a delivered file fails.
+@MainActor
+struct SharedLinkInboxTests {
+    private let container: URL
+    private let defaults: UserDefaults
+    private let suiteName: String
+
+    init() throws {
+        container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SharedLinkInboxTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        suiteName = "SharedLinkInboxTests-\(UUID().uuidString)"
+        defaults = try #require(UserDefaults(suiteName: suiteName))
+    }
+
+    private func inbox(at time: TimeInterval = 1_000) -> SharedLinkInbox {
+        var inbox = SharedLinkInbox(container: container, defaults: defaults)
+        inbox.now = { Date(timeIntervalSince1970: time) }
+        return inbox
+    }
+
+    private func claimedFiles() -> [String] {
+        let dir = inbox().claimedDirectory
+        return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
+    }
+
+    private func cleanUp() {
+        try? FileManager.default.removeItem(at: container)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    @Test
+    func nothingSharedClaimsNothing() {
+        defer { cleanUp() }
+        #expect(inbox().claimLatest() == nil)
+    }
+
+    @Test
+    func aShareIsClaimedAndThenGoneOnceDelivered() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/post")
+
+        let claim = try #require(inbox().claimLatest())
+        #expect(claim.text == "https://example.com/post")
+        #expect(claim.fileNames.count == 1)
+
+        inbox().markDelivered(claim)
+        #expect(inbox().claimLatest() == nil)
+        #expect(claimedFiles().isEmpty)
+        #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
+
+    @Test
+    func theLatestShareWinsAndStandsForTheOlderOnes() throws {
+        defer { cleanUp() }
+        try inbox(at: 2_000).write(text: "newer")
+        try inbox(at: 1_000).write(text: "older")
+
+        let claim = try #require(inbox().claimLatest())
+        #expect(claim.text == "newer")
+        #expect(claim.fileNames.count == 2)
+
+        inbox().markDelivered(claim)
+        #expect(inbox().claimLatest() == nil, "the older share is not shown after the newer one")
+    }
+
+    @Test
+    func sharesAtTheSameTimeAreDecidedByFileNameEveryTime() throws {
+        defer { cleanUp() }
+        try inbox(at: 1_000).write(text: "a")
+        try inbox(at: 1_000).write(text: "b")
+
+        let first = try #require(inbox().claimLatest())
+        let second = try #require(inbox().claimLatest())
+        #expect(first == second, "the same share is picked whichever claim asks")
+    }
+
+    @Test
+    func aClaimNotDeliveredIsClaimedAgainByTheNextLaunch() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/post")
+        _ = try #require(inbox().claimLatest())
+
+        // The app ended before Home took the share: a new process claims it again from Claimed/.
+        let again = try #require(inbox().claimLatest())
+        #expect(again.text == "https://example.com/post")
+    }
+
+    @Test
+    func aShareWrittenWhileTheAppClaimsIsNeitherLostNorTakenTwice() throws {
+        defer { cleanUp() }
+        try inbox(at: 1_000).write(text: "first")
+        var claimer = inbox()
+        var wroteDuringClaim = false
+        // A share lands in Inbox/ just as the app is about to claim the first one.
+        claimer.beforeClaim = { _ in
+            guard !wroteDuringClaim else { return }
+            wroteDuringClaim = true
+            try? inbox(at: 2_000).write(text: "second")
+        }
+
+        let claim = try #require(claimer.claimLatest())
+        claimer.beforeClaim = nil
+        inbox().markDelivered(claim)
+
+        #expect(wroteDuringClaim)
+        #expect(claim.text == "first", "written after Inbox/ was listed, the second waits for the next claim")
+        #expect(claim.fileNames.count == 1)
+
+        let next = try #require(inbox().claimLatest(), "the share written meanwhile is not lost")
+        #expect(next.text == "second")
+        inbox().markDelivered(next)
+        #expect(inbox().claimLatest() == nil, "each share is delivered once")
+    }
+
+    @Test
+    func anUnreadableFileIsDroppedAndTheRestStillDelivered() throws {
+        defer { cleanUp() }
+        let box = inbox()
+        try box.write(text: "https://example.com/post")
+        try Data("not json".utf8).write(to: box.inboxDirectory.appendingPathComponent("broken.json"))
+
+        let claim = try #require(box.claimLatest())
+        #expect(claim.text == "https://example.com/post")
+        #expect(!claimedFiles().contains("broken.json"))
+    }
+
+    @Test
+    func aDeliveredFileThatCannotBeDeletedIsNeverDeliveredAgain() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/post")
+        var failing = inbox()
+        failing.removeItem = { _ in throw CocoaError(.fileWriteNoPermission) }
+
+        let claim = try #require(failing.claimLatest())
+        failing.markDelivered(claim)
+        #expect(claimedFiles().count == 1, "the deletion failed")
+
+        #expect(failing.claimLatest() == nil, "a delivered share is not shown again")
+        #expect(inbox().claimLatest() == nil, "the next claim deletes it instead")
+        #expect(claimedFiles().isEmpty)
+        #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
+
+    @Test
+    func aTemporaryFileIsNeverClaimed() throws {
+        defer { cleanUp() }
+        let box = inbox()
+        try FileManager.default.createDirectory(at: box.inboxDirectory, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: box.inboxDirectory.appendingPathComponent(".half-written"))
+
+        #expect(box.claimLatest() == nil)
+    }
+}

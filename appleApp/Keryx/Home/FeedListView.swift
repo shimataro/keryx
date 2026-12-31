@@ -204,7 +204,7 @@ struct FeedListView: View {
         #endif
         ToolbarItem {
             Menu {
-                Button(L("menu_file_add_feed")) { dialogs.isAddingFeed = true }
+                Button(L("menu_file_add_feed")) { dialogs.openAddFeed() }
                     #if os(macOS)
                     // Displays the ⌘N that `HomeCommands` binds in the File menu; both set the same flag.
                     .keyboardShortcut("n", modifiers: .command)
@@ -420,9 +420,6 @@ private struct SidebarCreateSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $dialogs.isAddingFeed) {
-                AddFeedSheet(home: home, isPresented: $dialogs.isAddingFeed)
-            }
             .sheet(isPresented: $dialogs.isAddingFolder) {
                 NamePromptSheet(
                     titleKey: "home_add_folder",
