@@ -480,6 +480,14 @@ const val SETTING_ARTICLE_LIST_DEFAULT_UNREAD_ONLY = "article_list_default_unrea
 
 const val CACHE_RETENTION_DAYS_DEFAULT = 30
 
+/**
+ * Where the Add feed dialog's preview looks for a site's feed on its own when the page the user gave
+ * neither is one nor links to one, and the site's top page links to none either
+ * (`AddFeedPreviewResolver`). Paths on the same site only, tried at once; the user still picks what to
+ * subscribe from what they turn up. Never used by a refresh.
+ */
+val FEED_GUESS_PATHS = listOf("/feed", "/rss", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml")
+
 // --- Feed health ---
 /**
  * Internal marker written to `feed_fetch_state.last_error` when a feed responds 410 Gone. A fixed sentinel (not

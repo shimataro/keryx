@@ -8,7 +8,10 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import works.merc.keryx.app.core.FEED_GUESS_PATHS
 import works.merc.keryx.app.InMemoryFaviconMissStore
 import works.merc.keryx.app.core.Clock
 import works.merc.keryx.app.core.FeedFetchException
@@ -48,6 +51,8 @@ private const val DISCOVERY_HTML = """<html><head>
  * `runBlocking` rather than `runTest`: MockEngine plus `HttpTimeout` under virtual time can misfire
  * (see testing.md).
  */
+private val FEED_GUESS_PATH_COUNT = FEED_GUESS_PATHS.size
+
 class AddFeedPreviewResolverTest {
     private val clients = mutableListOf<HttpClient>()
 
@@ -155,6 +160,199 @@ class AddFeedPreviewResolverTest {
 
         assertEquals("http://ex.com/feed", single.resolvedUrl)
         assertEquals("http://ex.com/feed", single.title)
+    }
+
+    // --- resolvePreview: guessing a site's feed when the page has none ---
+
+    private val pageWithoutFeeds = "<html><head><title>Article</title></head><body>text</body></html>"
+
+    private fun rss(title: String, firstLink: String) = """<?xml version="1.0"?><rss version="2.0"><channel>
+<title>$title</title><link>https://ex.com</link>
+<item><title>Post</title><link>$firstLink</link><guid>g1</guid></item>
+</channel></rss>"""
+
+    @Test
+    fun anArticleWithoutFeedLinksOffersTheFeedsItsSiteTopPageAdvertises() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/" -> respond(DISCOVERY_HTML, HttpStatusCode.OK)
+                else -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/2026/01/post"))
+
+        assertEquals(listOf("https://ex.com/feed.xml", "https://ex.com/atom.xml"), multiple.candidates.map { it.url })
+        assertEquals(listOf("/2026/01/post", "/"), requested.toList(), "no path is guessed once the top page names feeds")
+    }
+
+    @Test
+    fun withNoFeedLinksAnywhereTheUsualFeedPathsAreTriedAndEachFeedIsOffered() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/rss.xml" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                "/atom.xml" -> respond(rss("Comments", "https://ex.com/c1"), HttpStatusCode.OK)
+                "/feed", "/rss", "/feed.xml", "/index.xml" -> respond("", HttpStatusCode.NotFound)
+                else -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/rss.xml", "https://ex.com/atom.xml"), multiple.candidates.map { it.url })
+        assertEquals(listOf("Posts", "Comments"), multiple.candidates.map { it.title })
+        assertEquals(
+            setOf("/post", "/", "/feed", "/rss", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml"),
+            requested.toSet(),
+        )
+    }
+
+    @Test
+    fun aSingleGuessedFeedIsStillOfferedAsACandidateToPick() = withDb { driver, db ->
+        val resolver = resolver(driver, db) { request ->
+            when (request.url.encodedPath) {
+                "/feed" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/feed"), multiple.candidates.map { it.url })
+    }
+
+    @Test
+    fun oneFeedServedAtSeveralGuessedPathsIsOfferedOnce() = withDb { driver, db ->
+        val resolver = resolver(driver, db) { request ->
+            when (request.url.encodedPath) {
+                "/feed", "/rss", "/index.xml" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/feed"), multiple.candidates.map { it.url }, "the first in guess order is kept")
+    }
+
+    @Test
+    fun aGuessedPathPermanentlyRedirectedToAnotherIsOfferedOnceUnderItsTarget() = withDb { driver, db ->
+        val resolver = resolver(driver, db) { request ->
+            when (request.url.encodedPath) {
+                "/feed" -> respond("", HttpStatusCode.MovedPermanently, io.ktor.http.headersOf("Location", "https://ex.com/feed.xml"))
+                "/feed.xml" -> respond(RSS_UNTITLED, HttpStatusCode.OK)
+                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("https://ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/feed.xml"), multiple.candidates.map { it.url })
+    }
+
+    @Test
+    fun aTopPageWithoutFeedLinksIsNotFetchedTwice() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPath
+            if (request.url.encodedPath == "/") respond(pageWithoutFeeds, HttpStatusCode.OK)
+            else respond("", HttpStatusCode.NotFound)
+        }
+
+        val failed = assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/"))
+
+        assertIs<works.merc.keryx.app.core.FeedParseException>(failed.exception, "nothing found: the page's own error")
+        assertEquals(1, requested.count { it == "/" }, "the page given was the top page already")
+        assertEquals(7, requested.size, "the page, then the six guessed paths")
+    }
+
+    @Test
+    fun aSchemelessPageIsGuessedOnOverHttps() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.toString()
+            when (request.url.encodedPath) {
+                "/feed" -> respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+                "/post", "/" -> respond(pageWithoutFeeds, HttpStatusCode.OK)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val multiple = assertIs<AddFeedPreview.Multiple>(resolver.resolvePreview("ex.com/post"))
+
+        assertEquals(listOf("https://ex.com/feed"), multiple.candidates.map { it.url })
+        assertEquals(
+            listOf("https://ex.com/post", "http://ex.com/post"),
+            requested.take(2),
+            "the usual https-then-http attempts come first",
+        )
+        assertEquals(listOf(true), requested.drop(2).map { it.startsWith("https://ex.com/") }.distinct())
+    }
+
+    @Test
+    fun aFailureOtherThanAnUnreadablePageGuessesNothing() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPath
+            if (request.url.encodedPath == "/gone") respond("", HttpStatusCode.NotFound)
+            else respond(rss("Posts", "https://ex.com/1"), HttpStatusCode.OK)
+        }
+
+        assertIs<AddFeedPreview.Failed>(resolver.resolvePreview("https://ex.com/gone"))
+
+        assertEquals(listOf("/gone"), requested.toList())
+    }
+
+    @Test
+    fun aPageThatIsAFeedGuessesNothing() = withDb { driver, db ->
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = resolver(driver, db) { request ->
+            requested += request.url.encodedPath
+            respond(RSS, HttpStatusCode.OK)
+        }
+
+        assertIs<AddFeedPreview.Single>(resolver.resolvePreview("https://ex.com/feed"))
+
+        assertEquals(listOf("/feed"), requested.toList())
+    }
+
+    @Test
+    fun cancellingThePreviewCancelsTheGuessesStillRunning() = runBlocking {
+        val (driver, db) = inMemoryDb()
+        val started = Collections.synchronizedSet(mutableSetOf<String>())
+        val cancelled = Collections.synchronizedSet(mutableSetOf<String>())
+        val allStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val resolver = resolver(driver, db) { request ->
+                val path = request.url.encodedPath
+                if (path == "/post" || path == "/") return@resolver respond(pageWithoutFeeds, HttpStatusCode.OK)
+                started += path
+                if (started.size == FEED_GUESS_PATH_COUNT) allStarted.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cancelled += path
+                }
+            }
+            val preview = launch(Dispatchers.Default) { resolver.resolvePreview("https://ex.com/post") }
+
+            allStarted.await()
+            preview.cancelAndJoin()
+
+            assertEquals(started.toSet(), cancelled.toSet(), "every guess still waiting was cancelled with the preview")
+            assertEquals(FEED_GUESS_PATH_COUNT, cancelled.size)
+        } finally {
+            clients.forEach { it.close() }
+            clients.clear()
+            driver.close()
+        }
     }
 
     // --- subscribeFeeds ---

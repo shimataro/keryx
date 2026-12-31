@@ -62,6 +62,13 @@ object UrlResolver {
         return if (hasScheme(trimmed)) trimmed else "https://$trimmed"
     }
 
+    /** True if [url] parses and its path is the site's root (`/` or empty), whatever its query. */
+    fun isRootPath(url: String): Boolean {
+        if (url.isBlank()) return false
+        val u = runCatching { Url(url) }.getOrNull() ?: return false
+        return u.encodedPath.isEmpty() || u.encodedPath == "/"
+    }
+
     /** Returns the scheme://host[:port] origin of [url], or null. */
     fun origin(url: String): String? {
         // Ktor's Url("") does not throw — it defaults to a "http://localhost" origin rather than
