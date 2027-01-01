@@ -42,6 +42,8 @@ struct SharedSubscriptionApplierTests {
         var result = true
         /// Set to hold the next call until `release()`.
         var holdNext = false
+        /// Set to answer `false` rather than throw when the held call was cancelled.
+        var answersFalseWhenCancelled = false
         private var held: CheckedContinuation<Void, Never>?
         private var heldWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -60,6 +62,7 @@ struct SharedSubscriptionApplierTests {
                     heldWaiters.forEach { $0.resume() }
                     heldWaiters = []
                 }
+                if answersFalseWhenCancelled && Task.isCancelled { return false }
                 try Task.checkCancellation()
             }
             return result
@@ -210,6 +213,25 @@ struct SharedSubscriptionApplierTests {
         try confirm(["https://a.example/feed"])
         let subscriber = Subscriber()
         subscriber.holdNext = true
+        let applier = applier(subscriber)
+
+        let run = Task { await applier.apply(fallbackOnFailure: true) }
+        await subscriber.waitUntilHeld()
+        run.cancel()
+        subscriber.release()
+        #expect(await run.value == false)
+
+        #expect(inbox.claimSubscriptions().map(\.urls) == [["https://a.example/feed"]])
+        #expect(inbox.claimLatest(holdsLink: { _ in true }) == nil, "a cancelled run writes no fallback")
+    }
+
+    @Test
+    func aCancelledRunWhoseSubscriberAnswersFalseLeavesTheSubscriptionWaiting() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"])
+        let subscriber = Subscriber()
+        subscriber.holdNext = true
+        subscriber.answersFalseWhenCancelled = true
         let applier = applier(subscriber)
 
         let run = Task { await applier.apply(fallbackOnFailure: true) }

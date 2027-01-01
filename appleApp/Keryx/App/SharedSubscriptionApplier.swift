@@ -39,7 +39,7 @@ final class SharedSubscriptionApplier {
     ///     are gone from the inbox. A failure is logged and the run goes on; the next run tries again.
     ///   - subscribe: Subscribes to the entry's feeds, skipping those it has already subscribed; `true`
     ///     when every one is subscribed. Throws when cancelled (or the SDK failed), which leaves the
-    ///     subscription for the next run.
+    ///     subscription for the next run; a `false` answered while the run is cancelled does the same.
     init(
         claim: @escaping () -> [SharedLinkInbox.SubscriptionClaim],
         markApplied: @escaping (SharedLinkInbox.SubscriptionClaim) -> Void,
@@ -116,6 +116,9 @@ final class SharedSubscriptionApplier {
                 markApplied(subscription)
                 continue
             }
+            // A subscriber may answer `false` rather than throw when cancelled (the SDK it waits for
+            // gives no answer to a cancelled caller): that is no failure, and is left for the next run.
+            guard !Task.isCancelled else { break }
             guard fallbackOnFailure else { continue }
             do {
                 try writeLink(subscription.text)
