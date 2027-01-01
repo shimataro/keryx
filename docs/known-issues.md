@@ -2302,3 +2302,38 @@ moving all would fetch files that need no repack.
 
 Places recorded per piece, so that pieces of different copies can be combined. Starting a new body file before a body that would fit in
 one whole would avoid most cases, not one over 8 MiB.
+
+## Apple: a subscription confirmed in the share extension can come back after an unsubscribe elsewhere
+
+**Triage**: `Fixable with a redesign`
+
+**Status**: not fixed — the subscription and the record that it was applied cannot be written as one. Needs the app to end
+between subscribing a feed confirmed in the share extension and discarding its inbox entry, and the feed to be
+unsubscribed on another device, with that unsubscribe synced here, before the entry is applied again.
+
+### Symptom
+
+A feed the user unsubscribed on another device is subscribed again, on every device, the next time Keryx applies
+the subscriptions confirmed in the share extension (when it comes to the front, say).
+
+### Diagnosis
+
+`App/SharedSubscriptionApplier.swift` subscribes an entry through `KeryxSdk.subscribeSharedFeeds`, a database
+transaction, and then discards the entry (`SharedLinkInbox.markApplied`: a name recorded in the app's `UserDefaults`
+and a file deleted in the App Group container). An app that ends between the two — quit, killed, out of background
+time — finds the entry again and subscribes it again. For a feed still subscribed that changes nothing. But a
+subscription made after an unsubscribe wins over it (`docs/external-spec.md` §5), so if the unsubscribe has arrived
+in between, the second subscribe brings the feed back.
+
+### Ruled out
+
+- **Discarding the entry first.** An app that ends before subscribing then loses the confirmed subscription, which
+  the user was told would be added.
+- **Skipping a feed that is deleted in the database.** It cannot tell an unsubscribe that came in between from one
+  made before the share, which the user's new subscription is meant to override.
+
+### What a real fix would need
+
+Recording the entry as applied in the same database transaction that subscribes it (a table of applied inbox
+entries, say, keyed by the entry's name), so that a retry sees it applied and only discards the file. That is a
+schema change, local-only, with its own cleanup of old rows.

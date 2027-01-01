@@ -102,6 +102,11 @@
   `readItem` is forced both ways: a newer share that fails is claimed by the next claim, and an older one that fails
   is dropped once the newer share has been delivered — also while the delivered mark cannot be written, and with the
   sequence file lost, after which a new share is still claimed.
+  `SharedLinkInboxTests` also checks that a confirmed subscription is claimed apart from links, in share order, and is
+  neither dropped by the delivered mark nor claimed again once applied. `SharedSubscriptionApplierTests` drives
+  `App/SharedSubscriptionApplier.swift` with stand-ins for the inbox and the SDK, holding a subscribe on a continuation
+  to force a second call during a run, and checks the fallback link's new sequence, a cancelled subscribe, a failed
+  write-back and an app not yet set up.
   `AddFeedLinkDeliveryTests` drives the one slot shares and `feed:` links go through
   (`App/AddFeedLinkDelivery.swift`) with the app's start held back, so a share and a `feed:` link arriving in
   either order before it are both tried. `SidebarDialogStateTests` checks that each sheet, popover and alert,
@@ -2071,12 +2076,20 @@ by `OpmlTransferObservableTests`); confirm on macOS:
 
 The URL handling is covered by `SharedFeedUrlTest`, `AddFeedRequestsTest`, `IncomingLinkTest` (Android's
 routing), `AddFeedRequestOpenerTest` (Compose reopening the dialog for a request), `AddFeedPreviewResolverTest`
-(the site's feed search), `SharedLinkInboxTests` and `AddFeedLinkDeliveryTests`; the routes themselves need a device. On iOS (Simulator
+(the site's feed search), `AddFeedPreviewerTest`, `ShareExtensionSdkTest` (the extension's confirm handing the chosen feeds over, `appleTest`),
+`SharedLinkInboxTests`, `SharedSubscriptionApplierTests` and `AddFeedLinkDeliveryTests`; the routes themselves need a device. On iOS (Simulator
 or device), on macOS (both a running and a quit Keryx), and on Android:
 
-- Share an article's page from Safari (Android: from a browser) to Keryx. iOS and macOS show "Sent to
-  Keryx"; after "Done", bringing Keryx to the front opens "Add feed" with the URL filled in. On an iPhone
-  this works with the reader showing too. Android opens the dialog at once.
+- Share a feed's URL, then a page that links to a feed, from Safari (Android: from a browser) to Keryx. On iOS and
+  macOS the share sheet shows "Add feed" and previews at once (the page offers its feeds as candidates); subscribing
+  says the subscription is confirmed, and bringing Keryx to the front (on macOS, with Keryx running, at once) adds the
+  feed at the end of the feeds in no folder. Android opens the dialog in Keryx at once.
+- On iOS and macOS, share a page of a site with no feed: the share sheet says so and offers "Check in Keryx"; after it
+  and "Done", bringing Keryx to the front opens "Add feed" with the URL filled in, on an iPhone with the reader
+  showing too. Confirm a feed in the share sheet, then make it unreachable (turn the network off, or stop a local
+  server) before bringing Keryx to the front: "Add feed" opens with the shared link.
+- In the items below, on iOS and macOS, "share a page" means handing it over with "Check in Keryx" (a page of a site
+  with no feed offers it).
 - Share a page whose URL ends in `!` or `.` (`https://example.com/news/wow!`): the URL is filled in with it.
 - Share two pages before opening Keryx: only the second is shown, and it is not shown again on the next
   launch or activation.

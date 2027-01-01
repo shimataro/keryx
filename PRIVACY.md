@@ -54,7 +54,8 @@ yourself.
 On iOS, iPadOS and macOS, a page or link you share to Keryx from another app waits, as the shared text, in a
 folder that only Keryx and its share extension can reach (their App Group container; on macOS
 `~/Library/Group Containers/group.works.merc.keryx`) until Keryx next opens it in the "Add feed" dialog; it is
-then deleted.
+then deleted. A subscription you confirm in the share sheet waits there the same way, as the addresses of the feeds
+you chose and the shared text, until Keryx adds the feeds; it is then deleted.
 
 Keryx itself does not upload a copy of this data anywhere unless you opt into cloud sync (below).
 Ordinary requests to the feeds you subscribe to are separate; see "Network requests this app
@@ -191,8 +192,9 @@ developer:
 - **Each feed's own site/favicon** — to display a small site icon next to the feed.
 - **The address you enter in "Add feed"** — to preview the feed before you subscribe. When that address is
   neither a feed nor a page linking to one, also the same site's top page and its usual feed addresses
-  (such as `/feed` and `/rss`), to find the site's feed. A link shared to Keryx or a `feed:` link only fills
-  in the address; nothing is fetched until you preview it.
+  (such as `/feed` and `/rss`), to find the site's feed. A `feed:` link, or a link shared to Keryx on Android,
+  only fills in the address; nothing is fetched until you preview it. On iOS, iPadOS and macOS, sharing a page or
+  link to Keryx previews it at once, from the share sheet, with the same requests.
 - **GitHub** (`api.github.com` for an unauthenticated, anonymous release check; `github.com` and
   `*.githubusercontent.com` when you actually download an update) — so the app can tell you when an
   update is available, and fetch it if you choose to install it. No account information, telemetry, or
