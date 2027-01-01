@@ -361,8 +361,11 @@ whose ordinary download failed and that its own listing and lookup by name then 
 or covered by a base this device has merged, in the transaction of the receive that drops stale names from `sync_applied` (a sync that
 changes nothing writes nothing); one naming another generation is ignored; see "Receiving
 afterwards" under "Never pointed at again" in [sync-architecture.md](sync-architecture.md)), `ks_legacy_stub_rev`, `sync_index_pending` (present from the commit of a sync merge, or of article bodies fetched, which counts its value up, until the search index has caught up
-with it, so a failed indexing is retried by the next sync). Device-local; cleared (all but `last_synced_at` and
-`sync_index_pending`) when the cloud connection is disconnected or switched.
+with it, so a failed indexing is retried by the next sync), `shared_subscribed:<entry>|<url>` (Apple: a feed the share
+extension's inbox entry `<entry>` confirmed is subscribed; written in the subscription's own transaction, so a retry of
+the entry skips it, and deleted once the entry is gone from the inbox — see "Links sent to Keryx" in
+[app-architecture.md](app-architecture.md); the value is when it was written). Device-local; cleared (all but `last_synced_at`,
+`sync_index_pending` and the `shared_subscribed:` keys) when the cloud connection is disconnected or switched.
 
 ### Sync bookkeeping (device-local, non-sync)
 

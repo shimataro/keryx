@@ -14,8 +14,10 @@ import os
 /// either left for the next chance, or (`fallbackOnFailure`) written back as a link, with a new sequence
 /// so that it is the latest share rather than one a delivered link supersedes, and the Add feed dialog
 /// shows it and why it fails. Should the app end between subscribing and marking it applied, the next
-/// run subscribes it again, which changes nothing for a feed still subscribed (see
-/// `docs/known-issues.md` for an unsubscribe synced in between).
+/// run applies it again, but the SDK skips every feed that entry has already subscribed: each one it
+/// subscribes leaves a marker in the same database transaction (`SharedSubscriptions`), so a feed
+/// unsubscribed in between, here or on another device, stays unsubscribed. The markers of entries no
+/// longer in the inbox are forgotten at the start of each run.
 ///
 /// Foundation only, with the SDK behind closures, so the tests drive it with no KeryxShared.
 @MainActor
@@ -24,7 +26,8 @@ final class SharedSubscriptionApplier {
     private let markApplied: (SharedLinkInbox.SubscriptionClaim) -> Void
     private let writeLink: (String) throws -> Void
     private let canApply: () async -> Bool
-    private let subscribe: ([String]) async throws -> Bool
+    private let forgetAppliedExcept: ([String]) async throws -> Void
+    private let subscribe: (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     /// The last run started, which the next one waits for.
     private var tail: Task<Bool, Never>?
 
@@ -32,32 +35,39 @@ final class SharedSubscriptionApplier {
 
     /// - Parameters:
     ///   - canApply: Whether subscriptions may be applied now: the SDK has started and Setup is done.
-    ///   - subscribe: Subscribes to the feeds; `true` when every one was subscribed. Throws when
-    ///     cancelled (or the SDK failed), which leaves the subscription for the next run.
+    ///   - forgetAppliedExcept: Forgets which feeds the entries other than those named subscribed: they
+    ///     are gone from the inbox. A failure is logged and the run goes on; the next run tries again.
+    ///   - subscribe: Subscribes to the entry's feeds, skipping those it has already subscribed; `true`
+    ///     when every one is subscribed. Throws when cancelled (or the SDK failed), which leaves the
+    ///     subscription for the next run.
     init(
         claim: @escaping () -> [SharedLinkInbox.SubscriptionClaim],
         markApplied: @escaping (SharedLinkInbox.SubscriptionClaim) -> Void,
         writeLink: @escaping (String) throws -> Void,
         canApply: @escaping () async -> Bool,
-        subscribe: @escaping ([String]) async throws -> Bool
+        forgetAppliedExcept: @escaping ([String]) async throws -> Void,
+        subscribe: @escaping (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     ) {
         self.claim = claim
         self.markApplied = markApplied
         self.writeLink = writeLink
         self.canApply = canApply
+        self.forgetAppliedExcept = forgetAppliedExcept
         self.subscribe = subscribe
     }
 
     convenience init(
         inbox: SharedLinkInbox,
         canApply: @escaping () async -> Bool,
-        subscribe: @escaping ([String]) async throws -> Bool
+        forgetAppliedExcept: @escaping ([String]) async throws -> Void,
+        subscribe: @escaping (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     ) {
         self.init(
             claim: { inbox.claimSubscriptions() },
             markApplied: { inbox.markApplied($0) },
             writeLink: { try inbox.write(text: $0) },
             canApply: canApply,
+            forgetAppliedExcept: forgetAppliedExcept,
             subscribe: subscribe
         )
     }
@@ -86,11 +96,18 @@ final class SharedSubscriptionApplier {
     private func runOnce(fallbackOnFailure: Bool) async -> Bool {
         guard await canApply() else { return false }
         var wroteLink = false
-        for subscription in claim() {
+        let subscriptions = claim()
+        do {
+            try await forgetAppliedExcept(subscriptions.map(\.fileName))
+        } catch {
+            // Best effort: the markers stay until the next run, and subscribing goes on regardless.
+            Self.logger.warning("Could not forget the feeds of applied shares: \(error.localizedDescription, privacy: .public)")
+        }
+        for subscription in subscriptions {
             guard !Task.isCancelled else { break }
             let subscribed: Bool
             do {
-                subscribed = try await subscribe(subscription.urls)
+                subscribed = try await subscribe(subscription)
             } catch {
                 // Cancelled, say: left for the next run.
                 break

@@ -106,7 +106,12 @@
   neither dropped by the delivered mark nor claimed again once applied. `SharedSubscriptionApplierTests` drives
   `App/SharedSubscriptionApplier.swift` with stand-ins for the inbox and the SDK, holding a subscribe on a continuation
   to force a second call during a run, and checks the fallback link's new sequence, a cancelled subscribe, a failed
-  write-back and an app not yet set up.
+  write-back, an app not yet set up, and that the markers of entries gone from the inbox are forgotten before
+  subscribing, a failure to forget them not stopping it. `SharedSubscriptionsTest` (`desktopTest`) forces the order that
+  would bring an unsubscribed feed back — an entry subscribed, the feed unsubscribed, the entry applied again — and
+  checks that the feed stays unsubscribed, that a failed fetch or a rolled-back write (a trigger aborting the article
+  insert) leaves no marker, that a partly failed entry fetches only what failed on a retry, and that the markers outlive
+  a disconnect.
   `AddFeedLinkDeliveryTests` drives the one slot shares and `feed:` links go through
   (`App/AddFeedLinkDelivery.swift`) with the app's start held back, so a share and a `feed:` link arriving in
   either order before it are both tried. `SidebarDialogStateTests` checks that each sheet, popover and alert,

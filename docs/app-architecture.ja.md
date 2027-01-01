@@ -2089,7 +2089,7 @@ appleApp/
 
   確定済みの購読（`Entry.subscribe`）は、リンクとしては表示しない。`claimLatest` は、処理済みの印やリンクの有無で
   捨てる判定よりも前に、これを飛ばす。`App/SharedSubscriptionApplier.swift` がそれらをすべて取得し（`claimSubscriptions`。
-  連番の順）、1 件ずつ `KeryxSdk.subscribeSharedFeeds`（`AddFeedPreviewResolver.subscribeFeeds`。「フォルダーなし」の末尾、
+  連番の順）、1 件ずつ `KeryxSdk.subscribeSharedFeeds`（`domain/SharedSubscriptions.kt`。「フォルダーなし」の末尾に順番どおり、
   タグなし、新着記事の確認済み処理なし）で購読する。動くのは、アプリが前面に出たとき（`takeSharedLinks` と並んで。
   `takeSharedLinks` はこれを待たない）、Darwin 通知を受けたとき（`Platform/SharedLinkInboxObserver.swift`。macOS では裏に
   いても届き、iOS では起動中だけ）、セットアップが終わったとき、iOS のバックグラウンド更新の前で、どれも SDK の起動
@@ -2099,7 +2099,11 @@ appleApp/
   古いリンクを捨ててしまう）。失敗した項目は、バックグラウンド更新のとき以外は、新しい連番でリンクとして書き戻してから
   捨て、アプリが前面にいれば `takeSharedLinks` をもう一度呼んで、その場でシートを開く（元の連番は、新しいリンクが処理済みに
   なると印以下になり、捨てられてしまう）。バックグラウンド更新のときや、購読が取り消されたときは、次の機会まで残す。
-  購読してから捨てるまでの間にアプリが終了すると、同じ項目をもう一度購読する。[known-issues.ja.md](known-issues.ja.md) 参照。
+  購読してから捨てるまでの間にアプリが終了すると、同じ項目をもう一度反映する。そのため、購読したフィードごとに印
+  （`sync_state` の `shared_subscribed:<項目>|<URL>`）を、購読と同じトランザクションの最初に書く
+  （`FeedRepository.subscribeFeedTracked` の `appliedMarker`）。印のある URL は飛ばすので、その間にこの端末や同期で
+  購読を解除したフィードは、解除されたまま残る。受信箱にもう無い項目の印は、実行のたびに最初に消す
+  （`KeryxSdk.forgetSharedSubscriptionsExcept`）。
 
   拡張は、それを組み込むアプリより先にビルドされるので、アプリと同じく自分のビルド前処理で `build-shared.sh` を動かす。
   拡張は、ネットワーククライアントのエンタイトルメント（macOS のサンドボックス）、アプリと同じ ATS のキー、

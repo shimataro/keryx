@@ -208,14 +208,18 @@ class FeedRepository(
      * one batch (e.g. [AddFeedPreviewResolver.subscribeFeeds]) need this to avoid treating every
      * `Result.Ok` as "new" — a URL that resolves to a feed the user already has active must not be
      * repositioned or (re-)tagged as if it were.
+     *
+     * @param appliedMarker A `sync_state` key written in the subscription's own transaction, so that it
+     *   is there exactly when the subscription committed ([SharedSubscriptions]); `null` writes none.
      */
     suspend fun subscribeFeedTracked(
         url: String,
         folderId: String? = null,
         afterFeedId: String? = null,
         beforeFeedId: String? = null,
+        appliedMarker: String? = null,
     ): FeedSubscription {
-        val outcome = subscribeFeedWrite(url, folderId, afterFeedId, beforeFeedId)
+        val outcome = subscribeFeedWrite(url, folderId, afterFeedId, beforeFeedId, appliedMarker)
         // Best effort: the feed and its articles are already stored, and the next indexMissing()
         // indexes them. Letting an index failure escape would turn a subscription that worked into a
         // crash for the caller (see docs/error-design.md's best-effort accesses).
@@ -253,7 +257,10 @@ class FeedRepository(
         folderId: String? = null,
         afterFeedId: String? = null,
         beforeFeedId: String? = null,
-    ): FeedWriteOutcome = writePrefetchedSubscription(prefetchSubscription(url), folderId, afterFeedId, beforeFeedId)
+        appliedMarker: String? = null,
+    ): FeedWriteOutcome = writePrefetchedSubscription(
+        prefetchSubscription(url), folderId, afterFeedId, beforeFeedId, appliedMarker = appliedMarker,
+    )
 
     /**
      * The network phase of [subscribeFeedWrite]: the fetched feed, its redirect-resolved URL and its
@@ -353,6 +360,7 @@ class FeedRepository(
      *   row after it is still kept — including across further entries, since a group the batch kept
      *   rather than replaced is never recorded as its own (see [SubscribeBatch]). `null` (a single
      *   subscribe) keeps no record.
+     * @param appliedMarker As for [subscribeFeedTracked]: written only if the write commits.
      */
     internal suspend fun writePrefetchedSubscription(
         prefetched: Result<PrefetchedSubscription>,
@@ -360,6 +368,7 @@ class FeedRepository(
         afterFeedId: String? = null,
         beforeFeedId: String? = null,
         batch: SubscribeBatch? = null,
+        appliedMarker: String? = null,
     ): FeedWriteOutcome {
         val subscription = prefetched.valueOrElse {
             return FeedWriteOutcome(it, hadArticles = false, wasNewlyCreated = false)
@@ -385,7 +394,7 @@ class FeedRepository(
                 doSubscribeFeedWrite(
                     effectiveUrl, folderId, afterFeedId, beforeFeedId, subscription.favicon, fetched,
                     subscription.storedBeforeFetch, subscription.observedBatchWrites, batch,
-                    articleRowsFeedId, articleRows,
+                    articleRowsFeedId, articleRows, appliedMarker,
                 )
             }
             // Recorded only once the transaction has committed, so a rolled-back write leaves no
@@ -544,6 +553,7 @@ class FeedRepository(
      *
      * @param articleRowsFeedId The feed id [articleRows] were prepared for (the id a new row gets).
      * @param articleRows The fetched articles, prepared outside the lock.
+     * @param appliedMarker A `sync_state` key to write in this transaction, or `null`.
      */
     private fun doSubscribeFeedWrite(
         effectiveUrl: String,
@@ -557,11 +567,14 @@ class FeedRepository(
         batch: SubscribeBatch?,
         articleRowsFeedId: String,
         articleRows: List<ArticleRepository.PreparedInsert>,
+        appliedMarker: String?,
     ): SubscribeWrite {
         // Taken under the lock, not before waiting for it: a write committed while this call waited
         // (a refresh, a move) must not end up newer than the time stamped here.
         val now = clock.nowMillis()
         return contentWrites.writing { wroteContent -> db.transactionWithResult {
+            // First in the transaction, so any later write that fails takes it back with the rest.
+            if (appliedMarker != null) db.sync_stateQueries.upsert(appliedMarker, now.toString())
             // Read under the lock, and decide the id from this read only: a concurrent subscribe of
             // the same url, or a sync merge bringing it in under another device's id, may have
             // created the row while this call waited, and upserting a different id for the same url

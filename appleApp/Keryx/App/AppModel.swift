@@ -188,10 +188,14 @@ final class AppModel {
                 guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return false }
                 return sdk.settingsRepository.isSetupComplete()
             },
-            subscribe: { [weak self] urls in
+            forgetAppliedExcept: { [weak self] entries in
+                guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return }
+                try sdk.forgetSharedSubscriptionsExcept(entries: entries)
+            },
+            subscribe: { [weak self] claim in
                 guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return false }
-                let outcome = try await sdk.subscribeSharedFeeds(urls: urls)
-                return outcome.failCount == 0 && Int(outcome.successCount) == urls.count
+                let outcome = try await sdk.subscribeSharedFeeds(entry: claim.fileName, urls: claim.urls)
+                return outcome.failCount == 0 && Int(outcome.successCount) == claim.urls.count
             }
         )
     }

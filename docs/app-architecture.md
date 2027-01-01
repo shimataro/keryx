@@ -2188,8 +2188,8 @@ appleApp/
 
   A confirmed subscription (`Entry.subscribe`) is never shown as a link: `claimLatest` passes it over, before the delivered
   mark or the has-a-link check could drop it. `App/SharedSubscriptionApplier.swift` claims them all (`claimSubscriptions`,
-  in sequence order) and subscribes each through `KeryxSdk.subscribeSharedFeeds` (`AddFeedPreviewResolver.subscribeFeeds`:
-  at the end of the feeds in no folder, no tag, no new-article acknowledgement). It runs when the app comes to the front
+  in sequence order) and subscribes each through `KeryxSdk.subscribeSharedFeeds` (`domain/SharedSubscriptions.kt`:
+  at the end of the feeds in no folder, in order, no tag, no new-article acknowledgement). It runs when the app comes to the front
   (beside `takeSharedLinks`, which does not wait for it), on the Darwin notification (`Platform/SharedLinkInboxObserver.swift`;
   macOS hears it in the background too, iOS only while running), when Setup completes, and before iOS's background
   refresh — each only once the SDK has started (`sdkStartup`, since a background launch starts no Home) and Setup is
@@ -2199,7 +2199,11 @@ appleApp/
   back as a link under a new sequence — its own is at or below the mark once a newer link has been delivered, and would
   be dropped — then discarded, and `takeSharedLinks` runs again if the app is in front, so the sheet opens at once; in
   the background refresh, or when the subscribe is cancelled, it stays for the next run. An app that ends between
-  subscribing and discarding subscribes the entry again: see [known-issues.md](known-issues.md).
+  subscribing and discarding applies the entry again, so each feed it subscribes leaves a marker,
+  `shared_subscribed:<entry>|<url>` in `sync_state`, written in the subscription's own transaction
+  (`FeedRepository.subscribeFeedTracked`'s `appliedMarker`, first in the transaction): a URL with its marker is skipped,
+  so a feed unsubscribed in between, here or by a sync, stays unsubscribed. The markers of entries no longer in the
+  inbox are deleted at the start of each run (`KeryxSdk.forgetSharedSubscriptionsExcept`).
 
   The extension is built before the app that embeds it, so its own prebuild runs `build-shared.sh` as the app's does.
   It carries the network client entitlement (macOS's sandbox), the app's ATS keys, and DiskSpace (`E174.1`) in its

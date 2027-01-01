@@ -34,14 +34,25 @@ struct SharedSubscriptionApplierTests {
     @MainActor
     final class Subscriber {
         var calls: [[String]] = []
+        /// The inbox entry each call was for.
+        var entries: [String] = []
+        /// Each `forgetAppliedExcept` call: the entries kept, and how many subscribe calls came before it.
+        var forgets: [(kept: [String], afterCalls: Int)] = []
+        var forgetFails = false
         var result = true
         /// Set to hold the next call until `release()`.
         var holdNext = false
         private var held: CheckedContinuation<Void, Never>?
         private var heldWaiters: [CheckedContinuation<Void, Never>] = []
 
-        func subscribe(_ urls: [String]) async throws -> Bool {
-            calls.append(urls)
+        func forget(keeping entries: [String]) throws {
+            forgets.append((entries, calls.count))
+            if forgetFails { throw CocoaError(.fileReadUnknown) }
+        }
+
+        func subscribe(_ claim: SharedLinkInbox.SubscriptionClaim) async throws -> Bool {
+            calls.append(claim.urls)
+            entries.append(claim.fileName)
             if holdNext {
                 holdNext = false
                 await withCheckedContinuation { continuation in
@@ -77,6 +88,7 @@ struct SharedSubscriptionApplierTests {
             markApplied: { inbox.markApplied($0) },
             writeLink: writeLink ?? { try inbox.write(text: $0) },
             canApply: { canApply },
+            forgetAppliedExcept: { try subscriber.forget(keeping: $0) },
             subscribe: { try await subscriber.subscribe($0) }
         )
     }
@@ -93,6 +105,35 @@ struct SharedSubscriptionApplierTests {
         #expect(await applier.apply(fallbackOnFailure: true) == false)
 
         #expect(subscriber.calls == [["https://a.example/feed"], ["https://b.example/rss", "https://b.example/atom"]])
+        #expect(inbox.claimSubscriptions().isEmpty)
+    }
+
+    @Test
+    func theMarkersOfEntriesGoneFromTheInboxAreForgottenBeforeSubscribing() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"])
+        try confirm(["https://b.example/feed"])
+        let waiting = inbox.claimSubscriptions().map(\.fileName)
+        let subscriber = Subscriber()
+
+        _ = await applier(subscriber).apply(fallbackOnFailure: true)
+
+        #expect(subscriber.forgets.count == 1)
+        #expect(subscriber.forgets.first?.kept == waiting, "only the entries still in the inbox keep theirs")
+        #expect(subscriber.forgets.first?.afterCalls == 0, "forgotten before any subscribe")
+        #expect(subscriber.entries == waiting, "each subscribe names its entry")
+    }
+
+    @Test
+    func aFailureToForgetDoesNotStopSubscribing() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"])
+        let subscriber = Subscriber()
+        subscriber.forgetFails = true
+
+        _ = await applier(subscriber).apply(fallbackOnFailure: true)
+
+        #expect(subscriber.calls == [["https://a.example/feed"]])
         #expect(inbox.claimSubscriptions().isEmpty)
     }
 
@@ -190,6 +231,7 @@ struct SharedSubscriptionApplierTests {
         #expect(await applier(subscriber, canApply: false).apply(fallbackOnFailure: true) == false)
 
         #expect(subscriber.calls.isEmpty)
+        #expect(subscriber.forgets.isEmpty, "nothing is forgotten either")
         #expect(inbox.claimSubscriptions().map(\.urls) == [["https://a.example/feed"]])
     }
 }
