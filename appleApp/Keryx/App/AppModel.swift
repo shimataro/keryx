@@ -96,12 +96,16 @@ final class AppModel {
     }
 
     /// Tries a failed start again — only Home's preparation, if the SDK itself had started. Does nothing
-    /// while one is running, however often it is asked.
+    /// while one is running, however often it is asked. When the SDK itself is started again, what was
+    /// confirmed in the share extension meanwhile is applied once it has started: every chance to apply
+    /// it while the start had failed gave up, and the app, in front, may see no other chance for long.
     func retryStart() {
         guard startup.retry() else { return }
-        _ = sdkStartup.retry()
+        let retriesSdk = sdkStartup.retry()
         startupFailure = nil
         start()
+        // Waits for this start (`canApply`), and does nothing should it fail again.
+        if retriesSdk { Task { await applySharedSubscriptions(fallbackOnFailure: true) } }
     }
 
     private func adopt(_ sdk: KeryxSdk) {
