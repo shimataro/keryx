@@ -53,6 +53,21 @@ class ShareExtensionSdkTest {
     }
 
     @Test
+    fun anAddressTypedWithNoSchemeIsHandedOverAsAnHttpsLink() = runBlocking {
+        val sdk = sdk()
+        val confirmed = mutableListOf<Pair<String, List<String>>>()
+        val controller = sdk.newAddFeedController("other.example") { address, urls -> confirmed += address to urls }
+        controller.submit()
+        assertIs<AddFeedPreview.Multiple>(controller.state.value.preview)
+        assertEquals("other.example", controller.state.value.url, "the input keeps what was typed")
+
+        assertTrue(controller.submit())
+
+        assertEquals(listOf("https://other.example"), confirmed.map { it.first }, "a link the app opens")
+        sdk.close()
+    }
+
+    @Test
     fun anAddressEditedInTheSheetIsHandedOverWithItsFeeds() = runBlocking {
         val sdk = sdk()
         val confirmed = mutableListOf<Pair<String, List<String>>>()

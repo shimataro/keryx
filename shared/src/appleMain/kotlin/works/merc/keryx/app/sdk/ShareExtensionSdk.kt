@@ -3,6 +3,7 @@ package works.merc.keryx.app.sdk
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
 import works.merc.keryx.app.data.remote.FeedFetcher
+import works.merc.keryx.app.data.remote.UrlResolver
 import works.merc.keryx.app.di.keryxHttpClient
 import works.merc.keryx.app.domain.AddFeedPreviewer
 import works.merc.keryx.app.domain.SubscribeOutcome
@@ -28,7 +29,8 @@ class ShareExtensionSdk internal constructor(private val client: HttpClient) {
     /**
      * An Add feed controller that previews [initialUrl] (once submitted) as the app would, and whose
      * subscribe step hands [onConfirmed] the address they were previewed from (what the app opens in its
-     * own Add feed sheet should subscribing fail there) and the chosen feed URLs, and reports them all as
+     * own Add feed sheet should subscribing fail there; an address typed with no scheme gets `https://`,
+     * which the preview tried first, since the app opens only an http(s) link) and the chosen feed URLs, and reports them all as
      * subscribed, so the sheet closes. Swift sees it as `doNewAddFeedController` (Kotlin/Native renames a `new`-prefixed
      * method, as for [KeryxSdk.newAddFeedController]).
      */
@@ -45,7 +47,7 @@ class ShareExtensionSdk internal constructor(private val client: HttpClient) {
                 SubscribeOutcome(successCount = urls.size, failCount = 0, firstError = null, feedIds = emptyList())
             },
             initialUrl = initialUrl,
-            beforeSubscribe = { address = it },
+            beforeSubscribe = { address = UrlResolver.withDefaultScheme(it) },
         )
     }
 

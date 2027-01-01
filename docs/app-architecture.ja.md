@@ -2064,7 +2064,8 @@ appleApp/
   `FeedFetcher.fetchForPreview`（アプリの `AddFeedPreviewResolver` が処理を委ねるプレビュー）の上に `AddFeedController` を作り、
   Koin もデータベースも同期も使わない（シミュレーター上の Debug ビルドで約 65 MB。iOS の共有拡張の上限は約 120 MB）。
   確定すると、選んだ URL を、それをプレビューしたアドレスとともに Swift に渡し（`onConfirmed`。アドレスは、購読を始めた時点の
-  状態から `AddFeedController` の `beforeSubscribe` が渡す。そのあと `submit()` は成功を返す）、Swift がそれをそのアドレスと
+  状態から `AddFeedController` の `beforeSubscribe` が渡す。スキームなしで入力されたものには `https://` を付ける。アプリが開くのは
+  http(s) のリンクだけのため。そのあと `submit()` は成功を返す）、Swift がそれをそのアドレスと
   ともに *確定済みの購読* として App Group コンテナ（`group.works.merc.keryx`。アプリと拡張の両方が持つ）の受信箱に置く。
   プレビューに失敗したときは、「Keryx に送る」が URL を *リンク* として置く。どちらの場合も、そのあと Darwin 通知
   `group.works.merc.keryx.sharedLinks` を送る（サンドボックス内のプロセスが送れるのは App Group の名前で始まる通知だけ）。

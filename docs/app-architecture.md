@@ -2161,7 +2161,8 @@ appleApp/
   `domain/AddFeedPreviewer` and `FeedFetcher.fetchForPreview` — the preview the app's `AddFeedPreviewResolver` delegates
   to — with no Koin, database or sync (about 65 MB in a Debug build on the Simulator, against an iOS share extension's
   limit of about 120 MB). A confirm hands the chosen URLs to Swift with the address they were previewed from (`onConfirmed`, fed by
-  `AddFeedController`'s `beforeSubscribe` from the state subscribing started in; `submit()` then reports success), which
+  `AddFeedController`'s `beforeSubscribe` from the state subscribing started in, with `https://` added to one typed with
+  no scheme, since the app opens only an http(s) link; `submit()` then reports success), which
   leaves them, with that address, in an inbox in the App Group container (`group.works.merc.keryx`, which app and
   extension both carry) as a *confirmed subscription*; when the preview fails, "Send to Keryx" leaves the URL there as
   a *link* instead. Either way it then posts the Darwin notification `group.works.merc.keryx.sharedLinks` (a sandboxed
