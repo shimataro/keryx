@@ -31,6 +31,10 @@ final class SharedSubscriptionApplier {
     /// The last run started, which the next one waits for.
     private var tail: Task<Bool, Never>?
 
+    /// Called by each run's task as it starts, before it waits for the run ahead of it: lets a test
+    /// force a second call to be queued behind one under way.
+    var onRunQueued: (() -> Void)?
+
     private static let logger = Logger(subsystem: "works.merc.keryx", category: "SharedSubscriptionApplier")
 
     /// - Parameters:
@@ -81,6 +85,7 @@ final class SharedSubscriptionApplier {
     func apply(fallbackOnFailure: Bool) async -> Bool {
         let previous = tail
         let run = Task { @MainActor [weak self] in
+            self?.onRunQueued?()
             _ = await previous?.value
             guard let self, !Task.isCancelled else { return false }
             return await self.runOnce(fallbackOnFailure: fallbackOnFailure)

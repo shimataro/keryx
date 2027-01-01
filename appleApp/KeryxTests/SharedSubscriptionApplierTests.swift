@@ -152,8 +152,11 @@ struct SharedSubscriptionApplierTests {
         await subscriber.waitUntilHeld()
         // Left by the extension while the first run is subscribing, and a second chance to apply.
         try confirm(["https://b.example/feed"])
+        let (queued, queuedContinuation) = AsyncStream<Void>.makeStream()
+        applier.onRunQueued = { queuedContinuation.yield() }
         let second = Task { await applier.apply(fallbackOnFailure: true) }
-        await Task.yield()
+        // The second run's task has started and run up to its wait for the first without yielding.
+        for await _ in queued { break }
         #expect(subscriber.calls == [["https://a.example/feed"]], "the second run waits for the first")
 
         subscriber.release()
