@@ -1,3 +1,4 @@
+import KeryxShared
 import os
 import SwiftUI
 import UniformTypeIdentifiers
@@ -9,12 +10,12 @@ import AppKit
 typealias ShareBaseViewController = NSViewController
 #endif
 
-/// The "Keryx" entry in the system share sheet (iOS, iPadOS) and the Share menu (macOS). It only
-/// leaves what was shared in the inbox the app reads (`SharedLinkInbox`) and says so: the app opens
-/// it in the Add feed sheet the next time it comes to the front, where the user confirms. Nothing is
-/// parsed, fetched or subscribed here — the app's `:shared` code picks the URL out, as it does for
-/// Android's share route — and the extension links nothing of the app's but the inbox, keeping it
-/// well inside an extension's memory limit.
+/// The "Keryx" entry in the system share sheet (iOS, iPadOS) and the Share menu (macOS). It shows the
+/// Add feed sheet for the shared link and previews it at once, as the app would (`ShareExtensionSdk`,
+/// the same `:shared` preview). The feeds the user confirms are left in the App Group inbox
+/// (`SharedLinkInbox`) for the app to subscribe to — the extension has no database — and a running app
+/// is told at once. A link the preview cannot make out can instead be handed to the app as it is, to
+/// check in its own Add feed sheet.
 @objc(ShareViewController)
 final class ShareViewController: ShareBaseViewController {
     private let model = ShareModel()
@@ -22,67 +23,55 @@ final class ShareViewController: ShareBaseViewController {
     #if os(iOS)
     override func viewDidLoad() {
         super.viewDidLoad()
-        let host = UIHostingController(rootView: ShareView(model: model, onDone: { [weak self] in self?.finish() }))
+        let host = UIHostingController(rootView: rootView)
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
-        send()
+        read()
     }
     #else
     override func loadView() {
-        view = NSHostingView(rootView: ShareView(model: model, onDone: { [weak self] in self?.finish() }))
+        view = NSHostingView(rootView: rootView)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        send()
+        read()
     }
     #endif
 
-    private func send() {
+    private var rootView: ShareView {
+        ShareView(
+            model: model,
+            onDone: { [weak self] in self?.finish() },
+            onCancel: { [weak self] in self?.cancel() }
+        )
+    }
+
+    private func read() {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
         Task { @MainActor in
-            let text = await SharedItem.text(from: providers)
-            model.outcome = Self.store(text)
+            model.begin(with: await SharedItem.text(from: providers))
         }
     }
-
-    /// Leaves `text` in the inbox; `.noLink` when it holds no http(s) URL the app could open, `.failed`
-    /// when there was nothing to leave or it could not be written.
-    private static func store(_ text: String?) -> ShareModel.Outcome {
-        guard let text, !text.isEmpty else { return .failed }
-        guard SharedItem.mayHoldLink(text) else { return .noLink }
-        guard let inbox = SharedLinkInbox.appGroup() else { return .failed }
-        do {
-            try inbox.write(text: text)
-            return .sent
-        } catch {
-            logger.error("Could not leave the share in the inbox: \(error.localizedDescription, privacy: .public)")
-            return .failed
-        }
-    }
-
-    private static let logger = Logger(subsystem: "works.merc.keryx", category: "ShareExtension")
 
     private func finish() {
+        model.close()
         extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
+    }
+
+    private func cancel() {
+        model.close()
+        extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
 }
 
-/// What the share sheet handed over, as text: a URL's absolute string, or else the shared text (which
-/// the app searches for a URL).
+/// What the share sheet handed over, as text: a URL's absolute string, or else the shared text, in which
+/// the first http(s) URL is the link (`:shared`'s `extractSharedFeedUrl`, as in the app and on Android).
 enum SharedItem {
-    /// Whether `text` can hold a link the app opens: the app takes the first `http://` or `https://`
-    /// URL in it (`:shared`'s `extractSharedFeedUrl`, the same first test), so text with neither is
-    /// not sent at all. The app still drops a share in which it then finds no URL after all.
-    static func mayHoldLink(_ text: String) -> Bool {
-        text.range(of: "https://", options: .caseInsensitive) != nil
-            || text.range(of: "http://", options: .caseInsensitive) != nil
-    }
-
     @MainActor
     static func text(from providers: [NSItemProvider]) async -> String? {
         if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) }),
@@ -115,39 +104,154 @@ enum SharedItem {
 @MainActor
 @Observable
 final class ShareModel {
-    enum Outcome { case sent, noLink, failed }
-    /// `nil` while the shared item is still being read and stored.
-    var outcome: Outcome?
+    /// How the share ended, once it has.
+    enum Outcome {
+        /// The confirmed feeds are in the inbox.
+        case confirmed
+        /// The link was handed to the app as it is ("Check in Keryx").
+        case sentToApp
+        case noLink
+        case failed
+    }
+
+    enum Stage {
+        /// Reading what was shared.
+        case reading
+        /// The Add feed sheet, for `url`, picked out of `sharedText`.
+        case addFeed(url: String, sharedText: String)
+        case done(Outcome)
+    }
+
+    private(set) var stage: Stage = .reading
+    /// Made on first use: a share with no link never starts an HTTP client.
+    @ObservationIgnored private lazy var sdk = ShareExtensionSdk()
+    @ObservationIgnored private var sdkMade = false
+    @ObservationIgnored private let confirmedFeeds = ConfirmedFeeds()
+
+    private static let logger = Logger(subsystem: "works.merc.keryx", category: "ShareExtension")
+
+    func begin(with text: String?) {
+        guard let text, !text.isEmpty else {
+            stage = .done(.failed)
+            return
+        }
+        guard let url = SharedFeedUrlKt.extractSharedFeedUrl(text: text) else {
+            stage = .done(.noLink)
+            return
+        }
+        stage = .addFeed(url: url, sharedText: text)
+    }
+
+    func makeController(initialUrl: String) -> AddFeedController {
+        sdkMade = true
+        return Self.newController(sdk, initialUrl: initialUrl, handingOverTo: confirmedFeeds)
+    }
+
+    /// Kotlin calls the hand-over from its coroutine's thread, so it must be formed outside the main
+    /// actor: a closure formed in a main-actor method inherits the main actor, and Swift traps when it
+    /// is then called from another thread.
+    nonisolated private static func newController(
+        _ sdk: ShareExtensionSdk, initialUrl: String, handingOverTo feeds: ConfirmedFeeds
+    ) -> AddFeedController {
+        sdk.doNewAddFeedController(initialUrl: initialUrl) { feeds.set($0) }
+    }
+
+    /// The Add feed sheet closed on a confirm: leaves the confirmed feeds for the app.
+    func storeConfirmed(sharedText: String) {
+        let urls = confirmedFeeds.get()
+        guard !urls.isEmpty else {
+            stage = .done(.failed)
+            return
+        }
+        stage = .done(store(sharedText, subscribe: urls) ? .confirmed : .failed)
+    }
+
+    /// "Check in Keryx": hands `url` to the app as a link, for its own Add feed sheet.
+    func sendToApp(_ url: String) {
+        stage = .done(store(url, subscribe: nil) ? .sentToApp : .failed)
+    }
+
+    func close() {
+        if sdkMade { sdk.close() }
+    }
+
+    private func store(_ text: String, subscribe: [String]?) -> Bool {
+        guard let inbox = SharedLinkInbox.appGroup() else { return false }
+        do {
+            try inbox.write(text: text, subscribe: subscribe)
+        } catch {
+            Self.logger.error("Could not leave the share in the inbox: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+        SharedLinkInbox.postChanged()
+        return true
+    }
+}
+
+/// The feeds `ShareExtensionSdk` hands over on a confirm. Kotlin calls the hand-over from the
+/// controller's coroutine, whichever thread that resumed on, before `submit()` returns to the sheet,
+/// so it is kept under a lock rather than hopped onto the main actor, where it might land after the
+/// sheet has already asked for it.
+private final class ConfirmedFeeds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [String] = []
+
+    func set(_ urls: [String]) { lock.withLock { self.urls = urls } }
+    func get() -> [String] { lock.withLock { urls } }
 }
 
 struct ShareView: View {
     let model: ShareModel
     let onDone: () -> Void
+    let onCancel: () -> Void
 
     private static func message(for outcome: ShareModel.Outcome) -> String {
         switch outcome {
-        case .sent: L("apple_share_sent")
+        #if os(iOS)
+        case .confirmed: L("apple_share_confirmed_ios")
+        #else
+        case .confirmed: L("apple_share_confirmed_mac")
+        #endif
+        case .sentToApp: L("apple_share_sent")
         case .noLink: L("apple_share_no_link")
         case .failed: L("apple_share_failed")
         }
     }
 
     var body: some View {
+        switch model.stage {
+        case .reading:
+            ProgressView()
+                .padding(24)
+        case .addFeed(let url, let sharedText):
+            AddFeedSheet(
+                makeController: { model.makeController(initialUrl: $0) },
+                // No database here to tell.
+                isSubscribed: { _ in false },
+                initialUrl: url,
+                isPresented: Binding(get: { true }, set: { if !$0 { onCancel() } }),
+                onSubscribed: { model.storeConfirmed(sharedText: sharedText) },
+                previewOnAppear: true,
+                fallback: AddFeedSheet.Fallback(label: L("apple_share_check_in_keryx")) { model.sendToApp($0) }
+            )
+        case .done(let outcome):
+            result(outcome)
+        }
+    }
+
+    private func result(_ outcome: ShareModel.Outcome) -> some View {
         VStack(spacing: 16) {
-            if let outcome = model.outcome {
-                Label(Self.message(for: outcome), systemImage: outcome == .sent ? "checkmark.circle" : "exclamationmark.triangle")
-            } else {
-                ProgressView()
-            }
+            Label(
+                Self.message(for: outcome),
+                systemImage: outcome == .confirmed || outcome == .sentToApp ? "checkmark.circle" : "exclamationmark.triangle"
+            )
             Button(L("apple_settings_done"), action: onDone)
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.outcome == nil)
         }
         .multilineTextAlignment(.center)
         // The result appears on its own, away from where VoiceOver is: read it out, as Mail and
         // Notes' share sheets say what happened.
-        .onChange(of: model.outcome) { _, outcome in
-            guard let outcome else { return }
+        .onAppear {
             AccessibilityNotification.Announcement(Self.message(for: outcome)).post()
         }
         .padding(24)

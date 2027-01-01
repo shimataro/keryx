@@ -459,6 +459,9 @@
     <string name="apple_share_sent">Sent to Keryx. Open Keryx to see it in “Add feed”.</string>
     <string name="apple_share_no_link">There’s no link in this to send. Share the page’s URL instead.</string>
     <string name="apple_share_failed">Couldn’t send this to Keryx. Copy the link, then paste it into “Add feed” in Keryx.</string>
+    <string name="apple_share_confirmed_ios">Subscription confirmed. It’s added to your feeds when you open Keryx.</string>
+    <string name="apple_share_confirmed_mac">Subscription confirmed. It’s added to your feeds in Keryx.</string>
+    <string name="apple_share_check_in_keryx">Check in Keryx</string>
 
     <!-- Apple (SwiftUI) app only — the button that closes the iOS Settings sheet. macOS reaches
          Settings as a window of its own, and Compose's dialog closes through its own controls. -->

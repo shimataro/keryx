@@ -92,7 +92,8 @@ targetTemplates:
       - framework: ../shared/build/XCFrameworks/release/KeryxShared.xcframework
         embed: false
         link: true
-      # "Keryx" in the share sheet / Share menu: leaves what was shared for the app's Add feed sheet.
+      # "Keryx" in the share sheet / Share menu: previews a shared link and leaves the confirmed feeds
+      # (or the link itself) for the app.
       - target: KeryxShare
     info:
       properties:
@@ -223,9 +224,9 @@ targets:
     info:
       path: Generated-Info-MacAppStore.plist
 
-  # The share extension every app build embeds (iOS and both macOS builds). It links nothing of the
-  # app's but the inbox it writes to and the string lookup: no KeryxShared, which an extension's
-  # memory limit has no room for, and no parsing — the app's :shared code picks the URL out.
+  # The share extension every app build embeds (iOS and both macOS builds). It previews the shared link
+  # with the app's own Add feed sheet and KeryxShared's preview (ShareExtensionSdk: an HTTP client, no
+  # database), and leaves what the user confirms in the inbox for the app to subscribe to.
   KeryxShare:
     type: app-extension
     platform: auto
@@ -236,7 +237,17 @@ targets:
           - Generated-Info.plist
       - path: Keryx/Platform/SharedLinkInbox.swift
       - path: Keryx/Platform/Localized.swift
+      - path: Keryx/Home/AddFeedSheet.swift
+      - path: Keryx/Bridge/AddFeedObservable.swift
+      # errorKindMessage, for the sheet's preview errors.
+      - path: Keryx/Home/NotificationMapping.swift
+      # The AddFeedController Sendable conformance the sheet's submit relies on.
+      - path: Keryx/Home/KotlinSendableBridging.swift
       - path: ../composeApp/build/generated/stringCatalog/Localizable.xcstrings
+    dependencies:
+      - framework: ../shared/build/XCFrameworks/release/KeryxShared.xcframework
+        embed: false
+        link: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: works.merc.keryx.share
@@ -245,12 +256,19 @@ targets:
         CODE_SIGN_ENTITLEMENTS: KeryxShare/KeryxShare.entitlements
         ENABLE_HARDENED_RUNTIME[sdk=macosx*]: YES
         LOCALIZED_STRING_SWIFTUI_SUPPORT: NO
+        # As the app's (see the KeryxApp template): the static KeryxShared framework needs SQLite and
+        # its ObjC classes loaded.
+        OTHER_LDFLAGS: "-lsqlite3 -ObjC $(inherited)"
         # Its own profile: Local.xcconfig names the app's in PROVISIONING_PROFILE_SPECIFIER and the
         # extension's here (the packaging scripts write both). Empty for an automatically signed build.
         PROVISIONING_PROFILE_SPECIFIER: "$(SHARE_EXTENSION_PROVISIONING_PROFILE_SPECIFIER)"
     info:
       path: KeryxShare/Generated-Info.plist
       properties:
+        # The preview fetches feeds from servers the user chooses, some only over plain http://, as
+        # the app does (see the app's own NSAppTransportSecurity).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: ShareViewController
@@ -258,11 +276,11 @@ targets:
             NSExtensionActivationRule:
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsText: true
-    # Built before the app that embeds it, and so before the app's own prebuild: it generates the
-    # String Catalog it compiles itself (the XCFramework it does not need).
+    # Built before the app that embeds it, and so before the app's own prebuild: it builds the
+    # XCFramework and the String Catalog it uses itself (the app's prebuild then finds both up to date).
     prebuildScripts:
-      - name: Generate the String Catalog
-        script: "KERYX_STRING_CATALOG_ONLY=1 \"$SRCROOT/Scripts/build-shared.sh\"\n"
+      - name: Build KeryxShared
+        script: "\"$SRCROOT/Scripts/build-shared.sh\"\n"
         basedOnDependencyAnalysis: false
 
   KeryxTests:

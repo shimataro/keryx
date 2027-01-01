@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
 	<!-- The share extension collects nothing and tracks nothing (PRIVACY.md). It compiles the app's
-	     SharedLinkInbox.swift, whose required-reason APIs are declared below, as each bundle needs a
-	     manifest of its own (ITMS-91053 names the extension's binary on its own). -->
+	     SharedLinkInbox.swift and links KeryxShared, whose required-reason APIs are declared below, as
+	     each bundle needs a manifest of its own (ITMS-91053 names the extension's binary on its own). -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
@@ -29,6 +29,16 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>C617.1</string>
+			</array>
+		</dict>
+		<!-- NSFileSystemFreeSize in :shared's FileSystemExtras, linked in with KeryxShared: free space
+		     before writing into the container. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
 			</array>
 		</dict>
 	</array>

@@ -15,24 +15,41 @@ struct AddFeedSheet: View {
     /// Closes the sheet once a submit has subscribed — only if this sheet is still the one presented
     /// (`SidebarDialogState.closeAddFeed(openedAs:)`), since the submit can finish after it was replaced.
     let onSubscribed: () -> Void
+    /// Previews the starting URL as the sheet appears, rather than once the user confirms.
+    let previewOnAppear: Bool
+    /// A button shown only while the preview has failed.
+    let fallback: Fallback?
+
+    /// A way out for a link the sheet could not preview (the share extension's "check it in Keryx").
+    struct Fallback {
+        let label: String
+        /// Called with the URL in the field.
+        let action: (String) -> Void
+    }
 
     @State private var addFeed: AddFeedObservable
+    @State private var previewedOnAppear = false
     @FocusState private var urlFieldFocused: Bool
 
     /// - Parameters:
     ///   - makeController: Makes the sheet's controller for a starting URL (`newAddFeedController`).
     ///   - initialUrl: What the URL field starts with — a link handed in from outside the app, or
-    ///     empty. Not previewed until the user confirms, as if it had been typed.
+    ///     empty. Not previewed until the user confirms, as if it had been typed, unless
+    ///     `previewOnAppear`.
     init(
         makeController: (String) -> AddFeedController,
         isSubscribed: @escaping (String) -> Bool,
         initialUrl: String = "",
         isPresented: Binding<Bool>,
-        onSubscribed: @escaping () -> Void
+        onSubscribed: @escaping () -> Void,
+        previewOnAppear: Bool = false,
+        fallback: Fallback? = nil
     ) {
         self.isSubscribed = isSubscribed
         self._isPresented = isPresented
         self.onSubscribed = onSubscribed
+        self.previewOnAppear = previewOnAppear
+        self.fallback = fallback
         self._addFeed = State(initialValue: AddFeedObservable(controller: makeController(initialUrl)))
     }
 
@@ -75,6 +92,7 @@ struct AddFeedSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await addFeed.startObserving() }
+        .task { previewIfAskedOnAppear() }
         #else
         VStack(alignment: .leading, spacing: 16) {
             Text(L("home_add_feed"))
@@ -100,6 +118,7 @@ struct AddFeedSheet: View {
         .padding()
         .frame(minWidth: 420)
         .task { await addFeed.startObserving() }
+        .task { previewIfAskedOnAppear() }
         #endif
     }
 
@@ -150,6 +169,21 @@ struct AddFeedSheet: View {
                 .font(.caption)
                 .foregroundStyle(.red)
         }
+
+        if let fallback, previewFailed {
+            Button(fallback.label) { fallback.action(addFeed.state.url) }
+        }
+    }
+
+    /// The last preview failed and nothing has replaced it (the error goes once the URL is edited).
+    private var previewFailed: Bool {
+        addFeed.state.error != nil && addFeed.state.preview == nil && addFeed.state.phase == nil
+    }
+
+    private func previewIfAskedOnAppear() {
+        guard previewOnAppear, !previewedOnAppear else { return }
+        previewedOnAppear = true
+        submit()
     }
 
     private var hasMessages: Bool {
