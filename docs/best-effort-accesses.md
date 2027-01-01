@@ -29,6 +29,10 @@ lookup that waited out the whole `busy_timeout` behind another write's lock.
 - The search index's catch-up after a subscription (`FeedRepository.subscribeFeedTracked`'s
   `indexMissing()`). The feed and its articles are already stored, and the next `indexMissing()` indexes
   them; propagating the failure would turn a subscription that worked into an error for the caller.
+- Forgetting which feeds the share extension's applied inbox entries subscribed (`SharedSubscriptionApplier`'s
+  `forgetAppliedExcept`, through `KeryxSdk.forgetSharedSubscriptionsExcept`). A failure leaves those markers for the next
+  run, and they are never read again, since their entries are gone; propagating it would hold back the subscriptions the
+  user confirmed.
 - The Apple SDK's search-index setup (`KeryxSdk.start`'s `createTable()` and `prepareSearchIndex()`). A
   failure leaves search without the missing rows until the next launch or refresh creates and fills the
   table again; propagating it from `start` would keep the whole app from opening.

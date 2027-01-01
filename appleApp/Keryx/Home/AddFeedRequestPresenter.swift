@@ -1,3 +1,4 @@
+import KeryxShared
 import SwiftUI
 
 /// Hosts the Add feed sheet for the whole of Home, and opens it for a link handed in from outside the
@@ -36,7 +37,10 @@ struct AddFeedRequestPresenter: ViewModifier {
                 // Captured per presentation: an older sheet's submit that succeeds late closes nothing.
                 let token = dialogs.addFeedOpenToken
                 AddFeedSheet(
-                    home: home,
+                    makeController: home.makeAddFeedController,
+                    isSubscribed: { [home] url in
+                        AddFeedPreviewResolverKt.addFeedAlreadySubscribed(url: url, subscribedUrls: home.subscribedFeedUrls)
+                    },
                     initialUrl: dialogs.addFeedInitialUrl,
                     isPresented: isAddingFeed,
                     onSubscribed: { dialogs.closeAddFeed(openedAs: token) }

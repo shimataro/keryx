@@ -26,6 +26,9 @@
 - 購読直後の検索インデックスへの追いつき（`FeedRepository.subscribeFeedTracked` の `indexMissing()`）。
   フィードと記事はすでに保存済みで、次の `indexMissing()` が索引に入れる。失敗を伝播させると、成功した
   購読が呼び出し元にはエラーとして見えてしまう。
+- 共有拡張の受信箱で反映済みの項目が購読したフィードの記録を消すこと（`SharedSubscriptionApplier` の
+  `forgetAppliedExcept`。`KeryxSdk.forgetSharedSubscriptionsExcept` を通る）。失敗すると記録は次の実行まで残るが、
+  その項目はもう無いので読まれることはない。失敗を伝播させると、ユーザーが確定した購読が遅れる。
 - Apple SDK の検索インデックスの準備（`KeryxSdk.start` の `createTable()` と `prepareSearchIndex()`）。
   失敗しても、次の起動か更新がテーブルを作り直して補完するまで、検索に欠ける行が出るだけである。
   `start` から伝播させると、アプリ全体が開かなくなってしまう。

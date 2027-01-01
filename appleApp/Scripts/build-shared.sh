@@ -6,10 +6,6 @@ set -eu
 
 REPO_ROOT="$(cd "$SRCROOT/.." && pwd)"
 
-# KERYX_STRING_CATALOG_ONLY=1: only the String Catalog — the share extension's prebuild, which runs
-# before the app's (the app embeds it) and needs no XCFramework.
-string_catalog_only="${KERYX_STRING_CATALOG_ONLY:-}"
-
 # CI builds (or restores from its cache) both outputs before running xcodebuild, and sets this to
 # keep them as they are: a framework restored from the cache has no Gradle task history, so the
 # Gradle run below would relink every Kotlin/Native slice (~10 min) instead of being up-to-date.
@@ -17,10 +13,8 @@ string_catalog_only="${KERYX_STRING_CATALOG_ONLY:-}"
 if [ "${KERYX_SKIP_SHARED_BUILD:-}" = "1" ]; then
     set -- \
         "$REPO_ROOT/composeApp/build/generated/stringCatalog/Localizable.xcstrings" \
-        "$REPO_ROOT/composeApp/build/generated/stringCatalog/InfoPlist.xcstrings"
-    if [ "$string_catalog_only" != "1" ]; then
-        set -- "$@" "$REPO_ROOT/shared/build/XCFrameworks/release/KeryxShared.xcframework"
-    fi
+        "$REPO_ROOT/composeApp/build/generated/stringCatalog/InfoPlist.xcstrings" \
+        "$REPO_ROOT/shared/build/XCFrameworks/release/KeryxShared.xcframework"
     for output in "$@"; do
         if [ ! -e "$output" ]; then
             echo "error: KERYX_SKIP_SHARED_BUILD=1 but $output does not exist. Build it with ./gradlew :shared:assembleKeryxSharedReleaseXCFramework :composeApp:generateStringCatalog first." >&2
@@ -61,10 +55,6 @@ cd "$REPO_ROOT"
 # side; a Kotlin/Native debug framework buys little (LLDB can't meaningfully step into Kotlin
 # bytecode anyway) at the cost of a second, larger artifact to keep in sync, so the project
 # references one fixed XCFramework path from project.yml regardless of configuration.
-if [ "$string_catalog_only" = "1" ]; then
-    ./gradlew --console=plain ":composeApp:generateStringCatalog"
-    exit 0
-fi
 ./gradlew --console=plain \
     ":shared:assembleKeryxSharedReleaseXCFramework" \
     ":composeApp:generateStringCatalog"

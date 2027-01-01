@@ -2,10 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The share extension of every build (iOS, both macOS builds). It reaches no network and no
-	     file of the user's: it only leaves what was shared in the App Group container, for the app
-	     (Keryx/Platform/SharedLinkInbox.swift). -->
+	<!-- The share extension of every build (iOS, both macOS builds). It fetches the shared link to
+	     preview it, as the app's Add feed sheet does (the outgoing connections below), and reaches no
+	     file of the user's: it only leaves what the user confirmed in the App Group container, for the
+	     app (Keryx/Platform/SharedLinkInbox.swift). -->
 	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>

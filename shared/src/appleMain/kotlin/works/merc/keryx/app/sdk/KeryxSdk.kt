@@ -49,7 +49,9 @@ import works.merc.keryx.app.domain.OAuthCallbackParams
 import works.merc.keryx.app.domain.OsNotificationSink
 import works.merc.keryx.app.domain.RefreshCycleRunner
 import works.merc.keryx.app.domain.SettingsRepository
+import works.merc.keryx.app.domain.SharedSubscriptions
 import works.merc.keryx.app.domain.SyncRepository
+import works.merc.keryx.app.domain.SubscribeOutcome
 import works.merc.keryx.app.domain.SyncTrigger
 import works.merc.keryx.app.domain.backgroundUpdateLoop
 import works.merc.keryx.app.domain.parseOAuthUri
@@ -190,6 +192,28 @@ class KeryxSdk private constructor(private val koin: Koin) {
      */
     fun requestAddFeedFromSharedText(text: String) {
         addFeedRequests.requestFromSharedText(text)
+    }
+
+    /**
+     * Subscribes to the feeds the user confirmed in the share extension (`SharedSubscriptionApplier`),
+     * as the inbox entry named [entry], skipping any this entry has already subscribed
+     * ([SharedSubscriptions]). New feeds go at the end of the unfiled group, with no tag: unlike the Add
+     * feed dialog, what the user has selected when they are applied has nothing to do with them. Their
+     * articles are not acknowledged as seen, so any that land in the list on screen count as new arrivals.
+     */
+    @Throws(Exception::class, CancellationException::class)
+    suspend fun subscribeSharedFeeds(entry: String, urls: List<String>): SubscribeOutcome =
+        SharedSubscriptions(koin.get(), koin.get()).subscribe(entry, urls)
+
+    /**
+     * Forgets which feeds the inbox entries other than [entries] subscribed: those are gone from the
+     * inbox, so they are never applied again ([SharedSubscriptions.forgetAllExcept]). Runs on the app's
+     * background scope, like [prepareSearchIndexIfAbsent]: its write transaction can wait for a sync
+     * merge's lock, which a main-actor caller must not wait for on its own thread.
+     */
+    @Throws(Exception::class, CancellationException::class)
+    suspend fun forgetSharedSubscriptionsExcept(entries: List<String>) {
+        koin.get<CoroutineScope>().async { SharedSubscriptions(koin.get(), koin.get()).forgetAllExcept(entries) }.await()
     }
 
     /**

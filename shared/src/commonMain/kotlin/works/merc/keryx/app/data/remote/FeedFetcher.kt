@@ -44,6 +44,19 @@ class FeedFetcher(
     private val temporaryRedirects = setOf(302, 303, 307)
 
     /**
+     * Fetches [url] for the add-feed preview, with no cache validators.
+     *
+     * @param requestTimeoutMillis How long the request may take, tried once; `null` for the read
+     *   timeout setting and its usual retry.
+     */
+    suspend fun fetchForPreview(url: String, requestTimeoutMillis: Long? = null): Result<FetchedFeed> =
+        if (requestTimeoutMillis == null) {
+            fetch(url)
+        } else {
+            fetch(url, requestTimeoutMillis = requestTimeoutMillis, timeoutRetries = 0)
+        }
+
+    /**
      * Fetches [url] as a feed.
      *
      * @param requestTimeoutMillis How long each request may take; `null` for the read timeout setting.

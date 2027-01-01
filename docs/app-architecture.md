@@ -335,7 +335,7 @@ Examples in the code today:
 | Copy article URL (Compose) | `ui/home/ArticleUrlCopier.kt`'s `ArticleUrlCopier.copy` — clipboard, the reader's ✓ pulse and Android's snackbar | The reader's copy button, ⌘/Ctrl+Shift+C, the menu bar and the article row's context menu |
 | Share an article (Compose, Android) | `ui/home/ArticleSharer.kt`'s `ArticleSharer` — `canShare` / `share`, both on `:shared`'s `canShareArticleUrl`, the latter calling the `platform/ShareSheet` expect (Android: `Intent.createChooser` around `ACTION_SEND`). `rememberArticleSharer` returns `null` where `platformSupportsShare` is `false` (desktop), which leaves every route out | The reader's share button and the article row's long-press menu |
 | Swipe an article row | `presentation/home/ArticleSwipeActions.kt`'s `articleSwipeLeadingAction` / `articleSwipeTrailingAction` (which action each edge shows) and `HomeViewModel.performSwipeAction` (which runs it through `setRead` / `setStarred`) | iOS's `.swipeActions` and macOS's table row actions (both through `ArticleSwipeActionStyle`), and Android's `articleRowSwipe` with its TalkBack custom actions |
-| Pre-fill Add feed from outside the app | `:shared`'s `presentation/home/AddFeedRequests.kt` (`requestFromSharedText` / `requestFromFeedLink`; latched until Home shows, each request with an id of its own so the same URL asked for again still reopens the dialog, released by Home alone — Compose's `AddFeedRequestOpener` in `HomeScreen`, SwiftUI's `AddFeedRequestPresenter`, which also waits while another sheet, popover or alert is up), `presentation/home/SharedFeedUrl.kt` (`extractSharedFeedUrl` picks the URL out of shared text, `feedSchemeUrl` out of a `feed:`/`feeds:` link) and `presentation/home/IncomingLink.kt` (`isFeedLinkScheme`, and `incomingLinkRoute`, which tells Android's `MainActivity` whether an intent is a share, a `feed:` link, a replay from the recents list, or something else such as an OPML file) | A link shared to Keryx from another Android app and a `feed:` link opened on Android (`AndroidSharedLink.kt`); on Apple, a link shared through the `KeryxShare` extension (left in `SharedLinkInbox`, handed over by `AppModel.takeSharedLinks` through `KeryxSdk.requestAddFeedFromSharedText`) and a `feed:` link from `onOpenURL` (`KeryxSdk.requestAddFeedFromFeedUrl`) |
+| Pre-fill Add feed from outside the app | `:shared`'s `presentation/home/AddFeedRequests.kt` (`requestFromSharedText` / `requestFromFeedLink`; latched until Home shows, each request with an id of its own so the same URL asked for again still reopens the dialog, released by Home alone — Compose's `AddFeedRequestOpener` in `HomeScreen`, SwiftUI's `AddFeedRequestPresenter`, which also waits while another sheet, popover or alert is up), `presentation/home/SharedFeedUrl.kt` (`extractSharedFeedUrl` picks the URL out of shared text, `feedSchemeUrl` out of a `feed:`/`feeds:` link) and `presentation/home/IncomingLink.kt` (`isFeedLinkScheme`, and `incomingLinkRoute`, which tells Android's `MainActivity` whether an intent is a share, a `feed:` link, a replay from the recents list, or something else such as an OPML file) | A link shared to Keryx from another Android app and a `feed:` link opened on Android (`AndroidSharedLink.kt`); on Apple, a link handed over by the `KeryxShare` extension (left in `SharedLinkInbox`, handed over by `AppModel.takeSharedLinks` through `KeryxSdk.requestAddFeedFromSharedText`; a subscription confirmed in the extension goes instead through `App/SharedSubscriptionApplier.swift` and `KeryxSdk.subscribeSharedFeeds`, and back to this route as a link should it fail) and a `feed:` link from `onOpenURL` (`KeryxSdk.requestAddFeedFromFeedUrl`) |
 
 **Adding a route to an existing action** means calling its existing handler/predicate. If no shared
 one exists yet — the action's logic still sits inside one route — extract it first, move the other
@@ -2113,7 +2113,7 @@ override, stays out of the template. Both embed `KeryxShare`, the share extensio
 ```text
 appleApp/
   project.yml                 XcodeGen's source of truth
-  Scripts/                    build-shared.sh (prebuild: the XCFramework and the string catalog), verify-store-requirements.sh
+  Scripts/                    build-shared.sh (prebuild of the app and the extension: the XCFramework and the string catalog), verify-store-requirements.sh
   Config/                     Shared.xcconfig (includes ../Local.xcconfig, which is gitignored)
   Keryx/
     App/                      KeryxApp, AppModel (owns KeryxSdk), StartupGate, the startup waiting and failure views
@@ -2123,12 +2123,12 @@ appleApp/
     Platform/                 L()/LF() string lookup, OAuth session, background refresh, badges, VoiceOver
     Update/                   the Sparkle updater (macOS)
     Resources/                assets, app icon, PrivacyInfo.xcprivacy
-  KeryxShare/                 the share extension: ShareViewController, its entitlements and PrivacyInfo.xcprivacy
+  KeryxShare/                 the share extension: ShareViewController (the app's Add feed sheet on ShareExtensionSdk), its entitlements and PrivacyInfo.xcprivacy
   KeryxTests/                 Swift Testing, a standalone (non-hosted) bundle
 ```
 
 - **Consuming `:shared`**: `project.yml`'s `dependencies:` links the prebuilt
-  `KeryxShared.xcframework` (`embed: false, link: true` — appropriate for a *static* framework,
+  `KeryxShared.xcframework` into the app and the share extension (`embed: false, link: true` — appropriate for a *static* framework,
   which has nothing to embed at runtime). This is XcodeGen's native framework-dependency mechanism,
   not `FRAMEWORK_SEARCH_PATHS`/`OTHER_LDFLAGS -framework` (which only resolves a bare `.framework`
   bundle, not an `.xcframework`'s per-platform slices) and not Kotlin/Native's
@@ -2154,11 +2154,19 @@ appleApp/
   `CODE_SIGNING_ALLOWED=NO` instead — this compiles and links but never codesigns, so it verifies
   the build only, not a runnable sandboxed app (see `docs/testing.md`).
 - **Links sent to Keryx.** `KeryxShare` (`works.merc.keryx.share`, a `com.apple.share-services`
-  extension) takes a shared web URL, or else shared text, and leaves it as it is in an inbox in the App
-  Group container (`group.works.merc.keryx`, which app and extension both carry):
-  `Keryx/Platform/SharedLinkInbox.swift`, the one file the extension shares with the app besides the
-  `L()` lookup. It links no `KeryxShared` (an extension's memory limit has no room for it) and parses
-  nothing: the app's `:shared` code picks the URL out, as for Android's share. Each share is one file,
+  extension) takes a shared web URL, or else shared text, picks the URL out (`extractSharedFeedUrl`, as the app does for
+  Android's share) and shows the app's own `Home/AddFeedSheet.swift` (with `Bridge/AddFeedObservable.swift`,
+  `Home/NotificationMapping.swift` and `Home/KotlinSendableBridging.swift`), previewing as it appears. It links
+  `KeryxShared` but starts none of the app: `sdk/ShareExtensionSdk.kt` builds an `AddFeedController` on
+  `domain/AddFeedPreviewer` and `FeedFetcher.fetchForPreview` — the preview the app's `AddFeedPreviewResolver` delegates
+  to — with no Koin, database or sync (about 65 MB in a Debug build on the Simulator, against an iOS share extension's
+  limit of about 120 MB). A confirm hands the chosen URLs to Swift with the address they were previewed from (`onConfirmed`, fed by
+  `AddFeedController`'s `beforeSubscribe` from the state subscribing started in, with `https://` added to one typed with
+  no scheme, since the app opens only an http(s) link; `submit()` then reports success), which
+  leaves them, with that address, in an inbox in the App Group container (`group.works.merc.keryx`, which app and
+  extension both carry) as a *confirmed subscription*; when the preview fails, "Send to Keryx" leaves the URL there as
+  a *link* instead. Either way it then posts the Darwin notification `group.works.merc.keryx.sharedLinks` (a sandboxed
+  process may post only names under its App Group). The inbox is `Keryx/Platform/SharedLinkInbox.swift`. Each share is one file,
   written under a hidden name and renamed into `Inbox/`. The app claims files by renaming them into
   `Claimed/`, so a share written while it reads is taken whole or left for the next claim, never lost or
   taken twice; it shows the latest — by a sequence number each share takes under an exclusive `flock` in
@@ -2178,9 +2186,35 @@ appleApp/
   front period (counted by `AppModel.leftFront`) never replaces a `feed:` link, whichever arrived first. A `feed:` link that names no feed (`feedSchemeUrl` finds none) is dropped before the slot, so it never sets a share aside. The "Add feed" sheet hangs on `HomeView`,
   not the sidebar, so it opens at a compact width with the reader showing; every route opens it through
   `SidebarDialogState.openAddFeed`, which, like Compose's `HomeScreen`, keeps what was typed on a plain
-  open and starts afresh for a link. The extension is built before the app that embeds it, so its own
-  prebuild generates the String Catalog it compiles (`build-shared.sh` with
-  `KERYX_STRING_CATALOG_ONLY=1`). Signing it takes a profile of its own — see `docs/build.md`.
+  open and starts afresh for a link.
+
+  A confirmed subscription (`Entry.subscribe`) is never shown as a link: `claimLatest` passes it over, before the delivered
+  mark or the has-a-link check could drop it. `App/SharedSubscriptionApplier.swift` claims them all (`claimSubscriptions`,
+  in sequence order) and subscribes each through `KeryxSdk.subscribeSharedFeeds` (`domain/SharedSubscriptions.kt`:
+  at the end of the feeds in no folder, in order, no tag, no new-article acknowledgement). It runs when the app comes to the front
+  (beside `takeSharedLinks`, which does not wait for it), on the Darwin notification (`Platform/SharedLinkInboxObserver.swift`;
+  macOS hears it in the background too, iOS only while running), when Setup completes, and before iOS's background
+  refresh — each only once the SDK has started (`sdkStartup`, since a background launch starts no Home) and Setup is
+  done. One run at a time: a call during a run starts one more after it, so an entry is never subscribed twice at once.
+  A subscribed entry is discarded (`markApplied`: recorded as delivered and deleted, without raising the delivered mark,
+  which would drop an older link still waiting behind Setup). A failed one, except in the background refresh (and, on iOS, a
+  run the Darwin notification starts while the app is not in front), is written
+  back as a link under a new sequence — its own is at or below the mark once a newer link has been delivered, and would
+  be dropped — then discarded, and `takeSharedLinks` runs again if the app is in front, so the sheet opens at once; in
+  those runs, or when the subscribe is cancelled, it stays for the next run. It is written back only while no link waits
+  to be shown — in the inbox (`hasWaitingLink`) or on its way to the sheet (`AddFeedLinkDelivery.holdsUntakenLink`) —
+  since only the latest link is shown and it would replace that one; otherwise it too stays, and is tried again, for a
+  later run, so of several failures one opens the sheet at a time. An app that ends between
+  subscribing and discarding applies the entry again, so each feed it subscribes leaves a marker,
+  `shared_subscribed:<entry>|<url>` in `sync_state`, written in the subscription's own transaction
+  (`FeedRepository.subscribeFeedTracked`'s `appliedMarker`, first in the transaction): a URL with its marker is skipped,
+  so a feed unsubscribed in between, here or by a sync, stays unsubscribed. The markers of entries no longer in the
+  inbox are deleted at the start of each run (`KeryxSdk.forgetSharedSubscriptionsExcept`).
+
+  The extension is built before the app that embeds it, so its own prebuild runs `build-shared.sh` as the app's does.
+  It carries the network client entitlement (macOS's sandbox), the app's ATS keys, and DiskSpace (`E174.1`) in its
+  privacy manifest for `KeryxShared`'s free-space check; `verify-store-requirements.sh` checks the last two. Signing it
+  takes a profile of its own — see `docs/build.md`.
 - **Where About lives.** macOS shows it as the app menu's About window (`App/AboutView.swift`); iOS has
   no such menu, so Settings carries an About row (`Settings/AboutSettingsPage.swift`) — the version plus
   the website, project page, contact, terms, privacy policy and licenses links, which App Review

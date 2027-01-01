@@ -532,6 +532,13 @@ const val ARTICLE_CONTENT_CACHE_LIMIT = 8
 // --- sync_state keys ---
 const val SYNC_STATE_LAST_SYNCED_AT = "last_synced_at"
 
+/**
+ * Prefix of the keys recording that a feed confirmed in the Apple share extension is subscribed:
+ * `shared_subscribed:<inbox entry file name>|<url>` ([works.merc.keryx.app.domain.SharedSubscriptions]).
+ * Device-local, and kept across a disconnect (not a `ks_` key).
+ */
+const val SYNC_STATE_SHARED_SUBSCRIBED_PREFIX = "shared_subscribed:"
+
 /** This device's sync identity in the current generation (a lowercase UUID). */
 const val SYNC_STATE_KS_DEVICE_ID = "ks_device_id"
 

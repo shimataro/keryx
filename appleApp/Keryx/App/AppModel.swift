@@ -55,6 +55,21 @@ final class AppModel {
 
     init() {
         start()
+        if sharedLinkInbox != nil {
+            sharedLinkObserver = SharedLinkInboxObserver { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    #if os(iOS)
+                    // A notification heard during a background refresh leaves a failure for a later run,
+                    // as the refresh's own run does, rather than turning it into a link.
+                    let fallbackOnFailure = self.isInForeground
+                    #else
+                    let fallbackOnFailure = true
+                    #endif
+                    await self.applySharedSubscriptions(fallbackOnFailure: fallbackOnFailure)
+                }
+            }
+        }
     }
 
     /// The theme to show: the saved one until the preferences exist.
@@ -91,12 +106,16 @@ final class AppModel {
     }
 
     /// Tries a failed start again — only Home's preparation, if the SDK itself had started. Does nothing
-    /// while one is running, however often it is asked.
+    /// while one is running, however often it is asked. When the SDK itself is started again, what was
+    /// confirmed in the share extension meanwhile is applied once it has started: every chance to apply
+    /// it while the start had failed gave up, and the app, in front, may see no other chance for long.
     func retryStart() {
         guard startup.retry() else { return }
-        _ = sdkStartup.retry()
+        let retriesSdk = sdkStartup.retry()
         startupFailure = nil
         start()
+        // Waits for this start (`canApply`), and does nothing should it fail again.
+        if retriesSdk { Task { await applySharedSubscriptions(fallbackOnFailure: true) } }
     }
 
     private func adopt(_ sdk: KeryxSdk) {
@@ -172,6 +191,40 @@ final class AppModel {
         markDelivered: { [weak self] claim in self?.sharedLinkInbox?.markDelivered(claim) },
         holdsFeedLink: { SharedFeedUrlKt.feedSchemeUrl(uri: $0) != nil }
     )
+
+    /// Applies the subscriptions confirmed in the share extension (`SharedSubscriptionApplier`), once the
+    /// SDK has started and Setup is done; `nil` without the App Group. Built on first use, so an app that
+    /// never has one waiting starts no observer.
+    @ObservationIgnored private lazy var sharedSubscriptions: SharedSubscriptionApplier? = sharedLinkInbox.map { inbox in
+        SharedSubscriptionApplier(
+            inbox: inbox,
+            canApply: { [weak self] in
+                guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return false }
+                return sdk.settingsRepository.isSetupComplete()
+            },
+            linkOnItsWay: { [weak self] in self?.addFeedLinks.holdsUntakenLink ?? false },
+            forgetAppliedExcept: { [weak self] entries in
+                guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return }
+                try await sdk.forgetSharedSubscriptionsExcept(entries: entries)
+            },
+            subscribe: { [weak self] claim in
+                guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return false }
+                let outcome = try await sdk.subscribeSharedFeeds(entry: claim.fileName, urls: claim.urls)
+                return outcome.failCount == 0 && Int(outcome.successCount) == claim.urls.count
+            }
+        )
+    }
+    /// Applies what the extension confirms while the app runs (on iOS, only while not suspended).
+    @ObservationIgnored private var sharedLinkObserver: SharedLinkInboxObserver?
+
+    /// Subscribes to what was confirmed in the share extension (`SharedSubscriptionApplier.apply`). A
+    /// failure written back as a link opens the Add feed sheet at once when the app is in front, or the
+    /// next time it comes there.
+    func applySharedSubscriptions(fallbackOnFailure: Bool) async {
+        guard let applier = sharedSubscriptions else { return }
+        guard await applier.apply(fallbackOnFailure: fallbackOnFailure), isInForeground else { return }
+        takeSharedLinks()
+    }
 
     /// Takes what was shared to Keryx through the share extension since the last look, and opens the
     /// latest in the Add feed sheet once the SDK has started (see `SharedLinkInbox`). Called whenever
@@ -313,6 +366,9 @@ final class AppModel {
             refreshIntervalMinutes: preferences?.refreshIntervalMinutes ?? savedSettings.refreshIntervalMinutes
         )
         guard let sdk = await sdkStartup.valueUnlessFailed() else { return }
+        // Before the refresh, so the feeds are refreshed with the rest. A failure (offline, say) stays
+        // for the next time the app comes to the front, rather than opening the Add feed sheet then.
+        await applySharedSubscriptions(fallbackOnFailure: false)
         guard let unread = try? await sdk.runBackgroundRefresh() else { return }
         updateAppIconBadge(unreadCount: unread.int64Value)
     }
@@ -320,6 +376,8 @@ final class AppModel {
 
     func completeSetup() {
         needsSetup = false
+        // What was confirmed during Setup waited for it; the app is in front, so apply it now.
+        Task { await applySharedSubscriptions(fallbackOnFailure: true) }
     }
 
     /// Asks Settings ▸ Data to import an `.opml` document the app was opened with (`onOpenURL`) —

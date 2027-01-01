@@ -316,7 +316,7 @@ Play 開発者サービスの無い端末とまったく同じ状態で、UI は
 | 記事 URL のコピー（Compose） | `ui/home/ArticleUrlCopier.kt` の `ArticleUrlCopier.copy`（クリップボード、リーダーの ✓ の pulse、Android のスナックバー） | リーダーのコピーボタン、⌘/Ctrl+Shift+C、メニューバー、記事行のコンテキストメニュー |
 | 記事の共有（Compose、Android） | `ui/home/ArticleSharer.kt` の `ArticleSharer`（`canShare` / `share`。どちらも `:shared` の `canShareArticleUrl` に従い、後者は `platform/ShareSheet` の expect を呼ぶ。Android は `ACTION_SEND` を `Intent.createChooser` で包む）。`platformSupportsShare` が `false` のプラットフォーム（デスクトップ）では `rememberArticleSharer` が `null` を返し、どの経路も表示しない | リーダーの共有ボタン、記事行の長押しメニュー |
 | 記事行のスワイプ | `presentation/home/ArticleSwipeActions.kt` の `articleSwipeLeadingAction` / `articleSwipeTrailingAction`（各辺に出す操作）と `HomeViewModel.performSwipeAction`（`setRead` / `setStarred` で実行する） | iOS の `.swipeActions` と macOS のテーブルの行アクション（どちらも `ArticleSwipeActionStyle` 経由）、Android の `articleRowSwipe` と TalkBack のカスタムアクション |
-| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`requestFromSharedText` / `requestFromFeedLink`。Home が表示されるまで保留する。要求ごとに専用の id を持つので、同じ URL をもう一度要求してもダイアログを開き直す。Home だけが取り出す——Compose の `HomeScreen` の `AddFeedRequestOpener` と SwiftUI の `AddFeedRequestPresenter`。後者はほかのシート、ポップオーバー、アラートの表示中も待つ）、`presentation/home/SharedFeedUrl.kt`（`extractSharedFeedUrl` が共有テキストから、`feedSchemeUrl` が `feed:`/`feeds:` リンクから URL を取り出す）と `presentation/home/IncomingLink.kt`（`isFeedLinkScheme` と、Android の `MainActivity` に、インテントが共有か、`feed:` リンクか、履歴からの再起動か、OPML ファイルのようなそれ以外かを伝える `incomingLinkRoute`） | 他の Android アプリから Keryx へ共有されたリンクと、Android で開いた `feed:` リンク（`AndroidSharedLink.kt`）。Apple では、`KeryxShare` 拡張で共有されたリンク（`SharedLinkInbox` に置かれ、`AppModel.takeSharedLinks` が `KeryxSdk.requestAddFeedFromSharedText` で渡す）と、`onOpenURL` に届いた `feed:` リンク（`KeryxSdk.requestAddFeedFromFeedUrl`） |
+| アプリ外からのフィード追加の入力済み表示 | `:shared` の `presentation/home/AddFeedRequests.kt`（`requestFromSharedText` / `requestFromFeedLink`。Home が表示されるまで保留する。要求ごとに専用の id を持つので、同じ URL をもう一度要求してもダイアログを開き直す。Home だけが取り出す——Compose の `HomeScreen` の `AddFeedRequestOpener` と SwiftUI の `AddFeedRequestPresenter`。後者はほかのシート、ポップオーバー、アラートの表示中も待つ）、`presentation/home/SharedFeedUrl.kt`（`extractSharedFeedUrl` が共有テキストから、`feedSchemeUrl` が `feed:`/`feeds:` リンクから URL を取り出す）と `presentation/home/IncomingLink.kt`（`isFeedLinkScheme` と、Android の `MainActivity` に、インテントが共有か、`feed:` リンクか、履歴からの再起動か、OPML ファイルのようなそれ以外かを伝える `incomingLinkRoute`） | 他の Android アプリから Keryx へ共有されたリンクと、Android で開いた `feed:` リンク（`AndroidSharedLink.kt`）。Apple では、`KeryxShare` 拡張が渡したリンク（`SharedLinkInbox` に置かれ、`AppModel.takeSharedLinks` が `KeryxSdk.requestAddFeedFromSharedText` で渡す。拡張で確定した購読は代わりに `App/SharedSubscriptionApplier.swift` と `KeryxSdk.subscribeSharedFeeds` を通り、失敗したときはリンクとしてこの経路に戻る）と、`onOpenURL` に届いた `feed:` リンク（`KeryxSdk.requestAddFeedFromFeedUrl`） |
 
 **既存の操作に経路を足す**ときは、既存のハンドラ/述語を呼ぶ。共通のものがまだない（操作の処理が 1 つの経路の中に
 ある）場合は、先にそれを切り出して他の経路をそこへ移し、それから新しい経路を足す。
@@ -2015,7 +2015,7 @@ App Store ビルドへ渡ってはならない設定は、テンプレートに�
 ```text
 appleApp/
   project.yml                 XcodeGen の信頼できる唯一の情報源
-  Scripts/                    build-shared.sh（ビルド前処理: XCFramework と文字列カタログ）、verify-store-requirements.sh
+  Scripts/                    build-shared.sh（アプリと拡張のビルド前処理: XCFramework と文字列カタログ）、verify-store-requirements.sh
   Config/                     Shared.xcconfig（Git 管理外の ../Local.xcconfig を取り込む）
   Keryx/
     App/                      KeryxApp、AppModel（KeryxSdk を持つ）、StartupGate、起動中と起動失敗の画面
@@ -2025,12 +2025,12 @@ appleApp/
     Platform/                 L()/LF() による文字列の取得、OAuth セッション、バックグラウンド更新、バッジ、VoiceOver
     Update/                   Sparkle によるアップデート（macOS）
     Resources/                アセット、アプリアイコン、PrivacyInfo.xcprivacy
-  KeryxShare/                 共有拡張: ShareViewController と、そのエンタイトルメントと PrivacyInfo.xcprivacy
+  KeryxShare/                 共有拡張: ShareViewController（ShareExtensionSdk の上でアプリの「フィードを追加」シートを表示）と、そのエンタイトルメントと PrivacyInfo.xcprivacy
   KeryxTests/                 Swift Testing。単独（non-hosted）のバンドル
 ```
 
 - **`:shared` の取り込み**：`project.yml` の `dependencies:` が、あらかじめビルドした
-  `KeryxShared.xcframework` をリンクする（`embed: false, link: true`——静的フレームワークには実行時に
+  `KeryxShared.xcframework` をアプリと共有拡張にリンクする（`embed: false, link: true`——静的フレームワークには実行時に
   埋め込むものが無いため、これが適切）。これは XcodeGen 本来のフレームワーク依存の仕組みであり、
   `FRAMEWORK_SEARCH_PATHS`/`OTHER_LDFLAGS -framework`（`.framework` バンドル単体しか解決できず、
   `.xcframework` のプラットフォームごとのスライスは解決できない）でも、Kotlin/Native の
@@ -2057,10 +2057,19 @@ appleApp/
   ビルドが通ることだけを確認し、実行可能なサンドボックスアプリまでは確認しない（`docs/testing.ja.md`
   参照）。
 - **Keryx へ送られたリンク。** `KeryxShare`（`works.merc.keryx.share`。`com.apple.share-services` の拡張）は、
-  共有された Web の URL か、無ければ共有テキストを受け取り、そのまま App Group コンテナ（`group.works.merc.keryx`。
-  アプリと拡張の両方が持つ）の受信箱に置く。受信箱は `Keryx/Platform/SharedLinkInbox.swift` で、拡張がアプリと共有する
-  ファイルは `L()` による文字列の取得のほかにはこれだけである。`KeryxShared` はリンクせず（拡張のメモリ上限に収まらない）、
-  何も解釈しない。URL は、Android の共有と同じくアプリの `:shared` のコードが取り出す。共有 1 回につき 1 ファイルを
+  共有された Web の URL か、無ければ共有テキストを受け取り、URL を取り出して（`extractSharedFeedUrl`。アプリが Android の
+  共有に使うものと同じ）、アプリの `Home/AddFeedSheet.swift` を表示し（`Bridge/AddFeedObservable.swift`、
+  `Home/NotificationMapping.swift`、`Home/KotlinSendableBridging.swift` も使う）、表示と同時にプレビューする。
+  `KeryxShared` をリンクするが、アプリの仕組みは何も起動しない。`sdk/ShareExtensionSdk.kt` が、`domain/AddFeedPreviewer` と
+  `FeedFetcher.fetchForPreview`（アプリの `AddFeedPreviewResolver` が処理を委ねるプレビュー）の上に `AddFeedController` を作り、
+  Koin もデータベースも同期も使わない（シミュレーター上の Debug ビルドで約 65 MB。iOS の共有拡張の上限は約 120 MB）。
+  確定すると、選んだ URL を、それをプレビューしたアドレスとともに Swift に渡し（`onConfirmed`。アドレスは、購読を始めた時点の
+  状態から `AddFeedController` の `beforeSubscribe` が渡す。スキームなしで入力されたものには `https://` を付ける。アプリが開くのは
+  http(s) のリンクだけのため。そのあと `submit()` は成功を返す）、Swift がそれをそのアドレスと
+  ともに *確定済みの購読* として App Group コンテナ（`group.works.merc.keryx`。アプリと拡張の両方が持つ）の受信箱に置く。
+  プレビューに失敗したときは、「Keryx に送る」が URL を *リンク* として置く。どちらの場合も、そのあと Darwin 通知
+  `group.works.merc.keryx.sharedLinks` を送る（サンドボックス内のプロセスが送れるのは App Group の名前で始まる通知だけ）。
+  受信箱は `Keryx/Platform/SharedLinkInbox.swift` である。共有 1 回につき 1 ファイルを
   隠し名で書いてから `Inbox/` へ rename する。アプリはファイルを `Claimed/` へ rename して取得するので、読んでいる間に
   書かれた共有は丸ごと取得されるか次回の取得に残り、失われることも二重に取得されることもない。表示するのは
   最新のもので、それより古いものも一緒に処理する。最新かどうかは、時計（戻されることがある）ではなく、各共有がコンテナ内の
@@ -2078,9 +2087,34 @@ appleApp/
   （土台の `App/DeliveryAfterStart.swift` が、アプリの起動を待って最新の値を 1 回だけ渡す）。新しいリンクが古いものを
   置き換えるが、同じ前面の期間（`AppModel.leftFront` で数える）に取得した共有は、届いた順によらず `feed:` リンクを置き換えない。フィードを指さない `feed:` リンク（`feedSchemeUrl` が何も見つけない）は受け渡し口に入る前に捨てるので、共有を脇へ退けることはない。「フィードを追加」シートはサイドバーではなく `HomeView` に付けて
   あり、コンパクト幅でリーダーを表示中でも開ける。どの経路も `SidebarDialogState.openAddFeed` で開き、Compose の
-  `HomeScreen` と同じく、URL なしで開くときは入力中の内容を残し、リンクを渡すときは作り直す。拡張は、それを組み込む
-  アプリより先にビルドされるので、自分のビルド前処理で、自分がコンパイルする文字列カタログを生成する
-  （`build-shared.sh` に `KERYX_STRING_CATALOG_ONLY=1`）。拡張の署名には専用の Profile が要る（`docs/build.ja.md` 参照）。
+  `HomeScreen` と同じく、URL なしで開くときは入力中の内容を残し、リンクを渡すときは作り直す。
+
+  確定済みの購読（`Entry.subscribe`）は、リンクとしては表示しない。`claimLatest` は、処理済みの印やリンクの有無で
+  捨てる判定よりも前に、これを飛ばす。`App/SharedSubscriptionApplier.swift` がそれらをすべて取得し（`claimSubscriptions`。
+  連番の順）、1 件ずつ `KeryxSdk.subscribeSharedFeeds`（`domain/SharedSubscriptions.kt`。「フォルダーなし」の末尾に順番どおり、
+  タグなし、新着記事の確認済み処理なし）で購読する。動くのは、アプリが前面に出たとき（`takeSharedLinks` と並んで。
+  `takeSharedLinks` はこれを待たない）、Darwin 通知を受けたとき（`Platform/SharedLinkInboxObserver.swift`。macOS では裏に
+  いても届き、iOS では起動中だけ）、セットアップが終わったとき、iOS のバックグラウンド更新の前で、どれも SDK の起動
+  （バックグラウンドの起動では Home が動かないので `sdkStartup`）とセットアップの完了を待ってからである。同時に走るのは
+  1 つだけで、処理中に呼ばれたら、終わったあともう一度走る。なので同じ項目を同時に二重に購読しない。購読できた項目は
+  捨てる（`markApplied`。処理済みとして記録して削除するが、処理済みの印は上げない。上げると、セットアップを待っている
+  古いリンクを捨ててしまう）。失敗した項目は、バックグラウンド更新のとき（と、iOS でアプリが前面にいないときに
+  Darwin 通知で始めた実行）以外は、新しい連番でリンクとして書き戻してから
+  捨て、アプリが前面にいれば `takeSharedLinks` をもう一度呼んで、その場でシートを開く（元の連番は、新しいリンクが処理済みに
+  なると印以下になり、捨てられてしまう）。それらの実行や、購読が取り消されたときは、次の機会まで残す。
+  書き戻すのは、表示を待つリンクがないとき（受信箱の `hasWaitingLink`、シートへ向かう途中の
+  `AddFeedLinkDelivery.holdsUntakenLink`）だけである。表示するのは最新のリンクだけなので、書き戻すとそれを置き換えてしまう。
+  リンクが待っていれば、その項目も残して次の機会にもう一度試す。そのため、複数が失敗しても、シートを開くのは一度に 1 件である。
+  購読してから捨てるまでの間にアプリが終了すると、同じ項目をもう一度反映する。そのため、購読したフィードごとに印
+  （`sync_state` の `shared_subscribed:<項目>|<URL>`）を、購読と同じトランザクションの最初に書く
+  （`FeedRepository.subscribeFeedTracked` の `appliedMarker`）。印のある URL は飛ばすので、その間にこの端末や同期で
+  購読を解除したフィードは、解除されたまま残る。受信箱にもう無い項目の印は、実行のたびに最初に消す
+  （`KeryxSdk.forgetSharedSubscriptionsExcept`）。
+
+  拡張は、それを組み込むアプリより先にビルドされるので、アプリと同じく自分のビルド前処理で `build-shared.sh` を動かす。
+  拡張は、ネットワーククライアントのエンタイトルメント（macOS のサンドボックス）、アプリと同じ ATS のキー、
+  `KeryxShared` の空き容量の確認のためのプライバシーマニフェストの DiskSpace（`E174.1`）を持つ。後の 2 つは
+  `verify-store-requirements.sh` が確かめる。拡張の署名には専用の Profile が要る（`docs/build.ja.md` 参照）。
 - **About の置き場所。** macOS はアプリメニューの About ウィンドウ（`App/AboutView.swift`）で表示する。iOS には
   そのメニューがないので、設定に About の行（`Settings/AboutSettingsPage.swift`）を置く——バージョンと、Web サイト・
   プロジェクトページ・連絡先・利用規約・プライバシーポリシー・ライセンスへのリンク（App Review はアプリ内から

@@ -132,10 +132,11 @@ else
     else
         appex_manifest="$appex/PrivacyInfo.xcprivacy"
     fi
-    # Its own binary compiles SharedLinkInbox.swift.
+    # Its own binary compiles SharedLinkInbox.swift and links KeryxShared, as the app's does.
     check_manifest "$appex_manifest" "share extension" <<'EXPECTED'
 NSPrivacyAccessedAPICategoryUserDefaults CA92.1
 NSPrivacyAccessedAPICategoryFileTimestamp C617.1
+NSPrivacyAccessedAPICategoryDiskSpace E174.1
 EXPECTED
     [ "$(read_raw "$appex_info" CFBundleIdentifier)" = "works.merc.keryx.share" ] ||
         fail "$platform: the share extension's bundle identifier must be works.merc.keryx.share"
@@ -144,6 +145,13 @@ EXPECTED
     for key in CFBundleShortVersionString CFBundleVersion; do
         [ "$(read_raw "$appex_info" "$key")" = "$(read_raw "$info" "$key")" ] ||
             fail "$platform: the share extension's $key differs from the app's"
+    done
+    # It previews feeds as the app fetches them, plain http:// included: the same ATS keys as above.
+    [ "$(read_raw "$appex_info" NSAppTransportSecurity.NSAllowsArbitraryLoads)" = "true" ] ||
+        fail "$platform: the share extension's NSAppTransportSecurity.NSAllowsArbitraryLoads must be true"
+    for key in NSAllowsArbitraryLoadsInWebContent NSAllowsArbitraryLoadsForMedia NSAllowsLocalNetworking; do
+        [ -z "$(read_raw "$appex_info" "NSAppTransportSecurity.$key")" ] ||
+            fail "$platform: the share extension's NSAppTransportSecurity.$key must not be set"
     done
 fi
 

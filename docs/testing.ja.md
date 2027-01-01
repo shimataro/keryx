@@ -107,6 +107,15 @@
   読み取りの失敗は `readItem` で両方向に強制する：失敗した新しい共有は次の取得で取得され、失敗した古い共有は、新しい
   共有が処理済みになった後で捨てられる——処理済みの印を書けないときも同じで、連番のファイルが失われた後でも新しい
   共有は取得される。
+  `SharedLinkInboxTests` は、確定済みの購読が共有の順にリンクとは別に取得され、処理済みの印で捨てられず、反映した後は
+  再び取得されないことも確かめる。`SharedSubscriptionApplierTests` は、受信箱と SDK を差し替えて
+  `App/SharedSubscriptionApplier.swift` を動かし、購読を continuation で止めて処理中の 2 回目の呼び出しを強制する。
+  あわせて、書き戻したリンクの新しい連番、取り消された購読、書き戻しの失敗、セットアップ前のアプリ、複数の失敗を表示を待つリンクを
+  置き換えずに 1 件ずつ書き戻すこと、受信箱に無い項目の
+  記録が購読の前に消されること、その失敗が購読を止めないことを確かめる。`SharedSubscriptionsTest`（`desktopTest`）は、
+  購読を解除したフィードが戻ってしまう順番——項目を購読し、フィードの購読を解除し、同じ項目をもう一度反映する——を強制し、
+  フィードが解除されたまま残ること、取得の失敗や取り消された書き込み（記事の INSERT を中止するトリガー）では記録が残らない
+  こと、一部だけ失敗した項目の再試行では失敗したものだけを取得すること、記録が切断のあとも残ることを確かめる。
   `AddFeedLinkDeliveryTests` は、共有と `feed:` リンクが通る 1 つの受け渡し口（`App/AddFeedLinkDelivery.swift`）を、
   アプリの起動を待たせたまま動かし、起動前に届く共有と `feed:` リンクを両方の順番で試す。`SidebarDialogStateTests` は、
   通知センターやタグの色選択を含め、どのシート、ポップオーバー、アラートも「フィードを追加」シートへのリンクを待たせることと、
@@ -2056,12 +2065,20 @@ SwiftUI のファイルメニューのインポート／エクスポートは要
 
 URL の扱いは `SharedFeedUrlTest`、`AddFeedRequestsTest`、`IncomingLinkTest`（Android の振り分け）、
 `AddFeedRequestOpenerTest`（要求のたびに Compose がダイアログを開き直すこと）、`AddFeedPreviewResolverTest`（サイトのフィードを探す処理）、
-`SharedLinkInboxTests`、`AddFeedLinkDeliveryTests` がカバーする。経路そのものは実機などで確かめる。iOS（Simulator か実機）、macOS（Keryx が起動中の
+`AddFeedPreviewerTest`、`ShareExtensionSdkTest`（拡張での確定が選んだフィードを渡すこと。`appleTest`）、
+`SharedLinkInboxTests`、`SharedSubscriptionApplierTests`、`AddFeedLinkDeliveryTests` がカバーする。経路そのものは実機などで確かめる。iOS（Simulator か実機）、macOS（Keryx が起動中の
 場合と終了している場合の両方）、Android で確認する:
 
-- Safari（Android ではブラウザー）から記事のページを Keryx へ共有する。iOS と macOS では「Keryx に送りました」と出て、
-  「完了」のあと Keryx を前面に出すと、URL が入った「フィードを追加」が開く。iPhone ではリーダーを表示中でも開く。
-  Android ではすぐにダイアログが開く。
+- Safari（Android ではブラウザー）から、フィードの URL と、フィードへのリンクを持つページを Keryx へ共有する。iOS と
+  macOS では共有シートに「フィードを追加」が出てすぐにプレビューされる（ページではフィードが候補として出る）。購読すると
+  購読を確定したと表示され、Keryx を前面に出すと（macOS で Keryx が起動中ならすぐに）フィードが「フォルダーなし」の末尾に
+  追加される。Android では Keryx でダイアログがすぐに開く。
+- iOS と macOS で、フィードのないサイトのページを共有する。共有シートがその旨を表示して「Keryx に送る」を出す。
+  それを押して「完了」のあと Keryx を前面に出すと、URL が入った「フィードを追加」が開く。iPhone ではリーダーを表示中でも
+  開く。共有シートでフィードを確定してから、Keryx を前面に出す前にそのフィードに届かなくする（ネットワークを切るか、
+  ローカルのサーバーを止める）と、共有したリンクの入った「フィードを追加」が開く。
+- 以下の項目では、iOS と macOS の「ページを共有する」は、「Keryx に送る」で渡すことを指す（フィードのないサイトの
+  ページで出る）。
 - URL が `!` や `.` で終わるページ（`https://example.com/news/wow!`）を共有する。その記号も付いたまま URL が入る。
 - Keryx を開く前に 2 つのページを共有する。2 つ目だけが出て、次の起動やアクティブ化で再び出ることはない。
 - iOS と macOS で、リンクのない普通のテキストを（メモなどから）共有する。拡張は送れるリンクがないと表示し、Keryx には

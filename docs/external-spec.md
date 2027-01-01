@@ -214,10 +214,18 @@ connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
   first-run Setup waits until Setup is done, and one that arrives while the "Add feed" dialog is open replaces what
   was typed there.
 
-  On iOS, iPadOS and macOS the share only hands the link over and says so, or says there is no link in what was
-  shared and sends nothing: the dialog appears when Keryx is next opened or brought to the front. Of several links
-  shared before then, the latest is shown, but a `feed:` link that brings Keryx to the front wins over them. A link
-  that arrives while another dialog, sheet, popover or alert is open waits until it closes.
+  On iOS, iPadOS and macOS the share shows the "Add feed" dialog in the share sheet itself and previews the link at
+  once: choosing Keryx to share to counts as asking for the preview. Subscribing there confirms the subscription, and
+  Keryx adds the feeds — at the end of the feeds in no folder, with no tag — the next time it comes to the front, at once
+  on macOS while it runs, during an iOS background refresh, or once first-run Setup is done. Should adding them fail
+  (offline, say), Keryx opens "Add feed" instead, with the address the share sheet
+  previewed the feeds from (the user's edits included), once it is in front — one at a time: while a link waits to be
+  shown, another failure is tried again later rather than replacing it; a failure during a background
+  refresh is tried again later. When the preview fails in the share sheet, it says why and offers "Send to Keryx",
+  which only hands the link over: the dialog appears when Keryx is next opened or brought to the front. Of several
+  links handed over before then, the latest is shown, but a `feed:` link that brings Keryx to the front wins over them.
+  Shared text with no link: the share sheet says so and sends nothing. A link that arrives while another dialog, sheet,
+  popover or alert is open waits until it closes.
 - **Finding a site's feed.** When the URL entered in the "Add feed" dialog is neither a feed nor a page that
   links to one (an article's page, say), Keryx looks at the same site's top page and, if that links to no feed,
   at the usual feed addresses there (`/feed`, `/rss`, `/feed.xml`, `/rss.xml`, `/atom.xml`, `/index.xml`), and
