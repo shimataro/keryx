@@ -83,14 +83,19 @@ struct SharedSubscriptionApplierTests {
     private func applier(
         _ subscriber: Subscriber,
         canApply: Bool = true,
-        writeLink: ((String) throws -> Void)? = nil
+        writeLink: ((String) throws -> Void)? = nil,
+        readItem: ((URL) throws -> Data)? = nil,
+        pendingEntries: (() -> [String]?)? = nil
     ) -> SharedSubscriptionApplier {
-        let inbox = inbox
+        var configured = inbox
+        if let readItem { configured.readItem = readItem }
+        let inbox = configured
         return SharedSubscriptionApplier(
             claim: { inbox.claimSubscriptions() },
             markApplied: { inbox.markApplied($0) },
             writeLink: writeLink ?? { try inbox.write(text: $0) },
             canApply: { canApply },
+            pendingEntries: pendingEntries ?? { inbox.pendingClaimedFileNames() },
             forgetAppliedExcept: { try subscriber.forget(keeping: $0) },
             subscribe: { try await subscriber.subscribe($0) }
         )
@@ -122,9 +127,40 @@ struct SharedSubscriptionApplierTests {
         _ = await applier(subscriber).apply(fallbackOnFailure: true)
 
         #expect(subscriber.forgets.count == 1)
-        #expect(subscriber.forgets.first?.kept == waiting, "only the entries still in the inbox keep theirs")
+        #expect(subscriber.forgets.first.map { Set($0.kept) } == Set(waiting), "only the entries still in the inbox keep theirs")
         #expect(subscriber.forgets.first?.afterCalls == 0, "forgotten before any subscribe")
         #expect(subscriber.entries == waiting, "each subscribe names its entry")
+    }
+
+    @Test
+    func anEntryThatCannotBeReadNowKeepsItsMarkers() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"])
+        try confirm(["https://b.example/feed"])
+        let names = inbox.claimSubscriptions().map(\.fileName)
+        let unreadable = try #require(names.last)
+        let subscriber = Subscriber()
+        let applier = applier(subscriber, readItem: { url in
+            if url.lastPathComponent == unreadable { throw CocoaError(.fileReadUnknown) }
+            return try Data(contentsOf: url)
+        })
+
+        _ = await applier.apply(fallbackOnFailure: true)
+
+        #expect(subscriber.calls == [["https://a.example/feed"]], "only the readable entry is applied")
+        #expect(subscriber.forgets.first.map { Set($0.kept) } == Set(names), "the unreadable entry keeps its markers")
+    }
+
+    @Test
+    func noMarkerIsForgottenWhenTheInboxCannotBeListed() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"])
+        let subscriber = Subscriber()
+
+        _ = await applier(subscriber, pendingEntries: { nil }).apply(fallbackOnFailure: true)
+
+        #expect(subscriber.forgets.isEmpty)
+        #expect(subscriber.calls == [["https://a.example/feed"]], "subscribing goes on")
     }
 
     @Test

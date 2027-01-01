@@ -282,6 +282,20 @@ struct SharedLinkInbox {
         return claims.sorted { ($0.sequence, $0.fileName) < ($1.sequence, $1.fileName) }
     }
 
+    /// The names of every share claimed and not delivered or applied yet, readable or not: those that may
+    /// still be applied. `nil` when `Claimed/` cannot be listed, since no name can then be ruled out.
+    func pendingClaimedFileNames() -> [String]? {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: claimedDirectory.path)
+        } catch {
+            Self.logger.error("Could not list the claimed shared link files: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        let done = deliveredNames
+        return names.filter { Self.isShareFile($0) && !done.contains($0) }.sorted()
+    }
+
     /// Records a confirmed subscription as applied, then deletes it; one whose deletion fails stays
     /// recorded, so it is never applied again, and its deletion is retried by the next claim. The
     /// delivered mark is left alone: raising it would drop an older link still waiting (behind Setup,

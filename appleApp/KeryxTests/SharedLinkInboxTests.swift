@@ -418,6 +418,30 @@ struct SharedLinkInboxTests {
     }
 
     @Test
+    func theSharesThatMayStillBeAppliedIncludeAnUnreadableOneButNotAnAppliedOne() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/a", subscribe: ["https://example.com/a.xml"])
+        try inbox().write(text: "https://example.com/b", subscribe: ["https://example.com/b.xml"])
+        let claims = inbox().claimSubscriptions()
+        inbox().markApplied(try #require(claims.first))
+
+        var failing = inbox()
+        failing.readItem = { _ in throw CocoaError(.fileReadUnknown) }
+        #expect(failing.claimSubscriptions().isEmpty, "nothing can be read")
+        #expect(failing.pendingClaimedFileNames() == [claims[1].fileName])
+    }
+
+    @Test
+    func theSharesThatMayStillBeAppliedCannotBeToldWhenTheyCannotBeListed() throws {
+        defer { cleanUp() }
+        let claimed = inbox().claimedDirectory
+        try FileManager.default.createDirectory(at: claimed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: claimed) // a file where the directory should be
+
+        #expect(inbox().pendingClaimedFileNames() == nil)
+    }
+
+    @Test
     func anAppliedSubscriptionIsGoneAndLeavesTheDeliveredMarkAlone() throws {
         defer { cleanUp() }
         try inbox().write(text: "https://example.com/link")

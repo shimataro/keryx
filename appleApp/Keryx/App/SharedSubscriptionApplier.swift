@@ -26,6 +26,7 @@ final class SharedSubscriptionApplier {
     private let markApplied: (SharedLinkInbox.SubscriptionClaim) -> Void
     private let writeLink: (String) throws -> Void
     private let canApply: () async -> Bool
+    private let pendingEntries: () -> [String]?
     private let forgetAppliedExcept: ([String]) async throws -> Void
     private let subscribe: (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     /// The last run started, which the next one waits for.
@@ -39,6 +40,8 @@ final class SharedSubscriptionApplier {
 
     /// - Parameters:
     ///   - canApply: Whether subscriptions may be applied now: the SDK has started and Setup is done.
+    ///   - pendingEntries: The names of every entry that may still be applied, including one whose file
+    ///     cannot be read now; `nil` when they cannot be listed, which keeps every marker for this run.
     ///   - forgetAppliedExcept: Forgets which feeds the entries other than those named subscribed: they
     ///     are gone from the inbox. A failure is logged and the run goes on; the next run tries again.
     ///   - subscribe: Subscribes to the entry's feeds, skipping those it has already subscribed; `true`
@@ -49,10 +52,12 @@ final class SharedSubscriptionApplier {
         markApplied: @escaping (SharedLinkInbox.SubscriptionClaim) -> Void,
         writeLink: @escaping (String) throws -> Void,
         canApply: @escaping () async -> Bool,
+        pendingEntries: @escaping () -> [String]?,
         forgetAppliedExcept: @escaping ([String]) async throws -> Void,
         subscribe: @escaping (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     ) {
         self.claim = claim
+        self.pendingEntries = pendingEntries
         self.markApplied = markApplied
         self.writeLink = writeLink
         self.canApply = canApply
@@ -71,6 +76,7 @@ final class SharedSubscriptionApplier {
             markApplied: { inbox.markApplied($0) },
             writeLink: { try inbox.write(text: $0) },
             canApply: canApply,
+            pendingEntries: { inbox.pendingClaimedFileNames() },
             forgetAppliedExcept: forgetAppliedExcept,
             subscribe: subscribe
         )
@@ -102,11 +108,15 @@ final class SharedSubscriptionApplier {
         guard await canApply() else { return false }
         var wroteLink = false
         let subscriptions = claim()
-        do {
-            try await forgetAppliedExcept(subscriptions.map(\.fileName))
-        } catch {
-            // Best effort: the markers stay until the next run, and subscribing goes on regardless.
-            Self.logger.warning("Could not forget the feeds of applied shares: \(error.localizedDescription, privacy: .public)")
+        // Listed after the claim, so the files it claimed are in; an entry that could not be read keeps
+        // its markers, since it may yet be applied.
+        if let pending = pendingEntries() {
+            do {
+                try await forgetAppliedExcept(pending)
+            } catch {
+                // Best effort: the markers stay until the next run, and subscribing goes on regardless.
+                Self.logger.warning("Could not forget the feeds of applied shares: \(error.localizedDescription, privacy: .public)")
+            }
         }
         for subscription in subscriptions {
             guard !Task.isCancelled else { break }
