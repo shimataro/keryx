@@ -207,11 +207,13 @@ class KeryxSdk private constructor(private val koin: Koin) {
 
     /**
      * Forgets which feeds the inbox entries other than [entries] subscribed: those are gone from the
-     * inbox, so they are never applied again ([SharedSubscriptions.forgetAllExcept]).
+     * inbox, so they are never applied again ([SharedSubscriptions.forgetAllExcept]). Runs on the app's
+     * background scope, like [prepareSearchIndexIfAbsent]: its write transaction can wait for a sync
+     * merge's lock, which a main-actor caller must not wait for on its own thread.
      */
-    @Throws(Exception::class)
-    fun forgetSharedSubscriptionsExcept(entries: List<String>) {
-        SharedSubscriptions(koin.get(), koin.get()).forgetAllExcept(entries)
+    @Throws(Exception::class, CancellationException::class)
+    suspend fun forgetSharedSubscriptionsExcept(entries: List<String>) {
+        koin.get<CoroutineScope>().async { SharedSubscriptions(koin.get(), koin.get()).forgetAllExcept(entries) }.await()
     }
 
     /**

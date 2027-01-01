@@ -190,7 +190,7 @@ final class AppModel {
             },
             forgetAppliedExcept: { [weak self] entries in
                 guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return }
-                try sdk.forgetSharedSubscriptionsExcept(entries: entries)
+                try await sdk.forgetSharedSubscriptionsExcept(entries: entries)
             },
             subscribe: { [weak self] claim in
                 guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return false }
