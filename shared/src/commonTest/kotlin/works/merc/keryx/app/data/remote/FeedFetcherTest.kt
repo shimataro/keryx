@@ -263,6 +263,7 @@ class FeedFetcherTest {
         }
         val r = f.fetchForPreview("https://ex.com/feed")
         assertIs<Result.Err>(r)
+        assertIs<FeedTimeoutException>(r.exception)
         assertEquals(FEED_TIMEOUT_RETRY_COUNT + 1, attempts)
     }
 
