@@ -1,11 +1,15 @@
 import Foundation
 import os
 
-/// The hand-off between the share extension (`KeryxShare`) and the app: what was shared to Keryx
-/// waits here, in the App Group container both can reach, until the app next comes to the front and
-/// opens it in the Add feed dialog. The extension never parses what it received — the app hands the
-/// text to `KeryxSdk.requestAddFeedFromSharedText`, which picks the URL out (`:shared`'s
-/// `extractSharedFeedUrl`), so both platforms' share routes interpret it the same way.
+/// The hand-off between the share extension (`KeryxShare`) and the app, in the App Group container
+/// both can reach. It holds two kinds of share:
+/// - A **link**: what was shared, as it was, waiting until the app next comes to the front and opens it
+///   in the Add feed dialog. The app hands the text to `KeryxSdk.requestAddFeedFromSharedText`, which
+///   picks the URL out (`:shared`'s `extractSharedFeedUrl`), so both platforms' share routes interpret
+///   it the same way. The extension writes one when the user asks to check the link in Keryx.
+/// - A **confirmed subscription** (`Entry.subscribe`): the feeds the user previewed and confirmed in
+///   the extension, which the app subscribes to at its next chance (`SharedSubscriptionApplier`). Every
+///   one is applied, in sequence order; none replaces another, and `claimLatest` leaves them alone.
 ///
 /// One file per share in `Inbox/`, written whole (to a hidden temporary name, then renamed), so the
 /// app never reads half of one. The app claims each file by renaming it into `Claimed/`: only the
@@ -29,7 +33,11 @@ import os
 /// `Claimed/` (delivered files are deleted only once the container's mark covers them), so a new share,
 /// whose number follows both, is never mistaken for an older one.
 ///
-/// Foundation only: the share extension compiles this file too and links nothing else of the app's.
+/// A confirmed subscription is never compared with the delivered mark, nor with another share's number
+/// (its number only orders it among the others), so it is deleted as soon as it is applied. Its
+/// number may then be taken again, should `sequenceFile` be lost, which harms nothing.
+///
+/// Foundation only: the share extension compiles this file too.
 struct SharedLinkInbox {
     /// The App Group both the app and the share extension are entitled to.
     static let appGroupIdentifier = "group.works.merc.keryx"
@@ -42,6 +50,18 @@ struct SharedLinkInbox {
         let sequence: UInt64
         /// When it was shared, for the log only; the clock can be set back, so it orders nothing.
         let sharedAt: Date
+        /// The feeds confirmed in the extension, or `nil` for a link. Absent from the files written
+        /// before confirmed subscriptions existed, which read as links.
+        var subscribe: [String]? = nil
+    }
+
+    /// A confirmed subscription waiting to be applied.
+    struct SubscriptionClaim: Equatable {
+        let fileName: String
+        /// What was shared, to open in the Add feed dialog should subscribing fail.
+        let text: String
+        let urls: [String]
+        let sequence: UInt64
     }
 
     /// The latest share waiting, and every claimed file it stands for (itself and older ones it
@@ -94,6 +114,20 @@ struct SharedLinkInbox {
         self.defaults = defaults
     }
 
+    /// The Darwin notification the extension posts once it has left a share, so a running app (macOS,
+    /// where the app runs on while another has the front) applies it at once. Named after the App Group,
+    /// as a sandboxed process may only post and observe such names.
+    static let changedNotificationName = "\(appGroupIdentifier).sharedLinks"
+
+    /// Tells a running app that a share was left (`changedNotificationName`).
+    static func postChanged() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(changedNotificationName as CFString),
+            nil, nil, true
+        )
+    }
+
     /// The inbox in the App Group container, or `nil` where the process is not entitled to the group.
     static func appGroup(defaults: UserDefaults = .standard) -> SharedLinkInbox? {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
@@ -105,22 +139,23 @@ struct SharedLinkInbox {
 
     // MARK: Share extension
 
-    /// Leaves `text` for the app (the share extension's one job). Written to a hidden temporary name
-    /// and renamed into place, so the app only ever sees a whole file.
+    /// Leaves `text` for the app: a link, or with `subscribe`, a confirmed subscription to those feeds.
+    /// Written to a hidden temporary name and renamed into place, so the app only ever sees a whole
+    /// file. The app also writes a link here, in place of a confirmed subscription that failed.
     ///
     /// Taking the sequence number and renaming the file into `Inbox/` both happen under the one
     /// exclusive `flock` (`withSequenceLock`). Released in between, a share taking its number later
     /// could be renamed — and claimed and delivered — before this one, which would then turn up as the
     /// latest with the older number. Held throughout, a share visible to the app always has a smaller
     /// number than any share taken after it.
-    func write(text: String) throws {
+    func write(text: String, subscribe: [String]? = nil) throws {
         try FileManager.default.createDirectory(at: inboxDirectory, withIntermediateDirectories: true)
         let name = UUID().uuidString
         let temporary = inboxDirectory.appendingPathComponent(Self.temporaryPrefix + name)
         try withSequenceLock {
             let sequence = lastSequence() + 1
             try Data(String(sequence).utf8).write(to: sequenceFile, options: .atomic)
-            let data = try JSONEncoder().encode(Entry(text: text, sequence: sequence, sharedAt: now()))
+            let data = try JSONEncoder().encode(Entry(text: text, sequence: sequence, sharedAt: now(), subscribe: subscribe))
             try data.write(to: temporary)
             beforePublish?()
             do {
@@ -206,6 +241,8 @@ struct SharedLinkInbox {
                 discard(name)
                 continue
             }
+            // Before any check that drops a link: confirmed subscriptions are left for `claimSubscriptions`.
+            if entry.subscribe != nil { continue }
             guard entry.sequence > deliveredMark else {
                 Self.logger.info("Dropping a share superseded by one already delivered")
                 discard(name)
@@ -222,6 +259,35 @@ struct SharedLinkInbox {
         }
         guard let latest else { return nil }
         return Claim(text: latest.entry.text, fileNames: names, sequence: latest.entry.sequence)
+    }
+
+    /// Claims every share waiting and returns the confirmed subscriptions not applied yet, in sequence
+    /// order. Calling it again before `markApplied` returns them again. A file that cannot be read is
+    /// left for the next claim, and one that does not decode is got rid of, as `claimLatest` does.
+    func claimSubscriptions() -> [SubscriptionClaim] {
+        claimWaitingFiles()
+        removeAbandonedTemporaries()
+        let applied = deliveredNames
+        var claims: [SubscriptionClaim] = []
+        for name in claimedFileNames() where !applied.contains(name) {
+            guard let data = try? readItem(claimedDirectory.appendingPathComponent(name)) else { continue }
+            guard let entry = try? JSONDecoder().decode(Entry.self, from: data) else {
+                Self.logger.error("Dropping an undecodable shared link file")
+                discard(name)
+                continue
+            }
+            guard let urls = entry.subscribe else { continue }
+            claims.append(SubscriptionClaim(fileName: name, text: entry.text, urls: urls, sequence: entry.sequence))
+        }
+        return claims.sorted { ($0.sequence, $0.fileName) < ($1.sequence, $1.fileName) }
+    }
+
+    /// Records a confirmed subscription as applied, then deletes it; one whose deletion fails stays
+    /// recorded, so it is never applied again, and its deletion is retried by the next claim. The
+    /// delivered mark is left alone: raising it would drop an older link still waiting (behind Setup,
+    /// say) as superseded.
+    func markApplied(_ claim: SubscriptionClaim) {
+        discard(claim.fileName)
     }
 
     /// Raises the delivered mark to the claim's sequence, records the claimed files as delivered, then

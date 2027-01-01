@@ -159,10 +159,12 @@ struct KeryxApp: App {
         }
         #if os(macOS)
         // What was shared to Keryx from another app arrives while Keryx is in the background, so it is
-        // looked for each time the app comes to the front (launch included). iOS looks on the scene
+        // looked for each time the app comes to the front (launch included): a link for the Add feed
+        // sheet at once, and confirmed subscriptions, which wait for the network, alongside. iOS looks on the scene
         // becoming active, below.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.takeSharedLinks()
+            Task { await model.applySharedSubscriptions(fallbackOnFailure: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             model.leftFront()
@@ -182,6 +184,7 @@ struct KeryxApp: App {
                 ExternalAppLaunch.shared.clear()
                 model.startForegroundWorkIfNeeded()
                 model.takeSharedLinks()
+                Task { await model.applySharedSubscriptions(fallbackOnFailure: true) }
             case .background:
                 scheduleBackgroundRefresh()
                 model.stopForegroundLoop()

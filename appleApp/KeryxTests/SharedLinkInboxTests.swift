@@ -363,4 +363,86 @@ struct SharedLinkInboxTests {
         #expect(claimedFiles().isEmpty, "deleted once the mark covers them")
         #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
     }
+
+    // MARK: Confirmed subscriptions
+
+    @Test
+    func confirmedSubscriptionsAreClaimedInSequenceOrderAndNeverAsALink() throws {
+        defer { cleanUp() }
+        try inbox(at: 2_000).write(text: "https://a.example/post", subscribe: ["https://a.example/feed"])
+        try inbox(at: 1_000).write(text: "https://b.example/", subscribe: ["https://b.example/rss", "https://b.example/atom"])
+
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil, "a confirmed subscription is no link to show")
+        let claims = inbox().claimSubscriptions()
+        #expect(claims.map(\.urls) == [["https://a.example/feed"], ["https://b.example/rss", "https://b.example/atom"]])
+        #expect(claims.map(\.text) == ["https://a.example/post", "https://b.example/"])
+        #expect(claims[0].sequence < claims[1].sequence)
+        #expect(inbox().claimSubscriptions() == claims, "claimed again until applied")
+        #expect(claimedFiles().count == 2)
+    }
+
+    @Test
+    func aLinkAndAConfirmedSubscriptionEachGoTheirOwnWay() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/link")
+        try inbox().write(text: "https://example.com/post", subscribe: ["https://example.com/feed"])
+
+        let link = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
+        #expect(link.text == "https://example.com/link", "the newer confirmed subscription replaces no link")
+        #expect(link.fileNames.count == 1)
+        #expect(inbox().claimSubscriptions().map(\.urls) == [["https://example.com/feed"]])
+    }
+
+    @Test
+    func aConfirmedSubscriptionOlderThanADeliveredLinkIsStillApplied() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/post", subscribe: ["https://example.com/feed"])
+        try inbox().write(text: "https://example.com/link")
+        inbox().markDelivered(try #require(inbox().claimLatest(holdsLink: Self.holdsLink)))
+
+        // The claim after the mark went up: a link this old would be dropped as superseded.
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink) == nil)
+        #expect(inbox().claimSubscriptions().map(\.urls) == [["https://example.com/feed"]])
+    }
+
+    @Test
+    func aFileWrittenBeforeConfirmedSubscriptionsExistedReadsAsALink() throws {
+        defer { cleanUp() }
+        let directory = inbox().inboxDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let json = #"{"text":"https:\/\/example.com\/old","sequence":1,"sharedAt":0}"#
+        try Data(json.utf8).write(to: directory.appendingPathComponent("old.json"))
+
+        #expect(inbox().claimSubscriptions().isEmpty)
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink)?.text == "https://example.com/old")
+    }
+
+    @Test
+    func anAppliedSubscriptionIsGoneAndLeavesTheDeliveredMarkAlone() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/link")
+        try inbox().write(text: "https://example.com/post", subscribe: ["https://example.com/feed"])
+
+        inbox().markApplied(try #require(inbox().claimSubscriptions().first))
+
+        #expect(inbox().claimSubscriptions().isEmpty)
+        #expect(defaults.string(forKey: SharedLinkInbox.deliveredSequenceKey) == nil, "the mark is not raised")
+        #expect(inbox().claimLatest(holdsLink: Self.holdsLink)?.text == "https://example.com/link", "the older link still shows")
+    }
+
+    @Test
+    func anAppliedSubscriptionThatCannotBeDeletedIsNeverAppliedAgain() throws {
+        defer { cleanUp() }
+        try inbox().write(text: "https://example.com/post", subscribe: ["https://example.com/feed"])
+        var failing = inbox()
+        failing.removeItem = { _ in throw CocoaError(.fileWriteNoPermission) }
+
+        failing.markApplied(try #require(failing.claimSubscriptions().first))
+        #expect(claimedFiles().count == 1, "the deletion failed")
+
+        #expect(failing.claimSubscriptions().isEmpty, "an applied subscription is not applied again")
+        _ = inbox().claimLatest(holdsLink: Self.holdsLink)
+        #expect(claimedFiles().isEmpty, "the next claim deletes it instead")
+        #expect(defaults.stringArray(forKey: SharedLinkInbox.processedKey) ?? [] == [])
+    }
 }

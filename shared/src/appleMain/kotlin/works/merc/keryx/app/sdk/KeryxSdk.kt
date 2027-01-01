@@ -32,6 +32,7 @@ import works.merc.keryx.app.data.local.findDatabaseTooNew
 import works.merc.keryx.app.di.applePlatformModule
 import works.merc.keryx.app.di.presentationModule
 import works.merc.keryx.app.di.sharedModule
+import works.merc.keryx.app.domain.AddFeedPreviewResolver
 import works.merc.keryx.app.domain.AppForeground
 import works.merc.keryx.app.data.cloud.nextcloud.NextcloudServerProbe
 import works.merc.keryx.app.domain.AuthorizationLauncher
@@ -50,6 +51,7 @@ import works.merc.keryx.app.domain.OsNotificationSink
 import works.merc.keryx.app.domain.RefreshCycleRunner
 import works.merc.keryx.app.domain.SettingsRepository
 import works.merc.keryx.app.domain.SyncRepository
+import works.merc.keryx.app.domain.SubscribeOutcome
 import works.merc.keryx.app.domain.SyncTrigger
 import works.merc.keryx.app.domain.backgroundUpdateLoop
 import works.merc.keryx.app.domain.parseOAuthUri
@@ -191,6 +193,16 @@ class KeryxSdk private constructor(private val koin: Koin) {
     fun requestAddFeedFromSharedText(text: String) {
         addFeedRequests.requestFromSharedText(text)
     }
+
+    /**
+     * Subscribes to the feeds the user confirmed in the share extension (`SharedSubscriptionApplier`).
+     * New feeds go at the end of the unfiled group, with no tag: unlike the Add feed dialog, what the
+     * user has selected when they are applied has nothing to do with them. Their articles are not
+     * acknowledged as seen, so any that land in the list on screen count as new arrivals.
+     */
+    @Throws(Exception::class, CancellationException::class)
+    suspend fun subscribeSharedFeeds(urls: List<String>): SubscribeOutcome =
+        AddFeedPreviewResolver(koin.get(), koin.get()).subscribeFeeds(urls)
 
     /**
      * Asks Home's Add feed dialog to open pre-filled with the feed a `feed:` / `feeds:` link names
