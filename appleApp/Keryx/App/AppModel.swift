@@ -57,7 +57,17 @@ final class AppModel {
         start()
         if sharedLinkInbox != nil {
             sharedLinkObserver = SharedLinkInboxObserver { [weak self] in
-                Task { await self?.applySharedSubscriptions(fallbackOnFailure: true) }
+                Task { @MainActor in
+                    guard let self else { return }
+                    #if os(iOS)
+                    // A notification heard during a background refresh leaves a failure for a later run,
+                    // as the refresh's own run does, rather than turning it into a link.
+                    let fallbackOnFailure = self.isInForeground
+                    #else
+                    let fallbackOnFailure = true
+                    #endif
+                    await self.applySharedSubscriptions(fallbackOnFailure: fallbackOnFailure)
+                }
             }
         }
     }

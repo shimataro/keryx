@@ -2196,10 +2196,11 @@ appleApp/
   refresh — each only once the SDK has started (`sdkStartup`, since a background launch starts no Home) and Setup is
   done. One run at a time: a call during a run starts one more after it, so an entry is never subscribed twice at once.
   A subscribed entry is discarded (`markApplied`: recorded as delivered and deleted, without raising the delivered mark,
-  which would drop an older link still waiting behind Setup). A failed one, except in the background refresh, is written
+  which would drop an older link still waiting behind Setup). A failed one, except in the background refresh (and, on iOS, a
+  run the Darwin notification starts while the app is not in front), is written
   back as a link under a new sequence — its own is at or below the mark once a newer link has been delivered, and would
   be dropped — then discarded, and `takeSharedLinks` runs again if the app is in front, so the sheet opens at once; in
-  the background refresh, or when the subscribe is cancelled, it stays for the next run. An app that ends between
+  those runs, or when the subscribe is cancelled, it stays for the next run. An app that ends between
   subscribing and discarding applies the entry again, so each feed it subscribes leaves a marker,
   `shared_subscribed:<entry>|<url>` in `sync_state`, written in the subscription's own transaction
   (`FeedRepository.subscribeFeedTracked`'s `appliedMarker`, first in the transaction): a URL with its marker is skipped,
