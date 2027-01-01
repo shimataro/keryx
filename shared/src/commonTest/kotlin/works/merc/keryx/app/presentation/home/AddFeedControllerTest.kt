@@ -48,6 +48,26 @@ class AddFeedControllerTest {
     }
 
     @Test
+    fun subscribingFirstTellsTheAddressTheFeedsWerePreviewedFrom() = runTest {
+        val events = mutableListOf<String>()
+        val c = AddFeedController(
+            { multiple },
+            { urls -> events += "subscribe $urls"; outcome(urls.size, 0) },
+            initialUrl = "https://ex.com/page",
+            beforeSubscribe = { events += "address $it" },
+        )
+
+        assertFalse(c.submit())
+        assertEquals(emptyList(), events, "a preview tells nothing")
+        assertTrue(c.submit())
+
+        assertEquals(
+            listOf("address https://ex.com/page", "subscribe [https://ex.com/a.xml, https://ex.com/b.xml]"),
+            events,
+        )
+    }
+
+    @Test
     fun anInitialUrlIsPreviewedOnTheFirstSubmitLikeATypedOne() = runTest {
         val c = AddFeedController({ single }, { outcome(1, 0) }, initialUrl = "ex.com")
 

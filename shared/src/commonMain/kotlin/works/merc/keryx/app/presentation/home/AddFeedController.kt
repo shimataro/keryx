@@ -43,12 +43,23 @@ data class AddFeedState(
  * @param initialUrl The URL the input starts with — a URL restored after the dialog was recreated
  *   (e.g. an Android configuration change) or one handed in from outside. Not previewed until the
  *   user confirms, exactly as if it had been typed.
+ * @param beforeSubscribe Called with the address the feeds about to be subscribed were previewed from
+ *   (the input as it was when subscribing started, not as it may have been edited since), just before
+ *   [subscribeFeeds] in the same coroutine.
  */
 class AddFeedController(
     private val resolvePreview: suspend (String) -> AddFeedPreview,
     private val subscribeFeeds: suspend (List<String>) -> SubscribeOutcome,
-    initialUrl: String = "",
+    initialUrl: String,
+    private val beforeSubscribe: (address: String) -> Unit,
 ) {
+    /** With nothing told before subscribing; a constructor of its own, as Swift sees no default values. */
+    constructor(
+        resolvePreview: suspend (String) -> AddFeedPreview,
+        subscribeFeeds: suspend (List<String>) -> SubscribeOutcome,
+        initialUrl: String = "",
+    ) : this(resolvePreview, subscribeFeeds, initialUrl, beforeSubscribe = {})
+
     private val _state = MutableStateFlow(AddFeedState(url = initialUrl))
     val state: StateFlow<AddFeedState> = _state.asStateFlow()
 
@@ -118,6 +129,7 @@ class AddFeedController(
 
     /** Subscribes what [s] (the state the caller moved into Subscribing) had selected. */
     private suspend fun runSubscribe(s: AddFeedState): Boolean {
+        if (s.preview is AddFeedPreview.Single || s.preview is AddFeedPreview.Multiple) beforeSubscribe(s.url)
         val outcome = when (val p = s.preview) {
             is AddFeedPreview.Single -> subscribeFeeds(listOf(p.resolvedUrl))
             is AddFeedPreview.Multiple -> subscribeFeeds(s.selectedCandidates.toList())

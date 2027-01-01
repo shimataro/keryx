@@ -14,7 +14,8 @@ import works.merc.keryx.app.presentation.home.AddFeedController
  * runs, so a link previews in the share sheet exactly as it would in the app.
  *
  * Subscribing is not done here: the extension has no database. The feeds the user confirms are handed
- * to `onConfirmed`, for the extension to leave in the App Group inbox; the app subscribes to them at
+ * to `onConfirmed`, with the address they were previewed from, for the extension to leave in the App
+ * Group inbox; the app subscribes to them at
  * its next chance (`SharedSubscriptionApplier`, through [KeryxSdk.subscribeSharedFeeds]).
  *
  * One instance per share; [close] it when the extension finishes.
@@ -26,19 +27,27 @@ class ShareExtensionSdk internal constructor(private val client: HttpClient) {
 
     /**
      * An Add feed controller that previews [initialUrl] (once submitted) as the app would, and whose
-     * subscribe step hands the chosen feed URLs to [onConfirmed] and reports them all as subscribed, so
-     * the sheet closes. Swift sees it as `doNewAddFeedController` (Kotlin/Native renames a `new`-prefixed
+     * subscribe step hands [onConfirmed] the address they were previewed from (what the app opens in its
+     * own Add feed sheet should subscribing fail there) and the chosen feed URLs, and reports them all as
+     * subscribed, so the sheet closes. Swift sees it as `doNewAddFeedController` (Kotlin/Native renames a `new`-prefixed
      * method, as for [KeryxSdk.newAddFeedController]).
      */
-    fun newAddFeedController(initialUrl: String, onConfirmed: (List<String>) -> Unit): AddFeedController =
-        AddFeedController(
+    fun newAddFeedController(
+        initialUrl: String,
+        onConfirmed: (address: String, urls: List<String>) -> Unit,
+    ): AddFeedController {
+        // Set by beforeSubscribe and read by subscribeFeeds, one right after the other in one coroutine.
+        var address = initialUrl
+        return AddFeedController(
             resolvePreview = previewer::resolvePreview,
             subscribeFeeds = { urls ->
-                onConfirmed(urls)
+                onConfirmed(address, urls)
                 SubscribeOutcome(successCount = urls.size, failCount = 0, firstError = null, feedIds = emptyList())
             },
             initialUrl = initialUrl,
+            beforeSubscribe = { address = it },
         )
+    }
 
     /** Closes the HTTP client; a preview still running then fails. */
     fun close() {

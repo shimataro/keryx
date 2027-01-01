@@ -117,8 +117,8 @@ final class ShareModel {
     enum Stage {
         /// Reading what was shared.
         case reading
-        /// The Add feed sheet, for `url`, picked out of `sharedText`.
-        case addFeed(url: String, sharedText: String)
+        /// The Add feed sheet, for `url`, picked out of what was shared.
+        case addFeed(url: String)
         case done(Outcome)
     }
 
@@ -139,7 +139,7 @@ final class ShareModel {
             stage = .done(.noLink)
             return
         }
-        stage = .addFeed(url: url, sharedText: text)
+        stage = .addFeed(url: url)
     }
 
     func makeController(initialUrl: String) -> AddFeedController {
@@ -153,17 +153,18 @@ final class ShareModel {
     nonisolated private static func newController(
         _ sdk: ShareExtensionSdk, initialUrl: String, handingOverTo feeds: ConfirmedFeeds
     ) -> AddFeedController {
-        sdk.doNewAddFeedController(initialUrl: initialUrl) { feeds.set($0) }
+        sdk.doNewAddFeedController(initialUrl: initialUrl) { feeds.set(address: $0, urls: $1) }
     }
 
-    /// The Add feed sheet closed on a confirm: leaves the confirmed feeds for the app.
-    func storeConfirmed(sharedText: String) {
-        let urls = confirmedFeeds.get()
+    /// The Add feed sheet closed on a confirm: leaves the confirmed feeds for the app, with the address
+    /// they were previewed from, which the app opens in its Add feed sheet should subscribing fail.
+    func storeConfirmed() {
+        let (address, urls) = confirmedFeeds.get()
         guard !urls.isEmpty else {
             stage = .done(.failed)
             return
         }
-        stage = .done(store(sharedText, subscribe: urls) ? .confirmed : .failed)
+        stage = .done(store(address, subscribe: urls) ? .confirmed : .failed)
     }
 
     /// "Send to Keryx": hands `url` to the app as a link, for its own Add feed sheet.
@@ -188,16 +189,23 @@ final class ShareModel {
     }
 }
 
-/// The feeds `ShareExtensionSdk` hands over on a confirm. Kotlin calls the hand-over from the
+/// The feeds `ShareExtensionSdk` hands over on a confirm, and the address they were previewed from. Kotlin calls the hand-over from the
 /// controller's coroutine, whichever thread that resumed on, before `submit()` returns to the sheet,
 /// so it is kept under a lock rather than hopped onto the main actor, where it might land after the
 /// sheet has already asked for it.
 private final class ConfirmedFeeds: @unchecked Sendable {
     private let lock = NSLock()
+    private var address = ""
     private var urls: [String] = []
 
-    func set(_ urls: [String]) { lock.withLock { self.urls = urls } }
-    func get() -> [String] { lock.withLock { urls } }
+    func set(address: String, urls: [String]) {
+        lock.withLock {
+            self.address = address
+            self.urls = urls
+        }
+    }
+
+    func get() -> (address: String, urls: [String]) { lock.withLock { (address, urls) } }
 }
 
 struct ShareView: View {
@@ -223,14 +231,14 @@ struct ShareView: View {
         case .reading:
             ProgressView()
                 .padding(24)
-        case .addFeed(let url, let sharedText):
+        case .addFeed(let url):
             AddFeedSheet(
                 makeController: { model.makeController(initialUrl: $0) },
                 // No database here to tell.
                 isSubscribed: { _ in false },
                 initialUrl: url,
                 isPresented: Binding(get: { true }, set: { if !$0 { onCancel() } }),
-                onSubscribed: { model.storeConfirmed(sharedText: sharedText) },
+                onSubscribed: { model.storeConfirmed() },
                 previewOnAppear: true,
                 fallback: AddFeedSheet.Fallback(label: L("apple_share_send_to_keryx")) { model.sendToApp($0) }
             )

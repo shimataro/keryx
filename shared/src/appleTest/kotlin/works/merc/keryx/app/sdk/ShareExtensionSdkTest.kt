@@ -36,8 +36,8 @@ class ShareExtensionSdkTest {
     @Test
     fun confirmingHandsTheChosenFeedsOverInOrderAndClosesTheSheet() = runBlocking {
         val sdk = sdk()
-        val confirmed = mutableListOf<List<String>>()
-        val controller = sdk.newAddFeedController("https://example.com/") { confirmed += it }
+        val confirmed = mutableListOf<Pair<String, List<String>>>()
+        val controller = sdk.newAddFeedController("https://example.com/") { address, urls -> confirmed += address to urls }
 
         assertEquals(false, controller.submit(), "the first confirm previews")
         val preview = assertIs<AddFeedPreview.Multiple>(controller.state.value.preview)
@@ -45,7 +45,29 @@ class ShareExtensionSdkTest {
         assertTrue(confirmed.isEmpty(), "nothing is handed over by a preview")
 
         assertTrue(controller.submit(), "a confirm that hands the feeds over closes the sheet")
-        assertEquals(listOf(listOf("https://example.com/rss.xml", "https://example.com/atom.xml")), confirmed)
+        assertEquals(
+            listOf("https://example.com/" to listOf("https://example.com/rss.xml", "https://example.com/atom.xml")),
+            confirmed,
+        )
+        sdk.close()
+    }
+
+    @Test
+    fun anAddressEditedInTheSheetIsHandedOverWithItsFeeds() = runBlocking {
+        val sdk = sdk()
+        val confirmed = mutableListOf<Pair<String, List<String>>>()
+        val controller = sdk.newAddFeedController("https://example.com/") { address, urls -> confirmed += address to urls }
+        controller.submit()
+
+        controller.setUrl("https://other.example/")
+        controller.submit()
+        assertTrue(controller.submit())
+
+        assertEquals(
+            listOf("https://other.example/" to listOf("https://other.example/rss.xml", "https://other.example/atom.xml")),
+            confirmed,
+            "the address the feeds came from, not the one shared",
+        )
         sdk.close()
     }
 }

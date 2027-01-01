@@ -55,7 +55,7 @@ On iOS, iPadOS and macOS, a page or link you share to Keryx from another app wai
 folder that only Keryx and its share extension can reach (their App Group container; on macOS
 `~/Library/Group Containers/group.works.merc.keryx`) until Keryx next opens it in the "Add feed" dialog; it is
 then deleted. A subscription you confirm in the share sheet waits there the same way, as the addresses of the feeds
-you chose and the shared text, until Keryx adds the feeds; it is then deleted.
+you chose and the address you previewed them from, until Keryx adds the feeds; it is then deleted.
 
 Keryx itself does not upload a copy of this data anywhere unless you opt into cloud sync (below).
 Ordinary requests to the feeds you subscribe to are separate; see "Network requests this app
