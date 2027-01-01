@@ -174,11 +174,7 @@ class FeedRepository(
      * @return The fetched feed data or the fetch error.
      */
     suspend fun previewFeed(url: String, requestTimeoutMillis: Long? = null): Result<FetchedFeed> =
-        if (requestTimeoutMillis == null) {
-            feedFetcher.fetch(url)
-        } else {
-            feedFetcher.fetch(url, requestTimeoutMillis = requestTimeoutMillis, timeoutRetries = 0)
-        }
+        feedFetcher.fetchForPreview(url, requestTimeoutMillis)
 
     /**
      * Subscribes to a feed, storing its metadata and articles locally.

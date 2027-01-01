@@ -242,6 +242,31 @@ class FeedFetcherTest {
     }
 
     @Test
+    fun aPreviewWithATimeoutGivenIsTriedOnce() = runBlocking {
+        var attempts = 0
+        val f = fetcherWith { request ->
+            attempts++
+            throw HttpRequestTimeoutException(request)
+        }
+        val r = f.fetchForPreview("https://ex.com/feed", requestTimeoutMillis = 1_000)
+        assertIs<Result.Err>(r)
+        assertIs<FeedTimeoutException>(r.exception)
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun aPreviewWithNoTimeoutGivenRetriesAsAFetchDoes() = runBlocking {
+        var attempts = 0
+        val f = fetcherWith { request ->
+            attempts++
+            throw HttpRequestTimeoutException(request)
+        }
+        val r = f.fetchForPreview("https://ex.com/feed")
+        assertIs<Result.Err>(r)
+        assertEquals(FEED_TIMEOUT_RETRY_COUNT + 1, attempts)
+    }
+
+    @Test
     fun unknownFormatWithoutDiscoverableLinksFails() = runBlocking {
         val f = fetcherWith { respond("<html><body>no feed here</body></html>", HttpStatusCode.OK) }
         val r = f.fetch("https://ex.com/")
