@@ -106,7 +106,8 @@
   neither dropped by the delivered mark nor claimed again once applied. `SharedSubscriptionApplierTests` drives
   `App/SharedSubscriptionApplier.swift` with stand-ins for the inbox and the SDK, holding a subscribe on a continuation
   to force a second call during a run, and checks the fallback link's new sequence, a cancelled subscribe, a failed
-  write-back, an app not yet set up, and that the markers of entries gone from the inbox are forgotten before
+  write-back, an app not yet set up, several failures written back one at a time without replacing a link waiting to be
+  shown, and that the markers of entries gone from the inbox are forgotten before
   subscribing, a failure to forget them not stopping it. `SharedSubscriptionsTest` (`desktopTest`) forces the order that
   would bring an unsubscribed feed back — an entry subscribed, the feed unsubscribed, the entry applied again — and
   checks that the feed stays unsubscribed, that a failed fetch or a rolled-back write (a trigger aborting the article

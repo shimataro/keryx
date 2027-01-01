@@ -27,6 +27,7 @@ final class SharedSubscriptionApplier {
     private let writeLink: (String) throws -> Void
     private let canApply: () async -> Bool
     private let pendingEntries: () -> [String]?
+    private let linkWaiting: () -> Bool
     private let forgetAppliedExcept: ([String]) async throws -> Void
     private let subscribe: (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     /// The last run started, which the next one waits for.
@@ -42,6 +43,8 @@ final class SharedSubscriptionApplier {
     ///   - canApply: Whether subscriptions may be applied now: the SDK has started and Setup is done.
     ///   - pendingEntries: The names of every entry that may still be applied, including one whose file
     ///     cannot be read now; `nil` when they cannot be listed, which keeps every marker for this run.
+    ///   - linkWaiting: Whether a link is waiting to be shown, which a failed subscription written back
+    ///     as a link would replace (only the latest link is shown): it is then left for a later run.
     ///   - forgetAppliedExcept: Forgets which feeds the entries other than those named subscribed: they
     ///     are gone from the inbox. A failure is logged and the run goes on; the next run tries again.
     ///   - subscribe: Subscribes to the entry's feeds, skipping those it has already subscribed; `true`
@@ -53,11 +56,13 @@ final class SharedSubscriptionApplier {
         writeLink: @escaping (String) throws -> Void,
         canApply: @escaping () async -> Bool,
         pendingEntries: @escaping () -> [String]?,
+        linkWaiting: @escaping () -> Bool,
         forgetAppliedExcept: @escaping ([String]) async throws -> Void,
         subscribe: @escaping (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     ) {
         self.claim = claim
         self.pendingEntries = pendingEntries
+        self.linkWaiting = linkWaiting
         self.markApplied = markApplied
         self.writeLink = writeLink
         self.canApply = canApply
@@ -68,6 +73,7 @@ final class SharedSubscriptionApplier {
     convenience init(
         inbox: SharedLinkInbox,
         canApply: @escaping () async -> Bool,
+        linkOnItsWay: @escaping () -> Bool,
         forgetAppliedExcept: @escaping ([String]) async throws -> Void,
         subscribe: @escaping (SharedLinkInbox.SubscriptionClaim) async throws -> Bool
     ) {
@@ -77,6 +83,7 @@ final class SharedSubscriptionApplier {
             writeLink: { try inbox.write(text: $0) },
             canApply: canApply,
             pendingEntries: { inbox.pendingClaimedFileNames() },
+            linkWaiting: { linkOnItsWay() || inbox.hasWaitingLink() },
             forgetAppliedExcept: forgetAppliedExcept,
             subscribe: subscribe
         )
@@ -134,7 +141,9 @@ final class SharedSubscriptionApplier {
             // A subscriber may answer `false` rather than throw when cancelled (the SDK it waits for
             // gives no answer to a cancelled caller): that is no failure, and is left for the next run.
             guard !Task.isCancelled else { break }
-            guard fallbackOnFailure else { continue }
+            // Written back only with no link waiting, which it would replace: of several failures,
+            // one shows now and the others wait for a later run, where they are tried again.
+            guard fallbackOnFailure, !linkWaiting() else { continue }
             do {
                 try writeLink(subscription.text)
             } catch {

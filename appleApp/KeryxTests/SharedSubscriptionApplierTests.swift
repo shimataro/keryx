@@ -85,7 +85,8 @@ struct SharedSubscriptionApplierTests {
         canApply: Bool = true,
         writeLink: ((String) throws -> Void)? = nil,
         readItem: ((URL) throws -> Data)? = nil,
-        pendingEntries: (() -> [String]?)? = nil
+        pendingEntries: (() -> [String]?)? = nil,
+        linkOnItsWay: Bool = false
     ) -> SharedSubscriptionApplier {
         var configured = inbox
         if let readItem { configured.readItem = readItem }
@@ -96,6 +97,7 @@ struct SharedSubscriptionApplierTests {
             writeLink: writeLink ?? { try inbox.write(text: $0) },
             canApply: { canApply },
             pendingEntries: pendingEntries ?? { inbox.pendingClaimedFileNames() },
+            linkWaiting: { linkOnItsWay || inbox.hasWaitingLink() },
             forgetAppliedExcept: { try subscriber.forget(keeping: $0) },
             subscribe: { try await subscriber.subscribe($0) }
         )
@@ -231,6 +233,58 @@ struct SharedSubscriptionApplierTests {
         #expect(inbox.claimSubscriptions().isEmpty)
         let link = try #require(inbox.claimLatest(holdsLink: { _ in true }), "not dropped as older than the delivered link")
         #expect(link.text == "https://a.example/post")
+    }
+
+    @Test
+    func ofSeveralFailuresOneBecomesALinkAndTheOthersWaitForALaterRun() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"], sharedText: "https://a.example/post")
+        try confirm(["https://b.example/feed"], sharedText: "https://b.example/post")
+        let subscriber = Subscriber()
+        subscriber.result = false
+        let applier = applier(subscriber)
+
+        #expect(await applier.apply(fallbackOnFailure: true) == true)
+        #expect(inbox.claimSubscriptions().map(\.urls) == [["https://b.example/feed"]], "the second waits")
+        let first = try #require(inbox.claimLatest(holdsLink: { _ in true }))
+        #expect(first.text == "https://a.example/post")
+
+        // While the first link has not been taken, the second is still not written back.
+        #expect(await applier.apply(fallbackOnFailure: true) == false)
+        #expect(inbox.claimSubscriptions().map(\.urls) == [["https://b.example/feed"]])
+
+        inbox.markDelivered(first)
+        #expect(await applier.apply(fallbackOnFailure: true) == true)
+        #expect(inbox.claimSubscriptions().isEmpty)
+        #expect(inbox.claimLatest(holdsLink: { _ in true })?.text == "https://b.example/post")
+        #expect(subscriber.calls.count == 4, "the second is tried again on each run")
+    }
+
+    @Test
+    func aFailureDoesNotReplaceALinkWaitingToBeShown() async throws {
+        defer { cleanUp() }
+        try inbox.write(text: "https://example.com/sent")
+        try confirm(["https://a.example/feed"])
+        let subscriber = Subscriber()
+        subscriber.result = false
+
+        #expect(await applier(subscriber).apply(fallbackOnFailure: true) == false)
+
+        #expect(inbox.claimSubscriptions().map(\.urls) == [["https://a.example/feed"]])
+        #expect(inbox.claimLatest(holdsLink: { _ in true })?.text == "https://example.com/sent")
+    }
+
+    @Test
+    func aFailureDoesNotReplaceALinkOnItsWayToTheSheet() async throws {
+        defer { cleanUp() }
+        try confirm(["https://a.example/feed"])
+        let subscriber = Subscriber()
+        subscriber.result = false
+
+        #expect(await applier(subscriber, linkOnItsWay: true).apply(fallbackOnFailure: true) == false)
+
+        #expect(inbox.claimSubscriptions().map(\.urls) == [["https://a.example/feed"]])
+        #expect(inbox.claimLatest(holdsLink: { _ in true }) == nil)
     }
 
     @Test

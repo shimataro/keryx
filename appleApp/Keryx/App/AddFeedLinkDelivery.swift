@@ -66,6 +66,10 @@ final class AddFeedLinkDelivery {
         }
     }
 
+    /// Whether a link is on its way to the sheet: waiting for the start, or handed to the SDK and not
+    /// taken by the sheet yet. A link offered now would replace it.
+    var holdsUntakenLink: Bool { slot.waiting != nil || handedOverUntaken }
+
     /// The app has left the front: what arrives from now on is newer than any `feed:` link so far.
     func leftFront() {
         timesLeftFront += 1

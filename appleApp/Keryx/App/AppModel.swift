@@ -202,6 +202,7 @@ final class AppModel {
                 guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return false }
                 return sdk.settingsRepository.isSetupComplete()
             },
+            linkOnItsWay: { [weak self] in self?.addFeedLinks.holdsUntakenLink ?? false },
             forgetAppliedExcept: { [weak self] entries in
                 guard let sdk = await self?.sdkStartup.valueUnlessFailed() else { return }
                 try await sdk.forgetSharedSubscriptionsExcept(entries: entries)

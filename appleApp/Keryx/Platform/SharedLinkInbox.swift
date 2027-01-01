@@ -282,6 +282,29 @@ struct SharedLinkInbox {
         return claims.sorted { ($0.sequence, $0.fileName) < ($1.sequence, $1.fileName) }
     }
 
+    /// Whether a link is waiting to be shown: one not delivered yet, above the delivered mark, whether
+    /// claimed or not. A file that cannot be read counts as one, since it may be. Claims nothing.
+    func hasWaitingLink() -> Bool {
+        let deliveredMark = max(recordedDeliveredSequence, containerDeliveredSequence())
+        let delivered = deliveredNames
+        for directory in [inboxDirectory, claimedDirectory] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            for name in names where Self.isShareFile(name) && !delivered.contains(name) {
+                let data: Data
+                do {
+                    data = try readItem(directory.appendingPathComponent(name))
+                } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+                    continue
+                } catch {
+                    return true
+                }
+                guard let entry = try? JSONDecoder().decode(Entry.self, from: data) else { continue }
+                if entry.subscribe == nil && entry.sequence > deliveredMark { return true }
+            }
+        }
+        return false
+    }
+
     /// The names of every share claimed and not delivered or applied yet, readable or not: those that may
     /// still be applied. `nil` when `Claimed/` cannot be listed, since no name can then be ruled out.
     func pendingClaimedFileNames() -> [String]? {

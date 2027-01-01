@@ -432,6 +432,22 @@ struct SharedLinkInboxTests {
     }
 
     @Test
+    func aLinkIsWaitingUntilItIsDeliveredButASubscriptionNeverIs() throws {
+        defer { cleanUp() }
+        #expect(!inbox().hasWaitingLink())
+        try inbox().write(text: "https://example.com/post", subscribe: ["https://example.com/feed"])
+        #expect(!inbox().hasWaitingLink(), "a confirmed subscription is no link")
+
+        try inbox().write(text: "https://example.com/link")
+        #expect(inbox().hasWaitingLink(), "before it is claimed")
+        let claim = try #require(inbox().claimLatest(holdsLink: Self.holdsLink))
+        #expect(inbox().hasWaitingLink(), "claimed, not delivered")
+
+        inbox().markDelivered(claim)
+        #expect(!inbox().hasWaitingLink())
+    }
+
+    @Test
     func theSharesThatMayStillBeAppliedCannotBeToldWhenTheyCannotBeListed() throws {
         defer { cleanUp() }
         let claimed = inbox().claimedDirectory

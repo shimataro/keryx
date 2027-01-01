@@ -2200,7 +2200,10 @@ appleApp/
   run the Darwin notification starts while the app is not in front), is written
   back as a link under a new sequence — its own is at or below the mark once a newer link has been delivered, and would
   be dropped — then discarded, and `takeSharedLinks` runs again if the app is in front, so the sheet opens at once; in
-  those runs, or when the subscribe is cancelled, it stays for the next run. An app that ends between
+  those runs, or when the subscribe is cancelled, it stays for the next run. It is written back only while no link waits
+  to be shown — in the inbox (`hasWaitingLink`) or on its way to the sheet (`AddFeedLinkDelivery.holdsUntakenLink`) —
+  since only the latest link is shown and it would replace that one; otherwise it too stays, and is tried again, for a
+  later run, so of several failures one opens the sheet at a time. An app that ends between
   subscribing and discarding applies the entry again, so each feed it subscribes leaves a marker,
   `shared_subscribed:<entry>|<url>` in `sync_state`, written in the subscription's own transaction
   (`FeedRepository.subscribeFeedTracked`'s `appliedMarker`, first in the transaction): a URL with its marker is skipped,
