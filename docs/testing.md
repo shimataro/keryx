@@ -2089,11 +2089,11 @@ or device), on macOS (both a running and a quit Keryx), and on Android:
   macOS the share sheet shows "Add feed" and previews at once (the page offers its feeds as candidates); subscribing
   says the subscription is confirmed, and bringing Keryx to the front (on macOS, with Keryx running, at once) adds the
   feed at the end of the feeds in no folder. Android opens the dialog in Keryx at once.
-- On iOS and macOS, share a page of a site with no feed: the share sheet says so and offers "Check in Keryx"; after it
+- On iOS and macOS, share a page of a site with no feed: the share sheet says so and offers "Send to Keryx"; after it
   and "Done", bringing Keryx to the front opens "Add feed" with the URL filled in, on an iPhone with the reader
   showing too. Confirm a feed in the share sheet, then make it unreachable (turn the network off, or stop a local
   server) before bringing Keryx to the front: "Add feed" opens with the shared link.
-- In the items below, on iOS and macOS, "share a page" means handing it over with "Check in Keryx" (a page of a site
+- In the items below, on iOS and macOS, "share a page" means handing it over with "Send to Keryx" (a page of a site
   with no feed offers it).
 - Share a page whose URL ends in `!` or `.` (`https://example.com/news/wow!`): the URL is filled in with it.
 - Share two pages before opening Keryx: only the second is shown, and it is not shown again on the next

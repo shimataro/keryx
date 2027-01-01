@@ -108,7 +108,7 @@ final class ShareModel {
     enum Outcome {
         /// The confirmed feeds are in the inbox.
         case confirmed
-        /// The link was handed to the app as it is ("Check in Keryx").
+        /// The link was handed to the app as it is ("Send to Keryx").
         case sentToApp
         case noLink
         case failed
@@ -166,7 +166,7 @@ final class ShareModel {
         stage = .done(store(sharedText, subscribe: urls) ? .confirmed : .failed)
     }
 
-    /// "Check in Keryx": hands `url` to the app as a link, for its own Add feed sheet.
+    /// "Send to Keryx": hands `url` to the app as a link, for its own Add feed sheet.
     func sendToApp(_ url: String) {
         stage = .done(store(url, subscribe: nil) ? .sentToApp : .failed)
     }
@@ -232,7 +232,7 @@ struct ShareView: View {
                 isPresented: Binding(get: { true }, set: { if !$0 { onCancel() } }),
                 onSubscribed: { model.storeConfirmed(sharedText: sharedText) },
                 previewOnAppear: true,
-                fallback: AddFeedSheet.Fallback(label: L("apple_share_check_in_keryx")) { model.sendToApp($0) }
+                fallback: AddFeedSheet.Fallback(label: L("apple_share_send_to_keryx")) { model.sendToApp($0) }
             )
         case .done(let outcome):
             result(outcome)

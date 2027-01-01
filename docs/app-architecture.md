@@ -2162,7 +2162,7 @@ appleApp/
   to — with no Koin, database or sync (about 65 MB in a Debug build on the Simulator, against an iOS share extension's
   limit of about 120 MB). A confirm hands the chosen URLs to Swift (`onConfirmed`; `submit()` then reports success), which
   leaves them, with the shared text, in an inbox in the App Group container (`group.works.merc.keryx`, which app and
-  extension both carry) as a *confirmed subscription*; when the preview fails, "Check in Keryx" leaves the URL there as
+  extension both carry) as a *confirmed subscription*; when the preview fails, "Send to Keryx" leaves the URL there as
   a *link* instead. Either way it then posts the Darwin notification `group.works.merc.keryx.sharedLinks` (a sandboxed
   process may post only names under its App Group). The inbox is `Keryx/Platform/SharedLinkInbox.swift`. Each share is one file,
   written under a hidden name and renamed into `Inbox/`. The app claims files by renaming them into

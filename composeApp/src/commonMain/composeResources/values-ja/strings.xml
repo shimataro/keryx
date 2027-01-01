@@ -448,7 +448,7 @@
     <string name="apple_share_failed">Keryx に送れませんでした。リンクをコピーして、Keryx の「フィードを追加」に貼り付けてください。</string>
     <string name="apple_share_confirmed_ios">購読を確定しました。Keryx を開くと一覧に追加されます。</string>
     <string name="apple_share_confirmed_mac">購読を確定しました。Keryx の一覧に追加されます。</string>
-    <string name="apple_share_check_in_keryx">Keryx で確認する</string>
+    <string name="apple_share_send_to_keryx">Keryx に送る</string>
 
     <!-- Apple (SwiftUI) app only — the button that closes the iOS Settings sheet. macOS reaches
          Settings as a window of its own, and Compose's dialog closes through its own controls. -->

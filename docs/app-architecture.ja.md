@@ -2065,7 +2065,7 @@ appleApp/
   Koin もデータベースも同期も使わない（シミュレーター上の Debug ビルドで約 65 MB。iOS の共有拡張の上限は約 120 MB）。
   確定すると、選んだ URL を Swift に渡し（`onConfirmed`。そのあと `submit()` は成功を返す）、Swift がそれを共有テキストと
   ともに *確定済みの購読* として App Group コンテナ（`group.works.merc.keryx`。アプリと拡張の両方が持つ）の受信箱に置く。
-  プレビューに失敗したときは、「Keryx で確認する」が URL を *リンク* として置く。どちらの場合も、そのあと Darwin 通知
+  プレビューに失敗したときは、「Keryx に送る」が URL を *リンク* として置く。どちらの場合も、そのあと Darwin 通知
   `group.works.merc.keryx.sharedLinks` を送る（サンドボックス内のプロセスが送れるのは App Group の名前で始まる通知だけ）。
   受信箱は `Keryx/Platform/SharedLinkInbox.swift` である。共有 1 回につき 1 ファイルを
   隠し名で書いてから `Inbox/` へ rename する。アプリはファイルを `Claimed/` へ rename して取得するので、読んでいる間に

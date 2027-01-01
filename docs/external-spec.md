@@ -219,7 +219,7 @@ connect: the settings, which macOS can open beside it, show no Cloud Sync tab.
   Keryx adds the feeds — at the end of the feeds in no folder, with no tag — the next time it comes to the front, at once
   on macOS while it runs, during an iOS background refresh, or once first-run Setup is done. Should adding them fail
   (offline, say), Keryx opens "Add feed" with the shared link instead, once it is in front; a failure during a background
-  refresh is tried again later. When the preview fails in the share sheet, it says why and offers "Check in Keryx",
+  refresh is tried again later. When the preview fails in the share sheet, it says why and offers "Send to Keryx",
   which only hands the link over: the dialog appears when Keryx is next opened or brought to the front. Of several
   links handed over before then, the latest is shown, but a `feed:` link that brings Keryx to the front wins over them.
   Shared text with no link: the share sheet says so and sends nothing. A link that arrives while another dialog, sheet,
