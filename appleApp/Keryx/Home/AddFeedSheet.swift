@@ -4,8 +4,13 @@ import SwiftUI
 /// The add-feed sheet: type a URL → preview (a single feed, or candidates discovered on an HTML
 /// page) → pick candidates → subscribe. State machine lives entirely in `AddFeedController`; this
 /// view only renders it and forwards actions. See `AddFeedController.kt`'s own doc.
+///
+/// Takes no Home, so the share extension can show it too, with a controller that has no database
+/// behind it (`ShareExtensionSdk`).
 struct AddFeedSheet: View {
-    let home: HomeObservable
+    /// Whether a URL is one the user already subscribes to. Called from `body`, so an observable it
+    /// reads (`HomeObservable.subscribedFeedUrls`) keeps the hint up to date.
+    let isSubscribed: (String) -> Bool
     @Binding var isPresented: Bool
     /// Closes the sheet once a submit has subscribed — only if this sheet is still the one presented
     /// (`SidebarDialogState.closeAddFeed(openedAs:)`), since the submit can finish after it was replaced.
@@ -14,17 +19,25 @@ struct AddFeedSheet: View {
     @State private var addFeed: AddFeedObservable
     @FocusState private var urlFieldFocused: Bool
 
-    /// - Parameter initialUrl: What the URL field starts with — a link handed in from outside the app,
-    ///   or empty. Not previewed until the user confirms, as if it had been typed.
-    init(home: HomeObservable, initialUrl: String = "", isPresented: Binding<Bool>, onSubscribed: @escaping () -> Void) {
-        self.home = home
+    /// - Parameters:
+    ///   - makeController: Makes the sheet's controller for a starting URL (`newAddFeedController`).
+    ///   - initialUrl: What the URL field starts with — a link handed in from outside the app, or
+    ///     empty. Not previewed until the user confirms, as if it had been typed.
+    init(
+        makeController: (String) -> AddFeedController,
+        isSubscribed: @escaping (String) -> Bool,
+        initialUrl: String = "",
+        isPresented: Binding<Bool>,
+        onSubscribed: @escaping () -> Void
+    ) {
+        self.isSubscribed = isSubscribed
         self._isPresented = isPresented
         self.onSubscribed = onSubscribed
-        self._addFeed = State(initialValue: AddFeedObservable(controller: home.makeAddFeedController(initialUrl)))
+        self._addFeed = State(initialValue: AddFeedObservable(controller: makeController(initialUrl)))
     }
 
     private var alreadySubscribed: Bool {
-        AddFeedPreviewResolverKt.addFeedAlreadySubscribed(url: addFeed.state.url, subscribedUrls: home.subscribedFeedUrls)
+        isSubscribed(addFeed.state.url)
     }
 
     var body: some View {
