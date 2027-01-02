@@ -315,7 +315,14 @@ pre-release: the listings describe the stable version.
 3. Read `distribution/README.md` for how and when each store is updated, and output one row per
    store that needs manual work — the store, the fields, the source files to copy from, and when.
    Name the stores that update by themselves in one line below the table. If nothing changed, say
-   that no store needs an update.
-4. Compare the **New Features** of the release notes with the listings. Name each feature that a user
-   would choose the app for and that a listing lacks, and the files it is missing from. Only report it;
-   this skill does not edit files.
+   that no listing changed since `<stable-tag>`.
+
+   Either way, add that this covers only the changes since `<stable-tag>`, and that a store updated by
+   hand can be further behind (an App Store version can stay in review while later releases go out): for
+   each of them, the user should check which release its listing was last updated for and, if that is
+   older than `<stable-tag>`, run the command of step 2 from that release's tag.
+4. Collect the new features and the improvements since `<stable-tag>`, and compare them with the listings.
+   The release notes alone are not enough when the latest tag is a pre-release: they leave out what came
+   before it, so read the changes from `<stable-tag>` to the latest tag as well. Name each feature or
+   improvement (a newly supported service, say) that a user would choose the app for and that a listing
+   lacks, and the files it is missing from. Only report it; this skill does not edit files.
