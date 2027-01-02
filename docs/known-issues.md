@@ -750,8 +750,8 @@ documentation does not pin down.
 
 `CloudStorage.upload` promises that a revision-checked write never creates the file. `OneDriveStorage.upload` sends
 the expected `eTag` as `If-Match` on `PUT …:/content` and takes a 412 as a conflict. Graph's `driveitem-put-content`
-reference does not mention `If-Match`; its error table has only "412: A precondition provided in the request (such
-as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
+reference does not mention `If-Match`; only Graph's general list of error responses has "412: A precondition provided in
+the request (such as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
 request whose `If-Match` is false, as it is for a missing resource, so the file should not be created; whether the
 answer is 412 or 404 is not determined. The other providers keep the promise in a documented or verifiable way:
 Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nextcloud by answering 412 (sabre/dav's

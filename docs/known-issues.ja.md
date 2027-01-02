@@ -702,8 +702,8 @@ Keystore サービスとの接続が切れたときも null になる: `android.
 
 `CloudStorage.upload` は、リビジョンを確かめる書き込みがファイルを作らないことを約束している。`OneDriveStorage.upload` は
 期待する `eTag` を `PUT …:/content` の `If-Match` で送り、412 を競合として扱う。Graph の `driveitem-put-content` の
-リファレンスは `If-Match` に触れておらず、エラー表にあるのは「412: A precondition provided in the request (such as an
-if-match header) doesn't match the resource's current state」だけである。RFC 9110 §13.1.1 は、`If-Match` が偽の要求——
+リファレンスは `If-Match` に触れておらず、Graph 全体のエラー応答の一覧に「412: A precondition provided in the request
+(such as an if-match header) doesn't match the resource's current state」とあるだけである。RFC 9110 §13.1.1 は、`If-Match` が偽の要求——
 リソースが無ければ偽になる——をサーバーが実行してはならないとするので、ファイルは作られないはずである。ただし、返るのが
 412 か 404 かは決まらない。ほかのプロバイダーは、文書化された、または確かめられる形でこの約束を守る: Dropbox は
 `strict_conflict`（Dropbox の `files.stone` の `CommitInfo`）、Nextcloud は 412 を返すこと（sabre/dav の
