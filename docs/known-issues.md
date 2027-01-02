@@ -457,7 +457,9 @@ recognise each other's row even if one renamed it before the rename reached the 
 a different name-derived id on each device: the pair `(v2_id, id)` is an identity edge (`ks_v2_edge`), and every merge
 moves all rows of one identity onto its canonical id, the smallest row id of the identity — never a pre-upgrade id (see "Identities of tags
 and folders" in [sync-architecture.md](sync-architecture.md)). The column travels in transport files and is NULL on a row
-created after the migration. The edges travel in full sends and bases, and in a delta when they were recorded since the last send.
+created after the migration. The edges travel in full sends and bases. A delta carries those recorded in the outbox
+(an ordinary sync merge records none: the file they came from reaches the other devices too) and the folder edges needed to
+resolve an old folder id it names.
 
 ### Why it cannot simply be dropped once every device has upgraded
 
