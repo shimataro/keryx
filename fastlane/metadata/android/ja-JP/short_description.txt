@@ -1,1 +1,1 @@
-複数デバイスをまたぐ RSS リーダー。ローカルファースト設計、クラウド同期は任意。
+ローカルファーストな RSS リーダー。Nextcloud / Dropbox / Microsoft OneDrive 同期は任意

@@ -121,14 +121,20 @@ Android set (`fastlane/README.md`):
 | `2.png` | Reader (an English featured article) | Article list and reader, inner display (open, landscape), with an English featured article open | Three panes, landscape, with a featured article open |
 | `3.png` | Feed list with folders and tags | Feed list with folders and tags, outer display (closed) | Three panes, portrait |
 
+The iPhone Duo shots still show toolbar buttons the app no longer has (the notification
+bell, for one); retake them with an Xcode that has the iPhone Duo simulator (Xcode 26.3 does not).
+
 To retake them:
 
 - Build the app for the simulator, create one simulator per device class, `simctl erase` it, install the
   app, and write `{"notificationEnabled":false}` to `Library/Application Support/Keryx/local_settings.json`
   in its data container (the file's presence marks Setup as done and nothing asks for notification
-  permission). Set the language and region with `-AppleLanguages "(ja)" -AppleLocale ja_JP` when launching.
+  permission). Set the language and region with `-AppleLanguages "(ja)" -AppleLocale ja_JP` when launching. The iPad's
+  status bar shows a date, which follows the simulator's own language: set `AppleLanguages` and `AppleLocale` in its
+  `.GlobalPreferences` (`simctl spawn <device> defaults write`) and restart it.
 - Import an OPML with `simctl openurl <device> file://<path>.opml`. Use only feeds whose content is safe in a
-  store listing and avoid commercial news sites, as for Android. The current set — en-US: NASA and English
+  store listing and avoid commercial news sites, as for Android. The current set — en-US: NASA Image of
+  the Day (`https://www.nasa.gov/feeds/iotd-feed/`; the main NASA feed also carries political news) and English
   Wikipedia (featured articles, picture of the day); ja: JAXA press releases, NAOJ news and Japanese
   Wikipedia (featured articles), plus the two English Wikipedia feeds for the reader shots, because the
   simulator's web view draws Japanese text as empty boxes (Safari does too; the app is unaffected). Put
@@ -162,28 +168,33 @@ Three per locale in `screenshots/<en-US|ja>/mac/`. App Store Connect takes 16:10
 
 | File | en-US | ja |
 | --- | --- | --- |
-| `1.png` | All Feeds, light, a NASA article with its photo open | All Feeds, light, a NAOJ news article with its photo open |
+| `1.png` | All Feeds, light, a Wikipedia picture of the day open | All Feeds, light, a NAOJ news article with its photo open |
 | `2.png` | All Feeds, light, the Wikipedia featured article open | All Feeds, light, the Japanese Wikipedia featured article open |
-| `3.png` | All Feeds, dark, the Wikipedia picture of the day open | The Wikipedia feed, dark, a featured article open |
+| `3.png` | All Feeds, dark, another Wikipedia picture of the day open | All Feeds, dark, another Japanese Wikipedia featured article open |
 
 To retake them:
 
-- Use the same kind of feeds and the same content checks as above, minus NASA's Image of the Day feed (it repeats the
-  NASA feed's posts without their pictures). The Mac's web view draws Japanese correctly, so the ja shots use
+- Use the same feeds and the same content checks as above. NASA's Image of the Day posts carry no picture of their own,
+  so open a Wikipedia article for the shots that show one. The Mac's web view draws Japanese correctly, so the ja shots use
   Japanese articles throughout. Check the article list as well as the opened article: JAXA's and NAOJ's lists carry
   third-party brands now and then (a fashion label, a game), so pick a list that shows none.
-- Build the `KeryxMacAppStore` scheme in Release, so the shots show the Mac App Store build.
-- Never point it at your own data. Quit any running Keryx, then launch the build with a scratch data directory
-  inside the app's container (the sandbox allows nothing else), plus the language and theme:
-  `open -n --env "KERYX_DATA_DIR=$HOME/Library/Containers/works.merc.keryx/Data/tmp/keryx-screenshots" <Keryx.app> --args -AppleLanguages "(ja)" -AppleLocale ja_JP`,
-  after writing `{"notificationEnabled":false,"themeMode":"light"}` (or `"dark"`) to `local_settings.json` there.
-  Use the theme setting rather than the system appearance. Delete the directory when done.
-- Import the OPML through File ▸ Import OPML…; handing the file to `open` did not import it. Wait about 40 s for
-  the favicons, and click the new-articles pill to scroll to the top.
+- Build the `KeryxMacAppStore` scheme in Release, so the shots show the Mac App Store build, with
+  `PRODUCT_BUNDLE_IDENTIFIER=works.merc.keryx.shots CODE_SIGNING_ALLOWED=NO`, then sign it ad hoc
+  (`codesign -f -s - --deep <Keryx.app>`). The separate ID gives it preferences of its own, so your own Keryx can keep
+  running. Signed this way the app is not sandboxed and can use a data directory anywhere.
+- Never point it at your own data. Launch it with a scratch data directory, plus the language:
+  `open -n --env "KERYX_DATA_DIR=<scratch directory>" <Keryx.app> --args -AppleLanguages "(ja)" -AppleLocale ja_JP`.
+  Put two files there first: `keryx.db`, copied from the data container of a simulator that has imported the OPML (quit
+  the app there first, copy `keryx.db-wal` along with it, since recent articles may be only there, and run `PRAGMA wal_checkpoint(TRUNCATE)` on the copy), and a `local_settings.json` such as
+  `{"notificationEnabled":false,"themeMode":"light","lastArticleId":"<id from the articles table>"}`, which opens that
+  article at launch. Use the theme setting (`"dark"`) rather than the system appearance.
+- Wait about 10 s for the article's pictures and the favicons, and check that no picture is missing.
 - Set the window to 1440×900 points with System Events, and capture it without its shadow with
-  `screencapture -o -l <window id>` (the window id from `CGWindowListCopyWindowInfo`). Sidebar rows need a real mouse
-  click (a `CGEvent` posted to the HID tap); System Events' `click at` doesn't select them.
-- Take each shot from fresh data, so rows read for an earlier shot don't show up dimmed.
+  `screencapture -o -l <window id>` (the window id from `CGWindowListCopyWindowInfo`).
+  Address the process by its PID, since your own Keryx has the same name.
+- Take each shot from a fresh copy of the data, so rows read for an earlier shot don't show up dimmed. When done, delete
+  the scratch directory and the `works.merc.keryx.shots` entries under `~/Library` (`Caches`, `HTTPStorages`,
+  `Preferences`, `WebKit`).
 - The capture keeps the window's transparent rounded corners. Flatten them before `optipng`:
   `magick in.png -background white -alpha remove -alpha off PNG24:out.png`, with `black` for the dark shot.
 

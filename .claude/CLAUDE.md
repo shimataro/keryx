@@ -107,6 +107,13 @@ workaround as a complete fix. (This concerns *bug fixing*; behavior-preserving
 refactors and perf work still follow the small, independently-revertible-batch
 discipline of the `refactor` / `perf-tune` skills.)
 
+## Store listings
+
+A change that adds, changes or removes something a user would choose the app for — a feature, a supported
+service or platform, a privacy property — is not complete until `README.md` and its translations and every
+store's listing say so, in the same change. `distribution/README.md` lists the files per store. If the
+change is too small to mention there, or makes the store screenshots outdated, say so in the summary.
+
 ## Error handling and race conditions
 
 **Improbable is not impossible — "it practically never happens" means "it will happen someday".**

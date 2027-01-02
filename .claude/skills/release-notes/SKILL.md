@@ -251,7 +251,8 @@ Rules:
   "Remote URL" above); otherwise substitute the normalized repo URL for `<normalized-repo-url>`.
 - Output the final Markdown inside a fenced code block so it is easy to copy.
 - Do not add any extra commentary outside the code block except a brief
-  introduction such as "Here are the release notes for \<new-version\>."
+  introduction such as "Here are the release notes for \<new-version\>.", and the two
+  sections below.
 
 ### Open GitHub release page
 
@@ -289,3 +290,39 @@ Example for a pre-release:
 ```text
 https://github.com/shimataro/keryx/releases/new?tag=v1.2.3-alpha.1&target=v1&title=v1.2.3-alpha.1%20released&body=%3Crelease%20notes%20of%20v1.2.3-alpha.1%3E&prerelease=1
 ```
+
+### Store listings to update
+
+After the URL, output what has to be updated by hand in the stores. Skip this section for a
+pre-release: the listings describe the stable version.
+
+1. Find the previous **stable** tag. It is not the latest tag when that one is a pre-release, and a
+   listing changed before the pre-release still has to reach the stores:
+
+   ```bash
+   git tag --merged HEAD --list 'v*' --sort=-v:refname | grep -vF -e '-' | head -1
+   ```
+
+   If there is none, compare from the latest tag.
+2. List the listing sources that changed since then:
+
+   ```bash
+   git diff --stat <stable-tag>..HEAD -- fastlane distribution/play distribution/app-store snap/snapcraft.yaml composeApp/packaging/linux
+   ```
+
+   For `snap/snapcraft.yaml`, read the diff: only `summary` and `description` are part of the listing.
+   Changes to a README under these directories are not part of a listing.
+3. Read `distribution/README.md` for how and when each store is updated, and output one row per
+   store that needs manual work — the store, the fields, the source files to copy from, and when.
+   Name the stores that update by themselves in one line below the table. If nothing changed, say
+   that no listing changed since `<stable-tag>`.
+
+   Either way, add that this covers only the changes since `<stable-tag>`, and that a store updated by
+   hand can be further behind (an App Store version can stay in review while later releases go out): for
+   each of them, the user should check which release its listing was last updated for and, if that is
+   older than `<stable-tag>`, run the command of step 2 from that release's tag.
+4. Collect the new features and the improvements since `<stable-tag>`, and compare them with the listings.
+   The release notes alone are not enough when the latest tag is a pre-release: they leave out what came
+   before it, so read the changes from `<stable-tag>` to the latest tag as well. Name each feature or
+   improvement (a newly supported service, say) that a user would choose the app for and that a listing
+   lacks, and the files it is missing from. Only report it; this skill does not edit files.
