@@ -1987,8 +1987,9 @@ holding a `keryx.db` of an older schema version with a few hundred thousand arti
 The rows use the system's own button styles, so how they look and respond is the OS's. On macOS and iOS,
 in light and dark mode:
 
-- Subscribe to a feed whose server answers 410, and refresh: clicking anywhere on the notification's row,
-  its empty part included, selects that feed and closes the list.
+- Subscribe to a working feed, have its server answer 410 from then on (a feed that already does cannot be
+  subscribed to), and refresh: clicking anywhere on the notification's row, its empty part included, selects
+  that feed and closes the list.
 - Refresh with no connection: clicking the notification shows the explanation.
 - The "×" removes only its own notification and never runs the row's action; "Dismiss All" empties the
   list and is then disabled.
