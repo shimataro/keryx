@@ -555,7 +555,7 @@ snapd のポリシー上自動接続されないうえ、Snapcraft のレビュ�
 アクセスは `gnome` 拡張機能がすでに付与している `desktop` プラグで足りるため、特権インターフェースも
 手動の `snap connect` も不要になる。libsecret（や portal）に到達できない場合、
 `LibSecretTokenStorage` は、OS のセキュアストアが使えない場合に他のプラットフォームでもすでに
-使っている権限制限付きの平文フォールバックファイルへフォールバックする。`SECURITY.md` 参照。
+使っている権限制限付きの平文フォールバックファイルへフォールバックする。`SECURITY.ja.md` 参照。
 これは黙って行われるわけではなく、`CloudSession`が通知センターに警告を出す。`error-design.ja.md`
 参照。この（`gnome` 拡張機能がすでに前提とするデスクトップ基盤の一部である portal が相手なので、
 稀であるはずの）ケースには、逃げ込める特権インターフェースは存在しない——実際の対処法は
@@ -572,7 +572,7 @@ snapd のポリシー上自動接続されないうえ、Snapcraft のレビュ�
 `parts.keryx` の `stage-packages: [libsecret-1-0]` が対処法になる。
 
 `home`は、OPMLインポート/エクスポートのファイル選択ダイアログ（`JFileChooser`、
-`app-architecture.md`参照）がユーザーのホームディレクトリ配下の非隠しファイルへ
+`app-architecture.ja.md`参照）がユーザーのホームディレクトリ配下の非隠しファイルへ
 アクセスするためのものである — ただし隠しファイル・隠しディレクトリへのアクセスは
 明示的に除外される。そのため、後述の`keryx://` URIスキームと`.opml`関連付けの自己登録
 （`LinuxUriSchemeRegistrar`/`LinuxOpmlAssociationRegistrar`）がホスト側の
@@ -667,8 +667,8 @@ JDK のバージョンを変更した際は、`snap/snapcraft.yaml` の `lint:` 
 - `GDBus.Error:org.freedesktop.portal.Error.NotAllowed: This call is not available inside the
   sandbox`: 下層のネイティブツールキット（GTK/AWT）が、strict サンドボックスでは提供されない
   xdg-desktop-portal 呼び出しをプローブしているだけ。Keryx 自身のファイルダイアログやメニューは
-  `JFileChooser` / `java.awt.FileDialog` / AWT のポップアップを使っており（`external-spec.md`
-  の「UI Direction」参照）、portal は一切使っていないため、これはアプリ自身の呼び出しが
+  `JFileChooser` / `java.awt.FileDialog` / AWT のポップアップを使っており（`external-spec.ja.md`
+  の「UI 方針」参照）、portal は一切使っていないため、これはアプリ自身の呼び出しが
   失敗しているわけではない。
 
 デスクトップランタイムの `slf4j` プロバイダは `slf4j-jdk14`

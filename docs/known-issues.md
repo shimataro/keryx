@@ -456,8 +456,10 @@ creation-time name derives from and kept the pre-upgrade id in `v2_id`. Two devi
 recognise each other's row even if one renamed it before the rename reached the other, which would otherwise derive
 a different name-derived id on each device: the pair `(v2_id, id)` is an identity edge (`ks_v2_edge`), and every merge
 moves all rows of one identity onto its canonical id, the smallest row id of the identity — never a pre-upgrade id (see "Identities of tags
-and folders" in [sync-architecture.md](sync-architecture.md)). The column travels in transport files, as do the edge
-tables in full sends and bases, and is NULL on a row created after the migration.
+and folders" in [sync-architecture.md](sync-architecture.md)). The column travels in transport files and is NULL on a row
+created after the migration. The edges travel in full sends and bases. A delta carries those recorded in the outbox
+(an ordinary sync merge records none: the file they came from reaches the other devices too) and the folder edges needed to
+resolve an old folder id it names.
 
 ### Why it cannot simply be dropped once every device has upgraded
 
@@ -495,10 +497,14 @@ The removal must be performed by a schema migration after version 3 (the next ve
    remap triggers re-resolve `feeds.folder_id` through `ks_id_remap` — which is why every alias must have its entry
    before the edges that would otherwise reveal it are dropped.
 2. **Drop `v2_id` from `tags` and `folders`, and drop `ks_v2_edge`.**
-3. **Remove the identity step and the edges from the sync code and transport format:** `V2IdentitySql`, the edge
-   recording in `MergeSql`, `TransportSchema` (`v2_id` and `folder_v2_edges` / `tag_v2_edges`, with a transport
-   migration), `ReduceSql`'s edge fold, `DeltaExportSql`, `MergeSchema`, and the re-key logic itself. `ks_id_remap`
-   stays (stale ids held outside the database still resolve through it).
+3. **Remove the identity step and the edges from the sync code and the transport format** (with a transport migration).
+   Find every place with a case-insensitive search for `v2_id`, `v2_edge`, `EDGE_TABLES` and `V2IdentitySql` rather than
+   from a list here. Three things need more than deletion:
+   - `V2IdentitySql`'s `canonTable` / `cloudTable` move elsewhere, since `FeedIdentitySql` uses them for feeds.
+   - `SyncValidationSql.transportClosureChecks` accepts a feed's folder alias only through `folder_v2_edges`, and the aliases
+     step 1 leaves in `ks_feed_folder_raw` are still sent, so files need another way to make them resolvable.
+   - `ks_id_remap` stays (stale ids held outside the database still resolve through it), and so do `2.sqm` and
+     `TagFolderIdRekey`, as long as a version-2 database can be upgraded.
 
 ## Google Drive: an upload can overwrite another device's upload unnoticed
 
@@ -748,8 +754,8 @@ documentation does not pin down.
 
 `CloudStorage.upload` promises that a revision-checked write never creates the file. `OneDriveStorage.upload` sends
 the expected `eTag` as `If-Match` on `PUT …:/content` and takes a 412 as a conflict. Graph's `driveitem-put-content`
-reference does not mention `If-Match`; its error table has only "412: A precondition provided in the request (such
-as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
+reference does not mention `If-Match`; only Graph's general list of error responses has "412: A precondition provided in
+the request (such as an if-match header) doesn't match the resource's current state". RFC 9110 §13.1.1 says a server must not perform a
 request whose `If-Match` is false, as it is for a missing resource, so the file should not be created; whether the
 answer is 412 or 404 is not determined. The other providers keep the promise in a documented or verifiable way:
 Dropbox through `strict_conflict` (`CommitInfo` in Dropbox's `files.stone`), Nextcloud by answering 412 (sabre/dav's
@@ -891,7 +897,8 @@ running behind can be taken for an old one. This build never sends into, folds i
 it and replaces it by a format-4 one ("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)),
 after which an earlier build stops at the format-4 pointer ("update the app") before writing anything — unless its
 name lookup misses that pointer ("Delta sync: an earlier build that misses a format-4 pointer leaves its generation
-unreceived" below), when it starts a format-3 generation of its own, which this build moves from again. The exposure is
+unreceived" below), when it creates a format-3 pointer — naming its own generation again if it is v0.30.0 and has sent into
+that generation, a new one otherwise — which this build moves from again. The exposure is
 the time an earlier build syncs in a format-3 generation before a device of this build moves it — including again
 after an earlier build's manual reset, which writes a format-3 pointer.
 
@@ -906,10 +913,10 @@ Every device on a build of transport format 4 or later.
 
 ## Delta sync: an earlier build that misses a format-4 pointer leaves its generation unreceived
 
-**Triage**: `Expires over time`
+**Triage**: `Expires over time`, `Non-shipping build only`
 
-**Status**: not fixed on this side — it lives in earlier builds (v0.30.0 up to transport format 4), and ends once every
-device is updated. Nothing is lost; the costs are generation switches, transfers and cloud storage.
+**Status**: not fixed on this side — it lives in the unreleased builds between v0.30.0 and transport format 4, and ends once
+every device that ran one is updated. Nothing is lost; the costs are generation switches, transfers and cloud storage.
 
 ### Symptom
 
@@ -921,7 +928,7 @@ merges nothing (it cannot read that format's file names), marks it with its own 
 (`ks-<gen>-retired.json`), creates a format-3 generation of its own from its full state, and creates a pointer for it —
 on Google Drive possibly beside the format-4 one. Every device of this build then switches again: a self-repair of the
 marked generation, or a move from the format-3 pointer, each receiving from the format-4 generation before leaving it
-("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). v0.30.0, the released build, knows no
+("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). v0.30.0, the last release before format 4, knows no
 markers: a device on it that misses the pointer creates one naming its own generation again instead ("Cloud sync: a
 retired generation can be made current again" below). The earlier build reads the format-4
 pointer at its next sync and stops — or, should both of its lookups miss it again, starts another format-3 generation.
@@ -1922,7 +1929,7 @@ files but leaves it for a new one, retired by its receipt marker once a send has
 ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
 that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
-build older than the markers (v0.30.0, the released one) re-creates a deleted pointer and no device of this build has since made a sync that may
+build older than the markers (v0.30.0 is the only release among them that uses a sync pointer) re-creates a deleted pointer and no device of this build has since made a sync that may
 transfer in bulk. This closes once every device syncing to the folder is updated; such a build cannot be changed after
 the fact.
 
@@ -2087,8 +2094,9 @@ feed's new articles stop arriving, and subscribing to it again under its old id 
 Feed `a` moves from X to Y on device 1. Another feed is then served at X, and device 1 or a third device subscribes to it as
 `b`. Device 2 still holds `a@X`. When it merges a file with `b@X`, two ids hold one URL at once, which is exactly what makes a feed
 identity edge (`FeedIdentitySql.recordUrlEdges`; a fold does the same, `ReduceSql.feedUrlEdges`). That `a` had already left X
-is not known there yet. No edge is needed when a device that has not received the move subscribes to X itself, or did so under the id
-`a` was made with: a feed's id derives from its URL, so the new feed takes `a`'s own id at once. The edge set only grows, so the merge is never undone once the move arrives.
+is not known there yet. No edge is needed when `a` has the id derived from X
+and X is subscribed on a device where that id is free: the new feed then takes `a`'s own id at once. (A new feed gets the id derived
+from the URL it is subscribed at, or a random one when a feed on the device holds that id or `ks_id_remap` maps it to another.) The edge set only grows, so the merge is never undone once the move arrives.
 
 ### Ruled out
 
