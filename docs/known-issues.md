@@ -2089,8 +2089,8 @@ feed's new articles stop arriving, and subscribing to it again under its old id 
 Feed `a` moves from X to Y on device 1. Another feed is then served at X, and device 1 or a third device subscribes to it as
 `b`. Device 2 still holds `a@X`. When it merges a file with `b@X`, two ids hold one URL at once, which is exactly what makes a feed
 identity edge (`FeedIdentitySql.recordUrlEdges`; a fold does the same, `ReduceSql.feedUrlEdges`). That `a` had already left X
-is not known there yet. No edge is needed when a device that has not received the move subscribes to X itself, or did so under the id
-`a` was made with: a feed's id derives from its URL, so the new feed takes `a`'s own id at once. The edge set only grows, so the merge is never undone once the move arrives.
+is not known there yet. No edge is needed when `a` was first subscribed at X and a device that
+does not hold `a` subscribes to X itself: a feed's id derives from the URL it is subscribed at, so the new feed takes `a`'s own id at once. The edge set only grows, so the merge is never undone once the move arrives.
 
 ### Ruled out
 
