@@ -110,5 +110,5 @@ timing) is itself a finding.
     grep -rn "\.cancel(\|\.close()\|use {" <changed files>
 
 `docs/app-architecture.md` explains why `DatabaseMerger` owns a dedicated connection;
-`docs/known-issues.md` records a real UI-thread crash from selection churn and a WebView freeze —
-check whether the diff re-enters either area.
+`docs/known-issues.md` records a real UI-thread crash from selection churn and a window that looks
+frozen where the web view has no native library (Linux on arm64) — check whether the diff re-enters either area.
