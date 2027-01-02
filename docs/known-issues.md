@@ -908,10 +908,10 @@ Every device on a build of transport format 4 or later.
 
 ## Delta sync: an earlier build that misses a format-4 pointer leaves its generation unreceived
 
-**Triage**: `Expires over time`
+**Triage**: `Expires over time`, `Non-shipping build only`
 
-**Status**: not fixed on this side — it lives in earlier builds (v0.30.0 up to transport format 4), and ends once every
-device is updated. Nothing is lost; the costs are generation switches, transfers and cloud storage.
+**Status**: not fixed on this side — it lives in the unreleased builds between v0.30.0 and transport format 4, and ends once
+every device that ran one is updated. Nothing is lost; the costs are generation switches, transfers and cloud storage.
 
 ### Symptom
 
@@ -923,7 +923,7 @@ merges nothing (it cannot read that format's file names), marks it with its own 
 (`ks-<gen>-retired.json`), creates a format-3 generation of its own from its full state, and creates a pointer for it —
 on Google Drive possibly beside the format-4 one. Every device of this build then switches again: a self-repair of the
 marked generation, or a move from the format-3 pointer, each receiving from the format-4 generation before leaving it
-("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). v0.30.0, the released build, knows no
+("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)). v0.30.0, the last release before format 4, knows no
 markers: a device on it that misses the pointer creates one naming its own generation again instead ("Cloud sync: a
 retired generation can be made current again" below). The earlier build reads the format-4
 pointer at its next sync and stops — or, should both of its lookups miss it again, starts another format-3 generation.
