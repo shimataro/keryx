@@ -897,7 +897,8 @@ running behind can be taken for an old one. This build never sends into, folds i
 it and replaces it by a format-4 one ("Moving from transport format 3" in [sync-architecture.md](sync-architecture.md)),
 after which an earlier build stops at the format-4 pointer ("update the app") before writing anything — unless its
 name lookup misses that pointer ("Delta sync: an earlier build that misses a format-4 pointer leaves its generation
-unreceived" below), when it starts a format-3 generation of its own, which this build moves from again. The exposure is
+unreceived" below), when it creates a format-3 pointer — naming its own generation again if it is v0.30.0 and has sent into
+that generation, a new one otherwise — which this build moves from again. The exposure is
 the time an earlier build syncs in a format-3 generation before a device of this build moves it — including again
 after an earlier build's manual reset, which writes a format-3 pointer.
 
