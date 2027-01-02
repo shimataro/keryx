@@ -1711,7 +1711,7 @@ thumb の比率計算そのものは `ScrollIndicatorGeometryTest.kt` が単体�
 
 通知センターの入口の描画位置は `NotificationCenterPlacementTest.kt` がカバーする: フィード一覧の
 フッターの行で、常に表示し、記事一覧には置かない。狭いレイアウトではドロワーから開き、ドロワーの
-ボタンが件数をバッジで示す（`error-design.md` の「Notification Center」参照）。Snackbar の方針自体は
+ボタンが件数をバッジで示す（`error-design.ja.md` の「通知センター」参照）。Snackbar の方針自体は
 `ForegroundAlertSnackbarTest.kt` / `NotificationCenterViewModelTest.kt` がカバーする。テストで
 確認できないのは、Snackbar がプラットフォーム上で実際に**見える**かどうかと、`LocalWindowInfo` の
 フォーカスフラグが実機で想定どおりに振る舞うかどうか。スマホサイズの実機/エミュレータで確認する:

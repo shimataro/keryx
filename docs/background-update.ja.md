@@ -120,7 +120,7 @@ FTS の再構築に枠を使わないようにするため。起動時シーケ�
 `SyncTrigger.AUTOMATIC` の試行がゲートされる状態。`SyncRepository.sync` 自身の KDoc 参照）は
 `sync()` が本当の no-op になる。捕捉した例外（`sync()` 自身の `Result` 型ではなく予期しない失敗）は
 `Result.retry()` を返し、リトライは `WorkManager` 自身のバックオフ方針に委ねる。`sync()` が
-`Result.Err` を返した場合は別途扱われ、`error-design.md` のオートリトライ表がリトライ可能と定める
+`Result.Err` を返した場合は別途扱われ、`error-design.ja.md` のオートリトライ表がリトライ可能と定める
 分類（`isRetryableSyncFailure`）に限り `Result.retry()` とし、リトライ不可と定める恒久的な失敗
 （`CloudAuthException`/`SchemaVersionException`/`CloudDataIncompatibleException`、端末が受け付けるより大きい同期ファイル）は次回の
 定期実行に委ねる。
@@ -424,7 +424,7 @@ Compose 版から SwiftUI アプリへの一度きりの移行（SwiftUI アプ�
       同じ扱いになるが、理由はより単純で、`/snap/keryx/…` マウントが読み取り専用の squashfs
       イメージだからである——アプリ内アップデートが書き込みたくても書き込む先が無い。`release.yml`
       の `package-snap` ジョブは `SNAPCRAFT_STORE_CREDENTIALS` が設定されていれば Snap Store への
-      公開を行う（`build.md` 参照）。Store からインストールされた snap は、このアプリ自身の
+      公開を行う（`build.ja.md` 参照）。Store からインストールされた snap は、このアプリ自身の
       アップデート経路とは無関係に、snapd 自身のバックグラウンド自動リフレッシュの恩恵を受ける。
       それでも `LINUX_SNAP` インストールはストアでの公開状況に関わらずすべて変わらず
       `OpenReleasePage` に振り分けられる——GitHub Release の添付ファイル（Store 公開物と同一の
