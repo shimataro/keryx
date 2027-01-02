@@ -307,7 +307,7 @@ pre-release: the listings describe the stable version.
 2. List the listing sources that changed since then:
 
    ```bash
-   git diff --stat <stable-tag>..HEAD -- fastlane distribution snap/snapcraft.yaml composeApp/packaging/linux
+   git diff --stat <stable-tag>..HEAD -- fastlane distribution/play distribution/app-store snap/snapcraft.yaml composeApp/packaging/linux
    ```
 
    For `snap/snapcraft.yaml`, read the diff: only `summary` and `description` are part of the listing.

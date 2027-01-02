@@ -12,8 +12,7 @@ paths:
 what has to differ between stores. Read it before editing any of them.
 
 - **Update every store the change concerns, in every locale the source has** — not only the file you
-  opened. A feature missing from one listing is how the Snap Store came to lack Nextcloud after the
-  others had it. Keep them in step with the feature list in `README.md` and its translations.
+  opened: the listing nobody opens is the one that falls behind. Keep them in step with the feature list in `README.md` and its translations.
 - **Describe what the build in that store does.** F-Droid has no Google Drive sync and no update
   check; App Store text names no other platform or store.
 - **Check the length limits** (each directory's README) with `wc -m`, or `wc -c` where the limit is in
