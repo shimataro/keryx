@@ -18,6 +18,7 @@ struct ArticleTableLayoutTests {
         from old: [String],
         to new: [String],
         anchor: ScrollAnchor?,
+        topInset: CGFloat = 0,
         resetToTop: Bool = false
     ) -> CGFloat {
         ArticleTableLayout.scrollOffset(
@@ -27,6 +28,7 @@ struct ArticleTableLayoutTests {
             anchor: anchor,
             rowHeight: rowHeight,
             viewportHeight: viewportHeight,
+            topInset: topInset,
             resetToTop: resetToTop
         )
     }
@@ -103,5 +105,49 @@ struct ArticleTableLayoutTests {
     func anEmptyListStaysAtTheTop() {
         let anchor = ScrollAnchor(id: "a3", offset: 0)
         #expect(offset(from: ids(0..<10), to: [], anchor: anchor) == 0)
+    }
+
+    // MARK: - With a margin above the first row
+
+    private let topInset: CGFloat = 10
+
+    @Test
+    func theMarginShiftsEveryRowsPosition() {
+        let old = ids(20..<100)
+        let anchor = ScrollAnchor(id: "a50", offset: 12)
+        #expect(offset(from: old, to: ids(0..<100), anchor: anchor, topInset: topInset) == topInset + 50 * rowHeight + 12)
+    }
+
+    @Test
+    func aListShowingItsMarginDoesNotMoveWhenItsFirstRowStaysFirst() {
+        let anchor = ScrollAnchor(id: "a0", offset: -topInset)
+        #expect(offset(from: ids(0..<100), to: ids(0..<120), anchor: anchor, topInset: topInset) == 0)
+    }
+
+    @Test
+    func rowsInsertedAboveAListShowingItsMarginLandOutOfView() {
+        // A strip of the inserted row left showing would count it as seen, and no pill would say it arrived.
+        let anchor = ScrollAnchor(id: "a1", offset: -topInset)
+        #expect(offset(from: ids(1..<100), to: ids(0..<100), anchor: anchor, topInset: topInset) == topInset + rowHeight)
+    }
+
+    @Test
+    func aListShowingItsMarginStaysAtTheTopWhenItsFirstRowIsRemoved() {
+        let anchor = ScrollAnchor(id: "a0", offset: -topInset)
+        #expect(offset(from: ids(0..<100), to: ids(1..<100), anchor: anchor, topInset: topInset) == 0)
+    }
+
+    @Test
+    func theEndOfTheListIncludesTheMargin() {
+        let rows = ids(0..<100)
+        let anchor = ScrollAnchor(id: "a99", offset: 0)
+        #expect(offset(from: rows, to: rows, anchor: anchor, topInset: topInset) == topInset + 100 * rowHeight - viewportHeight)
+    }
+
+    @Test
+    func resetShowsTheMargin() {
+        let rows = ids(0..<100)
+        let anchor = ScrollAnchor(id: "a50", offset: 10)
+        #expect(offset(from: rows, to: rows, anchor: anchor, topInset: topInset, resetToTop: true) == 0)
     }
 }

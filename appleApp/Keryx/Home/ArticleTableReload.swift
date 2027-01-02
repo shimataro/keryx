@@ -20,7 +20,7 @@ enum ArticleTableReload {
         scroll(scrollView, toContentOffset: offset())
     }
 
-    /// Scrolls so that `offset` (measured from the first row's top edge) sits right under the
+    /// Scrolls so that `offset` (measured from the table's top edge) sits right under the
     /// toolbar.
     static func scroll(_ scrollView: NSScrollView, toContentOffset offset: CGFloat) {
         let clipView = scrollView.contentView

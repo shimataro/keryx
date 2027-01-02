@@ -194,6 +194,7 @@ struct ArticleTableView: NSViewRepresentable {
                     anchor: anchor,
                     rowHeight: table.rowHeight,
                     viewportHeight: viewportHeight,
+                    topInset: topInset,
                     resetToTop: resetPending
                 )
             }
@@ -213,7 +214,7 @@ struct ArticleTableView: NSViewRepresentable {
 
         private func scrollToFreshEnd(newestFirst: Bool) {
             guard let table else { return }
-            let end = max(0, CGFloat(rows.rows.count) * table.rowHeight - viewportHeight)
+            let end = max(0, topInset + CGFloat(rows.rows.count) * table.rowHeight - viewportHeight)
             scroll(toContentOffset: newestFirst ? 0 : end)
         }
 
@@ -267,15 +268,19 @@ struct ArticleTableView: NSViewRepresentable {
 
         private var viewportHeight: CGFloat { contentVisibleRect.height }
 
-        /// The top visible row and how far past its top edge the list is scrolled.
+        /// The margin the table's style puts above the first row; `0` without rows.
+        private var topInset: CGFloat { table?.rect(ofRow: 0).minY ?? 0 }
+
+        /// The top visible row and how far past its top edge the list is scrolled — negative while
+        /// the margin above the first row is showing.
         private func currentAnchor(in list: ArticleRowList) -> ScrollAnchor? {
             guard let table, !list.rows.isEmpty, table.rowHeight > 0 else { return nil }
-            let top = max(0, contentVisibleRect.minY)
-            let index = min(Int(top / table.rowHeight), list.rows.count - 1)
+            let top = max(0, contentVisibleRect.minY) - topInset
+            let index = min(Int(max(0, top) / table.rowHeight), list.rows.count - 1)
             return ScrollAnchor(id: list.rows[index].id, offset: top - CGFloat(index) * table.rowHeight)
         }
 
-        /// Scrolls so that `offset` (measured from the first row's top edge) sits right under the
+        /// Scrolls so that `offset` (measured from the table's top edge) sits right under the
         /// toolbar.
         private func scroll(toContentOffset offset: CGFloat) {
             guard let scrollView else { return }

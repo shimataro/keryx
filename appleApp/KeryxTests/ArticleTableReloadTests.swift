@@ -17,7 +17,7 @@ struct ArticleTableReloadTests {
         let table: NSTableView
         var rowCount: Int
 
-        init(rowCount: Int, startOffset: CGFloat) {
+        init(rowCount: Int, startOffset: CGFloat, style: NSTableView.Style) {
             self.rowCount = rowCount
             window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 300, height: 500),
@@ -29,6 +29,7 @@ struct ArticleTableReloadTests {
             table = NSTableView()
             table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c")))
             table.headerView = nil
+            table.style = style
             table.usesAutomaticRowHeights = false
             table.rowHeight = ArticleTableReloadTests.rowHeight
             table.intercellSpacing = .zero
@@ -53,8 +54,10 @@ struct ArticleTableReloadTests {
         }
     }
 
-    private func reload(from oldCount: Int, scrolledTo start: CGFloat, to newCount: Int, target: CGFloat) -> CGFloat {
-        let fixture = Fixture(rowCount: oldCount, startOffset: start)
+    private func reload(
+        from oldCount: Int, scrolledTo start: CGFloat, to newCount: Int, target: CGFloat, style: NSTableView.Style = .plain
+    ) -> CGFloat {
+        let fixture = Fixture(rowCount: oldCount, startOffset: start, style: style)
         defer { fixture.window.close() }
         #expect(fixture.contentOffset == start)
         fixture.rowCount = newCount
@@ -71,6 +74,12 @@ struct ArticleTableReloadTests {
     @Test
     func shrinkingWhileScrolledLandsOnTheTarget() {
         #expect(reload(from: 40, scrolledTo: 900, to: 20, target: 300) == 300)
+    }
+
+    @Test
+    func shrinkingAnInsetTableLandsOnTheTarget() {
+        #expect(reload(from: 40, scrolledTo: 900, to: 20, target: 300, style: .inset) == 300)
+        #expect(reload(from: 40, scrolledTo: 150, to: 1, target: 0, style: .inset) == 0)
     }
 
     @Test
