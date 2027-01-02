@@ -1485,8 +1485,9 @@ iOS アプリと Mac App Store ビルドは、`.github/workflows/publish-app-sto
 **GitHub Release が先。** App Store の審査には 1 週間以上かかることがあるので、待つのはそのストアだけにする:
 
 1. いつもどおり GitHub Release `v<version>` を公開する。ほかのプラットフォームは `release.yml` が出す。
-2. ストアの文章やスクリーンショットが変わっていれば、先に App Store Connect でそのバージョンを作り、iOS と macOS の
-   両方で差し替える。ワークフローは既定で審査に提出するため。[`distribution/README.md`](../distribution/README.md) を参照。
+2. ストアの文章やスクリーンショットが変わっていれば、先に App Store Connect で、iOS と macOS の両方を
+   差し替える。ワークフローは既定で審査に提出するため。編集できるバージョン（却下されて残っているものなど）があれば
+   それを編集し（名前はワークフローが変える）、無いときだけ新しく作る。[`distribution/README.md`](../distribution/README.md) を参照。
 3. `version` にそのバージョンを指定してワークフローを実行する。`ref` を空のままにすると、tag `v<version>` を
    ビルドする。tag がまだなければ、何もビルドしないうちに止まる。
 4. 承認されたら、`release` が `automatic`（既定）ならそのまま公開される。`manual` なら App Store Connect で

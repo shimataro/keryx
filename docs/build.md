@@ -1500,8 +1500,9 @@ own, in parallel. `release.yml` does nothing for the App Store.
 that store:
 
 1. Publish the GitHub Release `v<version>` as usual; `release.yml` ships every other platform.
-2. If the store text or screenshots changed, create the version in App Store Connect and replace them
-   there first, for iOS and macOS alike: the workflow submits for review by default. See
+2. If the store text or screenshots changed, replace them in App Store Connect first, for iOS and macOS
+   alike: the workflow submits for review by default. Edit the version that is editable there (one left
+   from a rejection, say; the workflow renames it), and create one only if there is none. See
    [`distribution/README.md`](../distribution/README.md).
 3. Run the workflow with `version` set to that version. With `ref` left empty it builds the tag
    `v<version>`. The tag must already exist; without it the run stops before anything is built.

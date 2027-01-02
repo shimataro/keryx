@@ -14,9 +14,10 @@ change concerns, in both locales, in the same change as the feature itself.
 The feature list in [`README.md`](../README.md) / [`README.ja.md`](../README.ja.md) is what the listings are
 derived from, and the privacy claims come from [`PRIVACY.md`](../PRIVACY.md) / [`PRIVACY.ja.md`](../PRIVACY.ja.md).
 
-**App Store order:** `publish-app-store.yml` submits for review by default. Create the version in App Store
-Connect and replace its text and screenshots first, then run the workflow, which uses the version that is
-already there.
+**App Store order:** `publish-app-store.yml` submits for review by default. Replace the text and screenshots in App Store
+Connect first, on the platform's editable version. App Store Connect allows one per platform, so create a version
+only when there is none; one left from a rejection is used as it is. Then run the workflow, which uses that
+version and renames it if its number differs.
 
 ## What differs between stores
 
