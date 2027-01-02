@@ -31,7 +31,6 @@ struct AboutView: View {
             ForEach(links) { item in
                 Link(item.label, destination: item.url)
                     .help(item.tooltip ?? item.url.absoluteString)
-                    .linkPointer()
             }
         }
     }
