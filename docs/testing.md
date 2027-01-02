@@ -1982,6 +1982,21 @@ holding a `keryx.db` of an older schema version with a few hundred thousand arti
 - With `PRAGMA user_version` set above the build's, the screen asks to update and offers no retry; with a database that
   cannot be read, "Try again" opens Home once the file has been repaired.
 
+### (SwiftUI) Notification list
+
+The rows use the system's own button styles, so how they look and respond is the OS's. On macOS and iOS,
+in light and dark mode:
+
+- Subscribe to a working feed, have its server answer 410 from then on (a feed that already does cannot be
+  subscribed to), and refresh: clicking anywhere on the notification's row, its empty part included, selects
+  that feed and closes the list.
+- Refresh with no connection: clicking the notification shows the explanation.
+- The "×" removes only its own notification and never runs the row's action; "Dismiss All" empties the
+  list and is then disabled.
+- The row of a notification offering to reset the sync data does nothing when clicked; only its "Reset"
+  button opens the confirmation.
+- (macOS) The links in the About window open their pages.
+
 ### (SwiftUI) Copy URL feedback
 
 Every article "Copy URL" route in the SwiftUI app goes through `HomeObservable.copyArticleUrl`

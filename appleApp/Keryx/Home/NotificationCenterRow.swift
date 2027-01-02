@@ -150,7 +150,7 @@ struct NotificationCenterRow: View {
                 } label: {
                     Image(systemName: "xmark.bin")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .disabled(isEmpty)
                 .help(L("notification_dismiss_all"))
                 .accessibilityLabel(L("notification_dismiss_all"))
@@ -192,28 +192,28 @@ struct NotificationCenterRow: View {
         }
     }
 
-    /// A row that runs its action on tap. The message reads as a link (accent color, underlined
-    /// while hovered, pointing-hand cursor) and a trailing icon hints at where it leads, matching
-    /// Compose's own clickable row (`NotificationCenterSheet.kt`). The dismiss button is a sibling
-    /// of the row `Button`, not nested inside it, so dismissing never also runs the action.
+    /// A row that runs its action on tap: the system's own link button on macOS, and its iOS
+    /// counterpart, a borderless button, so the message looks and responds as links do there. A
+    /// trailing icon hints at where it leads. The dismiss button is a sibling of the row `Button`, not
+    /// nested inside it, so dismissing never also runs the action.
     private func actionableRow(_ notification: AppNotification, trailingIcon: String) -> some View {
         HStack(alignment: .top) {
-            HoverReader { isHovering in
-                Button {
-                    handleAction(notification)
-                } label: {
-                    HStack(alignment: .top) {
-                        rowContent(notification, isLink: true, isHovering: isHovering)
-                        Spacer(minLength: 0)
-                        Image(systemName: trailingIcon)
-                            .foregroundStyle(isHovering ? Color.accentColor : Color.secondary)
-                            .accessibilityHidden(true)
-                    }
-                    .contentShape(Rectangle())
+            Button {
+                handleAction(notification)
+            } label: {
+                HStack(alignment: .top) {
+                    rowContent(notification)
+                    Spacer(minLength: 0)
+                    Image(systemName: trailingIcon)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .linkPointer()
+                .contentShape(Rectangle())
             }
+            #if os(macOS)
+            .buttonStyle(.link)
+            #else
+            .buttonStyle(.borderless)
+            #endif
             dismissButton(notification)
         }
     }
@@ -243,24 +243,23 @@ struct NotificationCenterRow: View {
             Button(L("settings_cloud_reset_confirm_action"), role: .destructive) {
                 confirmReset = notification
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.red)
+            .buttonStyle(.bordered)
         }
     }
 
-    private func rowContent(_ notification: AppNotification, isLink: Bool = false, isHovering: Bool = false) -> some View {
+    private func rowContent(_ notification: AppNotification) -> some View {
         HStack(alignment: .top) {
             Image(systemName: levelIcon(notification.level))
                 .foregroundStyle(levelColor(notification.level))
                 .accessibilityLabel(levelLabel(notification.level))
             VStack(alignment: .leading, spacing: 2) {
+                // No color of its own: in an actionable row it takes the button style's.
                 Text(notificationText(notification.text))
                     .multilineTextAlignment(.leading)
-                    .foregroundStyle(isLink ? Color.accentColor : Color.primary)
-                    .underline(isLink && isHovering)
+                // `Color.secondary`, not `.secondary`, which would be a shade of the button's color.
                 Text(relativeTimeText(notification.timestampMillis))
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
         }
     }
@@ -271,7 +270,7 @@ struct NotificationCenterRow: View {
         } label: {
             Image(systemName: "xmark.circle.fill")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
         .help(L("notification_dismiss"))
         // `.help` is not read on iOS, so without this VoiceOver reads only the symbol's name.
         .accessibilityLabel(L("notification_dismiss"))
@@ -337,21 +336,5 @@ struct NotificationCenterRow: View {
         case .resetCloudData:
             confirmReset = notification
         }
-    }
-}
-
-/// Owns a hover flag and hands it to `content`, so a row can restyle itself while hovered without
-/// the whole row being extracted into its own view.
-private struct HoverReader<Content: View>: View {
-    private let content: (Bool) -> Content
-    @State private var isHovering = false
-
-    init(@ViewBuilder content: @escaping (Bool) -> Content) {
-        self.content = content
-    }
-
-    var body: some View {
-        content(isHovering)
-            .onHover { isHovering = $0 }
     }
 }
