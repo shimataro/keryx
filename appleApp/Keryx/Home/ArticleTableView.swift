@@ -20,8 +20,10 @@ struct ArticleTableScrollRequest: Equatable {
 /// reloads on a change, and keeps the top visible row in place from its index alone
 /// (`ArticleTableLayout`).
 ///
-/// The rows are the same `ArticleRowView`s the iOS `List` shows, hosted one per visible cell.
-/// Selection, clicks and context menus stay the row's own. The table takes the first responder for
+/// The rows are the same `ArticleRowView`s the iOS list shows, hosted one per visible cell. Clicks and
+/// context menus stay the row's own, and the selection `HomeViewModel`'s: the table is only told
+/// which row it is (`ArticleTableSelection`) and draws the highlight, as it does the swipe buttons,
+/// so the two always match. The table takes the first responder for
 /// the pane focus, as the `List`'s own table did, but passes every key on, so `HomeView`'s key
 /// handling remains SwiftUI's (`ArticleNSTableView`).
 struct ArticleTableView: NSViewRepresentable {
@@ -54,11 +56,11 @@ struct ArticleTableView: NSViewRepresentable {
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
         table.headerView = nil
-        table.style = .plain
+        table.style = .inset
         table.usesAutomaticRowHeights = false
         table.intercellSpacing = .zero
         table.gridStyleMask = []
-        table.selectionHighlightStyle = .none
+        table.selectionHighlightStyle = .regular
         table.focusRingType = .none
         table.backgroundColor = .clear
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -160,6 +162,8 @@ struct ArticleTableView: NSViewRepresentable {
             } else {
                 refreshVisibleCells()
             }
+
+            ArticleTableSelection.show(newParent.selectedId, in: table, indexById: rows.indexById)
 
             switch revealTracker.update(selectedId: newParent.selectedId, revealRequest: newParent.revealRequest) {
             case .none:
@@ -318,13 +322,16 @@ struct ArticleTableView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard let parent, row < rows.rows.count else { return nil }
+            guard let parent, let table, row < rows.rows.count else { return nil }
             let cell = tableView.makeView(withIdentifier: ArticleCellView.identifier, owner: self) as? ArticleCellView
                 ?? ArticleCellView()
+            cell.horizontalPadding = table.standardCellInset(ofRow: row)
             cell.show(parent.makeRow(rows.rows[row]), tracker: parent.contextMenuSelectionTracker)
             return cell
         }
 
+        /// The table only displays the selection (`ArticleTableSelection`, which this does not affect):
+        /// nothing else, an accessibility client included, may move its highlight off the open article.
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
             false
         }
@@ -369,6 +376,22 @@ struct ArticleTableView: NSViewRepresentable {
 /// alone.
 final class ArticleNSTableView: NSTableView {
     var onBackgroundClick: (() -> Void)?
+
+    /// The full width of the row. The inset style puts a cell inside the highlight it draws, which
+    /// would leave the highlight's two ends outside the hosted row, where a click does nothing. The
+    /// row's content keeps the style's own margin instead (`standardCellInset`).
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        var frame = super.frameOfCell(atColumn: column, row: row)
+        let rowRect = rect(ofRow: row)
+        frame.origin.x = rowRect.minX
+        frame.size.width = rowRect.width
+        return frame
+    }
+
+    /// How far from the row's edge the table's style puts a cell.
+    func standardCellInset(ofRow row: Int) -> CGFloat {
+        super.frameOfCell(atColumn: 0, row: row).minX - rect(ofRow: row).minX
+    }
 
     /// Sends a left click on a hosted row to the table itself while row actions are showing, so the
     /// row's own button never sees it; `mouseDown` then closes the actions and consumes the click.
@@ -415,7 +438,18 @@ private final class ArticleCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("ArticleCell")
 
     private var host: ArticleRowHostingView?
+    private var row: ArticleRowView?
     private var shown: ArticleRowView?
+    private var tracker: ContextMenuSelectionTracker?
+
+    /// The margin on either side of the row's content (`ArticleNSTableView.standardCellInset`).
+    var horizontalPadding: CGFloat = 0
+
+    /// Set by the table together with the highlight it draws behind the cell — `.emphasized` for the
+    /// strong one — so the text's color always goes with it.
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { render() }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -427,6 +461,15 @@ private final class ArticleCellView: NSTableCellView {
 
     /// Shows `row`, re-rendering only when it differs from what the cell already shows.
     func show(_ row: ArticleRowView, tracker: ContextMenuSelectionTracker) {
+        self.row = row
+        self.tracker = tracker
+        render()
+    }
+
+    private func render() {
+        guard var row, let tracker else { return }
+        row.isOnEmphasizedSelection = backgroundStyle == .emphasized
+        row.horizontalPadding = horizontalPadding
         if let shown, shown == row { return }
         shown = row
         let content = ArticleCellContent(row: row, tracker: tracker)
@@ -449,9 +492,7 @@ private final class ArticleRowHostingView: NSHostingView<ArticleCellContent> {
     override var acceptsFirstResponder: Bool { false }
 }
 
-/// A row as a cell shows it: the `List`'s own margins around it (8pt on either side — see
-/// `ArticleListView`'s row insets — and 2pt above and below), and the context-menu tracker a hosted
-/// view cannot inherit.
+/// A row as a cell shows it, with the context-menu tracker a hosted view cannot inherit.
 private struct ArticleCellContent: View {
     let row: ArticleRowView
     let tracker: ContextMenuSelectionTracker
@@ -463,8 +504,6 @@ private struct ArticleCellContent: View {
             // height as a proposal instead, a title that fits in exactly two lines is set on one.
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxHeight: .infinity, alignment: .top)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
             .environment(\.contextMenuSelectionTracker, tracker)
             // A cell scrolled under the toolbar must not give up any of its fixed height to the
             // window's safe area.

@@ -397,7 +397,6 @@ final class ArticleCollectionViewController: UIViewController, UICollectionViewD
         return ArticleRowMenu.configuration(
             for: row.model,
             isSelected: row.isSelected,
-            paneFocused: row.paneFocused,
             previewSize: cell?.bounds.size ?? .zero,
             viewModel: row.viewModel,
             onCopyUrl: row.onCopyUrl

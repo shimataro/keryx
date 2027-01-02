@@ -2,31 +2,30 @@ import KeryxShared
 import SwiftUI
 
 /// What an article row draws: the unread dot and star, the favicon, the title, the feed and date, and
-/// the selection or return-flash fill behind them. `ArticleRowView` wraps it in its button, and the
+/// (iOS) the selection or return-flash fill behind them — on macOS the table draws the selection
+/// (`ArticleTableView`). `ArticleRowView` wraps it in its button, and the
 /// iOS row menu shows it as the menu's preview (`ArticleRowMenu.configuration`), so the two always
 /// match. It reads nothing from the SwiftUI environment, so a preview hosted outside the list draws
 /// the same.
 struct ArticleRowLabel: View {
     let model: ArticleRowModel
-    let isSelected: Bool
-    /// Whether the row shows the brief gray highlight of a collapsed list returned to from the reader.
+    /// Whether the row is drawn on a selection fill strong enough that its text turns light.
+    let onStrongSelection: Bool
+    /// Whether the row shows the brief gray highlight of a collapsed list returned to from the reader
+    /// (iOS; a macOS list never collapses).
     let isReturnFlashing: Bool
-    /// Whether the article list holds the pane focus in the key window (see `ArticleRowView`).
-    let paneFocused: Bool
+    /// The margin on either side of the content, inside the row's clickable area.
+    var horizontalPadding: CGFloat = 8
 
     #if os(macOS)
-    private static let strongSelectionFill = Color(nsColor: .selectedContentBackgroundColor)
-    private static let dimmedSelectionFill = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+    private static let verticalPadding: CGFloat = 12
     #else
+    private static let verticalPadding: CGFloat = 10
     /// UIKit has no content-selection colors, so the selection is Keryx's own teal — darker than
     /// `AccentColor` in dark mode, so white text on it stays readable.
     private static let strongSelectionFill = Color("SelectionColor")
-    #endif
     /// The neutral gray a UIKit list cell highlights in, for the return flash.
-    #if os(iOS)
     private static let returnFlashFill = Color(uiColor: .systemGray4)
-    #else
-    private static let returnFlashFill = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
     #endif
 
     // Looked up once rather than on every body evaluation of every row; the app's language cannot
@@ -36,7 +35,6 @@ struct ArticleRowLabel: View {
     var body: some View {
         // Same treatment as Compose's `onPrimary`: on the strong (focused) selection fill the
         // text turns light; on the dimmed (unfocused) one it keeps its ordinary colors.
-        let onStrongSelection = showsStrongSelection
         HStack(alignment: .center, spacing: 0) {
             // Fixed slot, always reserved, so the title never shifts when the dot or star appears.
             ZStack {
@@ -73,29 +71,19 @@ struct ArticleRowLabel: View {
             }
             .padding(.leading, 10)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 10)
+        .padding(.horizontal, horizontalPadding)
+        .padding(.vertical, Self.verticalPadding)
         // A plain-style button only hit-tests what it draws; without this the Spacer and the
         // padding are dead zones.
         .contentShape(Rectangle())
+        #if os(iOS)
         .background {
-            if showsStrongSelection {
+            if onStrongSelection {
                 RoundedRectangle(cornerRadius: 6).fill(Self.strongSelectionFill)
-            } else if isSelected {
-                #if os(macOS)
-                RoundedRectangle(cornerRadius: 6).fill(Self.dimmedSelectionFill)
-                #endif
             } else if isReturnFlashing {
                 RoundedRectangle(cornerRadius: 6).fill(Self.returnFlashFill)
             }
         }
-    }
-
-    private var showsStrongSelection: Bool {
-        #if os(macOS)
-        isSelected && paneFocused
-        #else
-        isSelected
         #endif
     }
 

@@ -2039,6 +2039,23 @@ in the running app; confirm:
 - (iOS) Long-press an unread row: nothing is selected, the menu says "Mark as read", and choosing it
   marks the article read.
 
+### (SwiftUI) Article list selection and swipe buttons on macOS
+
+AppKit draws both (see "Article list (macOS)" in [app-architecture.md](app-architecture.md)).
+`ArticleTableSelectionTests` covers which row is highlighted and `ArticleTableLayoutTests` the scroll
+positions; the look needs the running app, on each macOS version supported, since each draws it its own way:
+
+- Swipe the selected row with two fingers, from either edge: the button has the highlight's height and shape,
+  as in Notes. A full swipe runs the action, and a click on any row while the button shows only closes it.
+- Click the far left and right ends of a row, inside where the highlight shows: the article is selected.
+- Move the focus to the feed list, then to another window: the highlight dims and the title's text goes
+  back to its ordinary color at the same moment. Check light and dark, and with Increase Contrast.
+- With the list at its very top, refresh: nothing moves without new articles; a single new one shows
+  the "1 new article" pill.
+- Switch between All and Unread, change the sort order, and click the pill in either order: the highlight stays on
+  the open article, and the pill goes all the way to the fresh end.
+- With VoiceOver on, move to the selected row: "selected" is read once.
+
 ### (SwiftUI) OPML from the File menu
 
 The SwiftUI File menu's Import/Export only request the operation (`OpmlTransferObservable`, covered
