@@ -52,9 +52,10 @@ extension ArticleRowMenu {
         return UIContextMenuConfiguration(identifier: nil, previewProvider: {
             let preview = UIHostingController(rootView: ArticleRowLabel(
                 model: model,
-                onStrongSelection: isSelected,
-                isReturnFlashing: false
+                onStrongSelection: isSelected
             ))
+            // The cell's background is not part of the label, and its text is white on a selection.
+            if isSelected { preview.view.backgroundColor = ArticleRowLabel.selectionFill }
             preview.preferredContentSize = previewSize
             return preview
         }, actionProvider: { _ in

@@ -8,7 +8,8 @@ import SwiftUI
 struct ArticleRowView: View, Equatable {
     let model: ArticleRowModel
     let isSelected: Bool
-    /// Whether the row shows the brief gray highlight of a collapsed list returned to from the reader.
+    /// Whether the row shows the brief gray highlight of a collapsed list returned to from the reader
+    /// (iOS, drawn by its cell; a macOS list never collapses).
     let isReturnFlashing: Bool
     #if os(macOS)
     /// Whether the table draws its strong selection highlight behind the row, which AppKit dims while
@@ -81,12 +82,11 @@ struct ArticleRowView: View, Equatable {
         ArticleRowLabel(
             model: model,
             onStrongSelection: isOnEmphasizedSelection,
-            isReturnFlashing: isReturnFlashing,
             horizontalPadding: horizontalPadding
         )
         #else
         // A touch-first iOS keeps one selection color whatever pane has the focus, as Android does.
-        ArticleRowLabel(model: model, onStrongSelection: isSelected, isReturnFlashing: isReturnFlashing)
+        ArticleRowLabel(model: model, onStrongSelection: isSelected)
         #endif
     }
 

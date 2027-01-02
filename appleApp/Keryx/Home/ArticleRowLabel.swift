@@ -1,9 +1,9 @@
 import KeryxShared
 import SwiftUI
 
-/// What an article row draws: the unread dot and star, the favicon, the title, the feed and date, and
-/// (iOS) the selection or return-flash fill behind them — on macOS the table draws the selection
-/// (`ArticleTableView`). `ArticleRowView` wraps it in its button, and the
+/// What an article row draws: the unread dot and star, the favicon, the title, the feed and date. The
+/// selection behind them is the list's: the table's on macOS (`ArticleTableView`), the cell's
+/// background on iOS (`ArticleCell`). `ArticleRowView` wraps it in its button, and the
 /// iOS row menu shows it as the menu's preview (`ArticleRowMenu.configuration`), so the two always
 /// match. It reads nothing from the SwiftUI environment, so a preview hosted outside the list draws
 /// the same.
@@ -11,9 +11,6 @@ struct ArticleRowLabel: View {
     let model: ArticleRowModel
     /// Whether the row is drawn on a selection fill strong enough that its text turns light.
     let onStrongSelection: Bool
-    /// Whether the row shows the brief gray highlight of a collapsed list returned to from the reader
-    /// (iOS; a macOS list never collapses).
-    let isReturnFlashing: Bool
     /// The margin on either side of the content, inside the row's clickable area.
     var horizontalPadding: CGFloat = 8
 
@@ -23,9 +20,7 @@ struct ArticleRowLabel: View {
     private static let verticalPadding: CGFloat = 10
     /// UIKit has no content-selection colors, so the selection is Keryx's own teal — darker than
     /// `AccentColor` in dark mode, so white text on it stays readable.
-    private static let strongSelectionFill = Color("SelectionColor")
-    /// The neutral gray a UIKit list cell highlights in, for the return flash.
-    private static let returnFlashFill = Color(uiColor: .systemGray4)
+    static let selectionFill = UIColor(named: "SelectionColor") ?? .tintColor
     #endif
 
     // Looked up once rather than on every body evaluation of every row; the app's language cannot
@@ -76,15 +71,6 @@ struct ArticleRowLabel: View {
         // A plain-style button only hit-tests what it draws; without this the Spacer and the
         // padding are dead zones.
         .contentShape(Rectangle())
-        #if os(iOS)
-        .background {
-            if onStrongSelection {
-                RoundedRectangle(cornerRadius: 6).fill(Self.strongSelectionFill)
-            } else if isReturnFlashing {
-                RoundedRectangle(cornerRadius: 6).fill(Self.returnFlashFill)
-            }
-        }
-        #endif
     }
 
     /// Only a search result's highlighted title needs an `AttributedString`; a plain title is set

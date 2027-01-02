@@ -287,9 +287,7 @@ struct HomeView: View {
         Task {
             // Fully on for a moment, while the pop transition settles, before it starts to fade.
             try? await Task.sleep(for: .milliseconds(150))
-            withAnimation(.easeOut(duration: HomeView.returnFlashFadeSeconds)) {
-                returnFlashId = nil
-            }
+            returnFlashId = nil
         }
     }
 

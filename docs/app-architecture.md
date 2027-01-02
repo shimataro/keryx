@@ -2508,8 +2508,8 @@ edge shows and what it does are decided once in `:shared` (`ArticleSwipeActions.
   - *A tap reaches the row through the list's own selection, not a `Button`.* A button inside the hosted
     cell takes the tap before UIKit sees it, so a tap on another row while a row's actions were showing
     opened that row and left the actions out. The collection view allows selection and its
-    `didSelectItemAt` calls the row's `onSelect`, clearing the list's selection at once (the row draws
-    the selection itself); a tap that closes open actions never reaches it, as in Mail and Notes.
+    `didSelectItemAt` calls the row's `onSelect`, clearing the list's selection at once (the cell
+    shows the row's own, see "Selection display (iOS)"); a tap that closes open actions never reaches it, as in Mail and Notes.
     `ArticleRowView` gives VoiceOver the same single activatable element the button did.
 - **macOS.** The article table's `tableView(_:rowActionsForRow:edge:)` returns one
   `NSTableViewRowAction` per edge (`Home/ArticleTableView.swift`), as Mail's message list does; AppKit
@@ -2562,6 +2562,12 @@ light mode, the same as the Compose app's selection — but `#00796B` in dark mo
 dimmed when another pane holds the focus: touch input moves the focus as a side effect, and Android,
 touch-first too, does not dim either (`external-spec.md` §9).
 
+In the article list both fills are the system's own background for a selected list cell, so their shape
+and insets follow the OS; only the selection's color is replaced. `ArticleCell` picks the background, in
+this order: the selection, the flash (in the system's gray), the press highlight, and clear. It goes by
+the row (`ArticleRowView.isSelected` / `isReturnFlashing`) and not by UIKit's `state.isSelected`, which is
+set only for the moment of a tap.
+
 ### Article list (iOS)
 
 The iOS article list is a UIKit `UICollectionView` list rather than SwiftUI's `List`
@@ -2587,8 +2593,8 @@ How it works:
 
 - **Rows.** A list configuration (`.plain`, no separators) over a diffable data source keyed by article
   id. Each cell hosts the row's `ArticleRowView` through `UIHostingConfiguration`, redrawn only when the
-  row changes, so the row's drawing, selection fill and tap stay SwiftUI's, as in the macOS table. A
-  content change re-renders only the rows on screen.
+  row changes. The row's content is SwiftUI's, as in the macOS table, and the selection behind it is the
+  cell's background (see "Selection display (iOS)"). A content change re-renders only the rows on screen.
 - **Under the bars.** The list is laid out under the navigation bar and the toolbar
   (`.ignoresSafeArea()`), as a UIKit list in a navigation stack is, and `setContentScrollView` lets the
   bar follow its scrolling. Laid out below the bar instead, the search field's drawer (iOS 17 and 18)
