@@ -1931,7 +1931,12 @@ feed of a few dozen articles:
 - Pull the list, go back to the sidebar, pick the same item and pull again: the spinner shows both times.
   On iOS 17 or 18, where the pull also brings out the search field, the spinner stays up without
   flickering until the refresh finishes.
-- Going back still flashes the row just read.
+- Going back still flashes the row just read: gray at once, then fading out. Scrolling while it fades leaves
+  no gray on another row.
+- On an iPad, the selected row is filled in teal under white text, in light and dark, and only that row:
+  select another one, and scroll the selected one off screen and back.
+- Long-press the selected row and another one: each preview is readable (the selected one is white on teal),
+  and the row looks as before once the menu closes. Swiping the selected row moves its fill with it.
 - On an iPad, selecting an article off screen with a hardware keyboard and switching the filter still scroll
   the list, in the three-pane layout and in portrait.
 

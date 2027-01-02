@@ -43,8 +43,7 @@ struct ArticleCollectionView: UIViewControllerRepresentable {
     }
 }
 
-/// A row as a cell shows it: the list's 2pt above and below, and the return flash's fade, which the
-/// hosted row cannot get from `HomeView`'s `withAnimation`.
+/// A row as a cell shows it: the list's 2pt above and below.
 private struct ArticleCellContent: View {
     let row: ArticleRowView
 
@@ -52,20 +51,64 @@ private struct ArticleCellContent: View {
         row
             .equatable()
             .padding(.vertical, 2)
-            // Fully on at once, fading out when it ends: the list's own idiom (`HomeView.returnFlashId`).
-            .animation(row.isReturnFlashing ? nil : .easeOut(duration: HomeView.returnFlashFadeSeconds), value: row.isReturnFlashing)
     }
 }
 
-/// One reusable cell, hosting the row's SwiftUI view.
+/// One reusable cell, hosting the row's SwiftUI view over the system's own list cell background.
 private final class ArticleCell: UICollectionViewListCell {
     private var shown: ArticleRowView?
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // `updateConfiguration` sets it for the row's state, which UIKit does not know: left on, UIKit
+        // would bring the flash's background in line with the cell's own, unselected state.
+        automaticallyUpdatesBackgroundConfiguration = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
     /// Shows `row`, re-rendering only when it differs from what the cell already shows.
     func show(_ row: ArticleRowView) {
-        if let shown, shown == row { return }
+        let old = shown
+        if let old, old == row { return }
         shown = row
         contentConfiguration = UIHostingConfiguration { ArticleCellContent(row: row) }.margins(.all, 0)
+
+        // The flash is fully on at once and fades out when it ends: the list's own idiom
+        // (`HomeView.returnFlashId`). Every other change shows at once.
+        if let old, old.model.id == row.model.id, old.isReturnFlashing, !row.isReturnFlashing, !row.isSelected {
+            UIView.animate(
+                withDuration: HomeView.returnFlashFadeSeconds,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction]
+            ) {
+                self.updateConfiguration(using: self.configurationState)
+            }
+        } else {
+            // A flash may still be fading, on this row or on the one the cell was reused from: drop that
+            // background rather than let the fade finish under the new one.
+            backgroundConfiguration = nil
+            updateConfiguration(using: configurationState)
+        }
+    }
+
+    /// The system's list cell background for the row's state: the selection in `SelectionColor`, the
+    /// return flash and the press highlight in the system's own gray, and clear otherwise.
+    /// `state.isSelected` is not the row's selection (`HomeViewModel`'s): UIKit sets it only for the
+    /// moment of a tap (`didSelectItemAt`).
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        super.updateConfiguration(using: state)
+        var state = state
+        let isSelected = shown?.isSelected == true
+        state.isSelected = isSelected || shown?.isReturnFlashing == true
+        guard state.isSelected || state.isHighlighted else {
+            backgroundConfiguration = .clear()
+            return
+        }
+        var background = defaultBackgroundConfiguration().updated(for: state)
+        if isSelected { background.backgroundColor = ArticleRowLabel.selectionFill }
+        backgroundConfiguration = background
     }
 }
 
@@ -113,8 +156,8 @@ final class ArticleCollectionViewController: UIViewController, UICollectionViewD
     private let pullToRefresh = ListPullToRefresh()
     private var lastReportedIds: [String]?
 
-    /// The row is drawn entirely in the cell's content view (the selection fill included).
-    private let pressHighlight = ContextMenuPressHighlight(hiding: { $0.contentView })
+    /// The whole cell, since its background shows the selection.
+    private let pressHighlight = ContextMenuPressHighlight(hiding: { $0 })
 
     init(scrollGeneration: Int) {
         self.scrollGeneration = scrollGeneration
@@ -133,7 +176,7 @@ final class ArticleCollectionViewController: UIViewController, UICollectionViewD
         collectionView.allowsFocus = false
         // A tap selects through the list itself (`didSelectItemAt`), so a tap while a row's swipe
         // actions are open only closes them, as in UIKit's own lists. `didSelectItemAt` clears the
-        // list's selection at once; the selection that stays is the row's to draw.
+        // list's selection at once; the selection that stays is the row's (`ArticleCell`).
         collectionView.allowsSelection = true
         collectionView.delegate = self
         collectionView.onWindowChange = { [weak self] in self?.windowChanged() }
@@ -183,13 +226,6 @@ final class ArticleCollectionViewController: UIViewController, UICollectionViewD
 
     private func makeDataSource() -> UICollectionViewDiffableDataSource<Int, String> {
         let registration = UICollectionView.CellRegistration<ArticleCell, String> { [weak self] cell, _, id in
-            // The system's own press highlight while the finger is down; clear otherwise, since the
-            // row draws its selection itself.
-            cell.configurationUpdateHandler = { cell, state in
-                cell.backgroundConfiguration = state.isHighlighted
-                    ? UIBackgroundConfiguration.listPlainCell().updated(for: state)
-                    : .clear()
-            }
             self?.configure(cell, id: id)
         }
         return UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { collectionView, indexPath, id in
@@ -354,7 +390,7 @@ final class ArticleCollectionViewController: UIViewController, UICollectionViewD
     // MARK: - Selection
 
     /// A tap on a row opens it (the row's `onSelect`). UIKit does not call this for a tap that closes
-    /// open swipe actions. The list's own selection is cleared at once: the row draws the selection.
+    /// open swipe actions. The list's own selection is cleared at once: the one shown is the row's.
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
         row(at: indexPath)?.onSelect()
