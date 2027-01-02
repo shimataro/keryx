@@ -3,16 +3,21 @@ import SwiftUI
 
 /// One article-list row. A `View` of its own — rather than a method of `ArticleListView` — and
 /// `Equatable` over exactly what it draws, so a selection or focus change re-renders only the rows
-/// whose `isSelected`/`paneFocused` actually changed instead of every visible row. It deliberately
+/// whose look actually changed instead of every visible row. It deliberately
 /// takes no `HomeObservable`: reading one of its properties here would tie every row to it again.
 struct ArticleRowView: View, Equatable {
     let model: ArticleRowModel
     let isSelected: Bool
     /// Whether the row shows the brief gray highlight of a collapsed list returned to from the reader.
     let isReturnFlashing: Bool
-    /// Whether the article list holds the pane focus in the key window. Only macOS dims the
-    /// selection without it; a touch-first iOS keeps one selection color, as Android does.
-    let paneFocused: Bool
+    #if os(macOS)
+    /// Whether the table draws its strong selection highlight behind the row, which AppKit dims while
+    /// the article list does not hold the focus in the key window. Set by the row's cell, which the
+    /// table tells (`ArticleTableView`).
+    var isOnEmphasizedSelection = false
+    /// The margin on either side of the content. Set by the row's cell.
+    var horizontalPadding: CGFloat = 0
+    #endif
     /// Not observed, only called — actions reach `HomeViewModel` directly.
     let viewModel: HomeViewModel
     let onSelect: () -> Void
@@ -37,8 +42,12 @@ struct ArticleRowView: View, Equatable {
     /// actions keyed by this row's own article, which `model` already covers.
     nonisolated static func == (lhs: ArticleRowView, rhs: ArticleRowView) -> Bool {
         MainActor.assumeIsolated {
-            lhs.model == rhs.model && lhs.isSelected == rhs.isSelected
-                && lhs.isReturnFlashing == rhs.isReturnFlashing && lhs.paneFocused == rhs.paneFocused
+            #if os(macOS)
+            guard lhs.isOnEmphasizedSelection == rhs.isOnEmphasizedSelection,
+                  lhs.horizontalPadding == rhs.horizontalPadding else { return false }
+            #endif
+            return lhs.model == rhs.model && lhs.isSelected == rhs.isSelected
+                && lhs.isReturnFlashing == rhs.isReturnFlashing
         }
     }
 
@@ -68,7 +77,17 @@ struct ArticleRowView: View, Equatable {
     }
 
     private var label: ArticleRowLabel {
-        ArticleRowLabel(model: model, isSelected: isSelected, isReturnFlashing: isReturnFlashing, paneFocused: paneFocused)
+        #if os(macOS)
+        ArticleRowLabel(
+            model: model,
+            onStrongSelection: isOnEmphasizedSelection,
+            isReturnFlashing: isReturnFlashing,
+            horizontalPadding: horizontalPadding
+        )
+        #else
+        // A touch-first iOS keeps one selection color whatever pane has the focus, as Android does.
+        ArticleRowLabel(model: model, onStrongSelection: isSelected, isReturnFlashing: isReturnFlashing)
+        #endif
     }
 
     /// The row and how a tap reaches `onSelect`.

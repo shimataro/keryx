@@ -2457,8 +2457,23 @@ The macOS article list is an `NSTableView` with one fixed row height
   leaving the list scrolled above its first row — fewer rows (a refresh dropping the read articles
   kept on screen, hide-read) then float mid-list over blank space. A change that keeps the rows
   re-renders only the visible cells whose `ArticleRowView` differs.
-- **Everything else stays SwiftUI's.** Rows are the same hosted `ArticleRowView`s: selection, clicks
-  and context menus are theirs. The table takes the first responder for the pane focus, as the
+- **AppKit draws the selection and the swipe buttons.** The table's style is `.inset`, which decides the
+  shape of both: in `.plain` the swipe buttons are square and touch the pane's edge (measured on macOS
+  15), unlike other apps' lists. The highlight is the table's own selected row, so it has the buttons' height and
+  ends, and AppKit's color for a focused or unfocused list; a highlight drawn by the row did not match.
+  - *The selection is still `HomeViewModel`'s.* `Home/ArticleTableSelection.swift` (tested in
+    `KeryxTests`) tells the table its row on every update, since `reloadData()` drops the table's
+    selection and a change of rows moves it. `shouldSelectRow` stays `false`, so nothing else moves it.
+  - *The text turns light with the highlight.* The cell reads it from the `backgroundStyle` AppKit sets
+    (`.emphasized` on the strong highlight), not from the pane focus.
+  - *Cells span the row.* The inset style puts a cell inside the highlight, whose ends then took no
+    click, so `ArticleNSTableView.frameOfCell` widens it, and the row's content keeps the style's own margin
+    (`standardCellInset`).
+  - *The style's margin above the first row* is read from the table and is part of the scroll
+    math. When rows are inserted above a list showing it, the top row moves to the viewport's top edge:
+    otherwise a strip of a new row would show and count as seen, and the pill would miss it.
+- **Everything else stays SwiftUI's.** Rows are the same hosted `ArticleRowView`s: clicks and context
+  menus are theirs. The table takes the first responder for the pane focus, as the
   `List`'s own table did, but passes every key on up the responder chain, so `HomeView`'s key
   handling is unchanged; a row's hosting view never takes it. Unlike a `List`, a representable is not
   focused through a binding on a container above it, so the pane's `.focused` sits on the
@@ -2501,7 +2516,8 @@ edge shows and what it does are decided once in `:shared` (`ArticleSwipeActions.
   draws them, slides the row and runs a full swipe. AppKit widens a row action's button to fit its
   title (about 125pt for "既読にする", 157pt for "Mark as read", against Mail's 85–105pt), so the title
   is empty and the label goes in the image's accessibility description, which VoiceOver reads; the
-  button is then 48pt. `shouldSelectRow` stays `false`, so the row is not selected.
+  button is then 48pt. Its shape follows the table's style (see "Article list (macOS)"). `shouldSelectRow`
+  stays `false`, so the row is not selected.
   - *A click while actions are showing only closes them.* The rows are hosted SwiftUI buttons, so a
     click on one never reached the table and the actions stayed out. While `rowActionsVisible`,
     `ArticleNSTableView.hitTest` sends a left click on a hosted row to the table, whose `mouseDown`

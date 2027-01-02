@@ -285,6 +285,7 @@ targets:
       - path: Keryx/Home/Sidebar/SidebarRowMarker.swift
       - path: Keryx/Home/ArticleTableLayout.swift
       - path: Keryx/Home/ArticleTableReload.swift
+      - path: Keryx/Home/ArticleTableSelection.swift
       - path: Keryx/Home/FaviconFailureCache.swift
       - path: Keryx/Home/ContextMenuSelection.swift
     # KeryxShared statically linked (same as the Keryx target's own dependency) so

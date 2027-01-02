@@ -43,7 +43,6 @@ extension ArticleRowMenu {
     static func configuration(
         for model: ArticleRowModel,
         isSelected: Bool,
-        paneFocused: Bool,
         previewSize: CGSize,
         viewModel: HomeViewModel,
         onCopyUrl: @escaping () -> Void
@@ -53,9 +52,8 @@ extension ArticleRowMenu {
         return UIContextMenuConfiguration(identifier: nil, previewProvider: {
             let preview = UIHostingController(rootView: ArticleRowLabel(
                 model: model,
-                isSelected: isSelected,
-                isReturnFlashing: false,
-                paneFocused: paneFocused
+                onStrongSelection: isSelected,
+                isReturnFlashing: false
             ))
             preview.preferredContentSize = previewSize
             return preview

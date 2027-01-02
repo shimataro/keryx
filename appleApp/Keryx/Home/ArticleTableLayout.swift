@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// The row at the top of the article list's viewport, and how far the viewport has scrolled past
-/// that row's top edge.
+/// that row's top edge — negative while the margin above the first row is showing.
 struct ScrollAnchor: Equatable {
     let id: String
     let offset: CGFloat
@@ -21,11 +21,16 @@ enum ArticleTableLayout {
     /// (`freshSideUnseenCount`). When the anchor row itself is gone, the first row after it in
     /// `oldIds` that is still present takes its place, then the nearest one before it, then the top.
     ///
+    /// A list showing the margin above its first row keeps showing it while the row it leads to is
+    /// still the first. Once rows land above that row, its own top edge goes to the viewport's instead:
+    /// the margin's height would otherwise show a strip of the row above, which would count as seen.
+    ///
     /// - Parameters:
     ///   - oldIds: The rows before the change, in display order.
     ///   - newIndexById: Each new row's position (`ArticleRowList.indexById`).
     ///   - newCount: The number of new rows.
     ///   - anchor: The top visible row before the change, or `nil` for an empty list.
+    ///   - topInset: The margin the table's style puts above its first row, `0` for none.
     ///   - resetToTop: Scroll to the top regardless of the anchor (a filter switch).
     /// - Returns: The offset, clamped to the scrollable range.
     static func scrollOffset(
@@ -35,18 +40,19 @@ enum ArticleTableLayout {
         anchor: ScrollAnchor?,
         rowHeight: CGFloat,
         viewportHeight: CGFloat,
+        topInset: CGFloat,
         resetToTop: Bool
     ) -> CGFloat {
         guard !resetToTop, let anchor else { return 0 }
         let offset: CGFloat
         if let index = newIndexById[anchor.id] {
-            offset = CGFloat(index) * rowHeight + anchor.offset
+            offset = topInset + CGFloat(index) * rowHeight + (index == 0 ? anchor.offset : max(0, anchor.offset))
         } else if let index = survivingNeighbor(of: anchor.id, oldIds: oldIds, newIndexById: newIndexById) {
-            offset = CGFloat(index) * rowHeight
+            offset = topInset + CGFloat(index) * rowHeight + (index == 0 ? min(0, anchor.offset) : 0)
         } else {
             offset = 0
         }
-        let maxOffset = max(0, CGFloat(newCount) * rowHeight - viewportHeight)
+        let maxOffset = max(0, topInset + CGFloat(newCount) * rowHeight - viewportHeight)
         return min(max(0, offset), maxOffset)
     }
 

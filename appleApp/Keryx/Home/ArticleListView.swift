@@ -20,16 +20,6 @@ struct ArticleListView: View {
     /// plain button rather than a `List` selection, so nothing navigates to the reader by itself.
     let onOpenArticle: () -> Void
 
-    /// The selection is drawn strongly only while this window is key (AppKit's own rule for a
-    /// source list's selection), on top of the article list holding the pane focus.
-    #if os(macOS)
-    @Environment(\.controlActiveState) private var controlActiveState
-    private var windowIsKey: Bool { controlActiveState == .key }
-    #else
-    /// iOS has no key-window distinction for this, so the pane focus alone decides.
-    private var windowIsKey: Bool { true }
-    #endif
-
     #if os(macOS)
     /// Handed to every hosted row explicitly — see `ArticleTableView.contextMenuSelectionTracker`.
     @Environment(\.contextMenuSelectionTracker) private var contextMenuSelectionTracker
@@ -497,12 +487,11 @@ struct ArticleListView: View {
         CompactArticleSelection.displayedId(selectedId: home.selectedArticleId, articleListIsTopmost: articleListIsTopmost)
     }
 
-    private func rowView(_ article: ArticleRowModel, selectedId: String?, paneFocused: Bool) -> ArticleRowView {
+    private func rowView(_ article: ArticleRowModel, selectedId: String?) -> ArticleRowView {
         ArticleRowView(
             model: article,
             isSelected: article.id == selectedId,
             isReturnFlashing: article.id == returnFlashId,
-            paneFocused: paneFocused,
             viewModel: home.viewModel,
             onSelect: {
                 focusedPane.wrappedValue = .articleList
@@ -517,7 +506,6 @@ struct ArticleListView: View {
     #if os(macOS)
     private var articleList: some View {
         let selectedId = displayedSelectedId
-        let paneFocused = focusedPane.wrappedValue == .articleList && windowIsKey
         return ArticleTableView(
             rows: displayed,
             selectedId: selectedId,
@@ -525,7 +513,7 @@ struct ArticleListView: View {
             resetGeneration: tableResetGeneration,
             scrollRequest: tableScrollRequest,
             contextMenuSelectionTracker: contextMenuSelectionTracker,
-            makeRow: { rowView($0, selectedId: selectedId, paneFocused: paneFocused) },
+            makeRow: { rowView($0, selectedId: selectedId) },
             onBackgroundClick: { focusedPane.wrappedValue = .articleList },
             onVisibleIdsChanged: { reportVisible($0) },
             onSwipeAction: { article, action in
@@ -548,13 +536,12 @@ struct ArticleListView: View {
     #else
     private var articleList: some View {
         let selectedId = displayedSelectedId
-        let paneFocused = focusedPane.wrappedValue == .articleList && windowIsKey
         return ArticleCollectionView(
             rows: displayed,
             scrollRequest: scrollRequest,
             canPullToRefresh: PullToRefreshAvailability.isAvailable(searchActive: home.searchActive, hasFeeds: home.hasFeeds),
             onRefresh: { await home.pullToRefresh() },
-            makeRow: { rowView($0, selectedId: selectedId, paneFocused: paneFocused) },
+            makeRow: { rowView($0, selectedId: selectedId) },
             onVisibleIdsChanged: { reportVisible($0) }
         )
         // Under the bars, as a UIKit list in a navigation stack is. Laid out below them instead, the
