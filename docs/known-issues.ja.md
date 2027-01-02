@@ -474,11 +474,14 @@ UI で番号を振られ、1 つの論理的なタグやフォルダーが 2 つ
    ので、別名はそのまま残り、remap のトリガーが `ks_id_remap` を通して `feeds.folder_id` を決め直す——だからこそ、
    別名を明らかにする辺を削除する前に、すべての別名の項目がそろっている必要がある。
 2. **`tags` / `folders` から `v2_id` を削除し、`ks_v2_edge` も削除する。**
-3. **同期コードと transport 形式から同一性の処理と辺を取り除く:** `V2IdentitySql`、`MergeSql` の辺の記録、
-   `TransportSchema`（`v2_id` と `folder_v2_edges` / `tag_v2_edges`。transport の移行とともに）、`ReduceSql` の辺の
-   畳み込み、`DeltaExportSql`、`JoinQueueSql`、`OutboxPruneSql`、`MergeSchema`、`ks_capture_v2_edge_insert` トリガー、
-   振り直し処理そのもの。`V2IdentitySql` の `canonTable` / `cloudTable` は `FeedIdentitySql` がフィードに使っているので、
-   別の場所へ移す。`ks_id_remap` は残す（データベースの外で保持される古い id は今後もこれで解決する）。
+3. **同期コードと transport 形式から同一性の処理と辺を取り除く**（transport の移行とともに）。該当箇所は、ここに並べた
+   一覧に頼らず、`v2_id`、`v2_edge`、`EDGE_TABLES`、`V2IdentitySql` を大文字と小文字を区別せずに検索して探す。削除だけでは
+   済まないものが 3 つある。
+   - `V2IdentitySql` の `canonTable` / `cloudTable` は、`FeedIdentitySql` がフィードに使っているので、別の場所へ移す。
+   - `SyncValidationSql.transportClosureChecks` は、フィードが指すフォルダーの別名を `folder_v2_edges` を通してしか
+     受け付けない。手順 1 で `ks_feed_folder_raw` に残る別名は今後も送られるので、ファイルの中で解決できる別の方法が要る。
+   - `ks_id_remap` は残す（データベースの外で保持される古い id は今後もこれで解決する）。`2.sqm` と `TagFolderIdRekey` も、
+     バージョン 2 のデータベースをアップグレードできる限り残す。
 
 ## Google Drive: アップロードが他端末のアップロードを気付かれずに上書きすることがある
 

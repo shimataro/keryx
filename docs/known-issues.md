@@ -497,12 +497,14 @@ The removal must be performed by a schema migration after version 3 (the next ve
    remap triggers re-resolve `feeds.folder_id` through `ks_id_remap` — which is why every alias must have its entry
    before the edges that would otherwise reveal it are dropped.
 2. **Drop `v2_id` from `tags` and `folders`, and drop `ks_v2_edge`.**
-3. **Remove the identity step and the edges from the sync code and transport format:** `V2IdentitySql`, the edge
-   recording in `MergeSql`, `TransportSchema` (`v2_id` and `folder_v2_edges` / `tag_v2_edges`, with a transport
-   migration), `ReduceSql`'s edge fold, `DeltaExportSql`, `JoinQueueSql`, `OutboxPruneSql`, `MergeSchema`, the
-   `ks_capture_v2_edge_insert` trigger, and the re-key logic itself. `V2IdentitySql`'s `canonTable` / `cloudTable` move
-   elsewhere, since `FeedIdentitySql` uses them for feeds. `ks_id_remap` stays (stale ids held outside the database still
-   resolve through it).
+3. **Remove the identity step and the edges from the sync code and the transport format** (with a transport migration).
+   Find every place with a case-insensitive search for `v2_id`, `v2_edge`, `EDGE_TABLES` and `V2IdentitySql` rather than
+   from a list here. Three things need more than deletion:
+   - `V2IdentitySql`'s `canonTable` / `cloudTable` move elsewhere, since `FeedIdentitySql` uses them for feeds.
+   - `SyncValidationSql.transportClosureChecks` accepts a feed's folder alias only through `folder_v2_edges`, and the aliases
+     step 1 leaves in `ks_feed_folder_raw` are still sent, so files need another way to make them resolvable.
+   - `ks_id_remap` stays (stale ids held outside the database still resolve through it), and so do `2.sqm` and
+     `TagFolderIdRekey`, as long as a version-2 database can be upgraded.
 
 ## Google Drive: an upload can overwrite another device's upload unnoticed
 
