@@ -71,6 +71,7 @@ the sync files, and the sync-merge row below selects by it instead of repeating 
 | `appleApp/Keryx/**/*.swift` | architecture, concurrency, ui, docs |
 | `composeApp/src/**/ui/**`, `composeApp/src/**/*ViewModel.kt`, `shared/src/**/presentation/**`, `**/data/local/LocalSettings.kt`, `appleApp/Keryx/{App,Bridge,Home,Settings,Setup,Update}/**` | state-consistency |
 | a diff that adds or changes **user-visible text** — judged by content, not path: a new `Res.string.`, `getString(`, `stringResource(`, in Swift `L("…")` / `LF("…", …)` (`Platform/Localized.swift` — the app's only lookup idiom), or a literal reaching a display path (a Compose `Text` or a SwiftUI `Text("…")`). The ones outside `ui/` get missed: a new `NotificationText` / `InfoDialogText` / `ErrorKind`, whose text each UI must add, and the new-articles OS notification (`NotificationMessages`) | ui |
+| a diff that adds or removes a **user-facing feature or a supported service** — judged by content, not path: one confined to `androidApp/`, a platform source set or a manifest counts too (the store listings and the README may have to mention it) | docs |
 | `shared/src/commonMain/**` or `composeApp/src/commonMain/**` gaining a platform API (`java.io`, `java.awt`, `java.sql`, `javax.swing`, Ktor CIO) | architecture |
 | `{shared,composeApp}/src/**/platform/**` | architecture, concurrency, docs |
 | `appleApp/project.yml`, `appleApp/**/*.xcconfig*`, `**/*.entitlements`, `appleApp/Scripts/**` | security, verification |
