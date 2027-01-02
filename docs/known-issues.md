@@ -1924,7 +1924,7 @@ files but leaves it for a new one, retired by its receipt marker once a send has
 ("Never pointed at again" under "Stale Generations and Archives" in
 [sync-architecture.md](sync-architecture.md)), and it replaces a generation the pointer names once its listing shows
 that generation's retirement marker ("Self-repair" in the same section). One case remains: a device still running a
-build older than the markers (v0.30.0, the released one) re-creates a deleted pointer and no device of this build has since made a sync that may
+build older than the markers (v0.30.0, the only release among them) re-creates a deleted pointer and no device of this build has since made a sync that may
 transfer in bulk. This closes once every device syncing to the folder is updated; such a build cannot be changed after
 the fact.
 

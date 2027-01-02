@@ -1856,7 +1856,7 @@ self-repair replaces a retired one ("Self-repair" under "Stale Generations and A
    up as an orphaned generation ("Orphaned generations" under "Stale Generations and Archives") an hour later, so its
    changes reach every device even if neither of those devices syncs again.
 
-An earlier build reads the pointer only when it can find it. The released one, v0.30.0, knows no retirement markers: finding no
+An earlier build reads the pointer only when it can find it. The only released one, v0.30.0, knows no retirement markers: finding no
 pointer, a device on it that has sent into its generation creates a format-3 pointer naming that generation again, which this
 build moves from as above, receiving from it first. The rest of this section is about the unreleased builds between v0.30.0 and transport
 format 4, which do place markers. This build leaves no pointer revision where an earlier
