@@ -90,8 +90,13 @@ Report a specific stale sentence with its location, not "the docs may need updat
 - **`PRIVACY.md` matches the app.** Its "Network requests this app makes" list must cover every
   host the code contacts, and `appleApp/Keryx/Resources/PrivacyInfo.xcprivacy` must declare the same
   data use. A new endpoint, or a new data type collected, without a matching line is a finding.
-- **Store listings** (`fastlane/metadata/**`, `distribution/**`) describe features the shipped app
-  actually has, on that platform, with ja/en saying the same thing.
+- **Store listings** (`fastlane/metadata/**`, `distribution/**`, `snap/snapcraft.yaml`'s `summary` /
+  `description`, `composeApp/packaging/linux/*.metainfo.xml.in`) describe features the shipped app
+  actually has, on that platform, with ja/en saying the same thing. `distribution/README.md` lists them
+  all and what differs between stores. **A missing update is a finding too**: when the change adds,
+  changes or removes a user-facing feature, a supported service or platform, or a privacy property, and a
+  listing that mentions such things (or the README's feature list) was left as it was, name the files.
+  A change too small for a feature list is not a finding.
 - **Bundled icons**: an icon added to or removed from `composeResources/drawable*` from a
   third-party set must still be covered by that set's row in `THIRD-PARTY-LICENSES.md`.
 - **`README.md` is user-facing only.** It must not mention frameworks, languages, libraries, or
