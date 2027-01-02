@@ -507,9 +507,9 @@ deb/rpm（上記「Linux パッケージのメタデータ」参照）と異な�
 `source-code` は URL のみ（正確なキーの型は
 [Snapcraft のリファレンス](https://ubuntu.com/docs/snapcraft/stable/reference/snapcraft-yaml/)を参照）。
 
-`summary` と `description` はストア掲載文の原本だが、掲載文は snapcraft.io 上で編集されたため、このファイルの
-記述とは一致しなくなっている。リリースワークフローには掲載文を反映する処理が無い（実行するストア向けコマンドは
-`snapcraft upload` だけ）ので、どちらかのキーを変更したら、snap の Listing ページに手作業で貼り付ける。全ストアの
+`summary` と `description` はストア掲載文の原本だが、掲載文そのものは snapcraft.io 上で編集する。リリース
+ワークフローは snap をアップロードする（`snapcraft upload`）だけなので、どちらかのキーを変更したら、snap の
+Listing ページに手作業で貼り付ける。全ストアの
 掲載情報は [`distribution/README.md`](../distribution/README.md) を参照。
 
 `--destructive-mode`はサンドボックスなしでホスト上に直接ビルドするため、ホスト自体が
@@ -1485,9 +1485,11 @@ iOS アプリと Mac App Store ビルドは、`.github/workflows/publish-app-sto
 **GitHub Release が先。** App Store の審査には 1 週間以上かかることがあるので、待つのはそのストアだけにする:
 
 1. いつもどおり GitHub Release `v<version>` を公開する。ほかのプラットフォームは `release.yml` が出す。
-2. `version` にそのバージョンを指定してワークフローを実行する。`ref` を空のままにすると、tag `v<version>` を
+2. ストアの文章やスクリーンショットが変わっていれば、先に App Store Connect でそのバージョンを作り、iOS と macOS の
+   両方で差し替える。ワークフローは既定で審査に提出するため。[`distribution/README.md`](../distribution/README.md) を参照。
+3. `version` にそのバージョンを指定してワークフローを実行する。`ref` を空のままにすると、tag `v<version>` を
    ビルドする。tag がまだなければ、何もビルドしないうちに止まる。
-3. 承認されたら、`release` が `automatic`（既定）ならそのまま公開される。`manual` なら App Store Connect で
+4. 承認されたら、`release` が `automatic`（既定）ならそのまま公開される。`manual` なら App Store Connect で
    公開する。
 
 `version` は x.y.z で指定する。App Store のバージョンにはプレリリースの接尾辞を付けられないため、プレリリースは

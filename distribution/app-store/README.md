@@ -121,7 +121,7 @@ Android set (`fastlane/README.md`):
 | `2.png` | Reader (an English featured article) | Article list and reader, inner display (open, landscape), with an English featured article open | Three panes, landscape, with a featured article open |
 | `3.png` | Feed list with folders and tags | Feed list with folders and tags, outer display (closed) | Three panes, portrait |
 
-The iPhone Duo shots are older than the rest and still show toolbar buttons the app no longer has (the notification
+The iPhone Duo shots still show toolbar buttons the app no longer has (the notification
 bell, for one); retake them with an Xcode that has the iPhone Duo simulator (Xcode 26.3 does not).
 
 To retake them:
@@ -185,7 +185,7 @@ To retake them:
 - Never point it at your own data. Launch it with a scratch data directory, plus the language:
   `open -n --env "KERYX_DATA_DIR=<scratch directory>" <Keryx.app> --args -AppleLanguages "(ja)" -AppleLocale ja_JP`.
   Put two files there first: `keryx.db`, copied from the data container of a simulator that has imported the OPML (quit
-  the app there, and run `PRAGMA wal_checkpoint(TRUNCATE)` on the copy), and a `local_settings.json` such as
+  the app there first, copy `keryx.db-wal` along with it, since recent articles may be only there, and run `PRAGMA wal_checkpoint(TRUNCATE)` on the copy), and a `local_settings.json` such as
   `{"notificationEnabled":false,"themeMode":"light","lastArticleId":"<id from the articles table>"}`, which opens that
   article at launch. Use the theme setting (`"dark"`) rather than the system appearance.
 - Wait about 10 s for the article's pictures and the favicons, and check that no picture is missing.

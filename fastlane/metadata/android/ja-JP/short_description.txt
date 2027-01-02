@@ -1,1 +1,1 @@
-ローカルファーストな RSS リーダー。Nextcloud / Dropbox / OneDrive 同期は任意
+ローカルファーストな RSS リーダー。Nextcloud / Dropbox / Microsoft OneDrive 同期は任意

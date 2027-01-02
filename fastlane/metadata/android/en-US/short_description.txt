@@ -1,1 +1,1 @@
-Local-first RSS reader with optional Nextcloud, Dropbox or OneDrive sync
+Local-first RSS reader. Optional Nextcloud, Dropbox or Microsoft OneDrive sync

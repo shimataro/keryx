@@ -515,10 +515,9 @@ an email address or a URL; `website` and `source-code` are URL-only (see the
 [Snapcraft reference](https://ubuntu.com/docs/snapcraft/stable/reference/snapcraft-yaml/) for the
 exact key types).
 
-`summary` and `description` are the source copy of the store listing, but the listing was edited on
-snapcraft.io and no longer matches what the file said. Nothing in the release workflow pushes the text
-(`snapcraft upload` is the only store command it runs), so after changing either key, paste it into the snap's
-Listing page by hand. See [`distribution/README.md`](../distribution/README.md) for every store's listing.
+`summary` and `description` are the source copy of the store listing, but the listing itself is edited on
+snapcraft.io, and the release workflow only uploads the snap (`snapcraft upload`). After changing either key, paste
+it into the snap's Listing page by hand. See [`distribution/README.md`](../distribution/README.md) for every store's listing.
 
 `--destructive-mode` builds directly on the host with no sandboxing, so the host itself
 must match `snap/snapcraft.yaml`'s `base: core24` (Ubuntu 24.04) and the command needs
@@ -1501,9 +1500,12 @@ own, in parallel. `release.yml` does nothing for the App Store.
 that store:
 
 1. Publish the GitHub Release `v<version>` as usual; `release.yml` ships every other platform.
-2. Run the workflow with `version` set to that version. With `ref` left empty it builds the tag
+2. If the store text or screenshots changed, create the version in App Store Connect and replace them
+   there first, for iOS and macOS alike: the workflow submits for review by default. See
+   [`distribution/README.md`](../distribution/README.md).
+3. Run the workflow with `version` set to that version. With `ref` left empty it builds the tag
    `v<version>`. The tag must already exist; without it the run stops before anything is built.
-3. Once approved, the version goes live on its own with `release` set to `automatic` (the default);
+4. Once approved, the version goes live on its own with `release` set to `automatic` (the default);
    with `manual`, release it in App Store Connect.
 
 `version` is x.y.z: App Store versions take no pre-release suffix, so a pre-release is never

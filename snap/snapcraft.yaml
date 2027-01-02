@@ -2,11 +2,11 @@ name: keryx
 title: Keryx
 version: '0.0.0' # overwritten by release.yml with the tag-derived version before packing
 summary: Cloud-sync, multi-platform RSS reader
-# The source copy of the Snap Store listing. The store's own copy was edited by hand, so paste a
-# change into the snap's Listing page too (see distribution/README.md).
+# The source copy of the Snap Store listing. The listing itself is edited on snapcraft.io, so paste a
+# change into the snap's Listing page by hand (see distribution/README.md).
 description: |
   Keeps your subscriptions in sync across every device through your own cloud storage
-  (Dropbox / Google Drive / OneDrive) or your own Nextcloud server.
+  (Dropbox / Google Drive / Microsoft OneDrive) or your own Nextcloud server.
 
   **Features**
 
