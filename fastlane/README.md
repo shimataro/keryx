@@ -25,9 +25,11 @@ metadata/android/
 The copy derives from [`distribution/play/listing/`](../distribution/play/listing/) (itself derived
 from [`README.md`](../README.md) and [`PRIVACY.md`](../PRIVACY.md)) with the differences of the
 F-Droid build: **no Google Drive** (it needs Google Play services, which the `fdroid` flavor
-omits) and **no update check of its own** (F-Droid updates the app). Update `en-US` and `ja-JP`
-together, and keep them in step with the Play listing when the feature list or privacy claims
-change.
+omits) and **no update check of its own** (F-Droid updates the app). The short description also
+differs: it names the services this build syncs with, which are fewer than in the other builds.
+Update `en-US` and `ja-JP` together, and keep them in step with the Play listing when the feature
+list or privacy claims change. [`distribution/README.md`](../distribution/README.md) lists every
+store's listing.
 
 There are deliberately no per-release notes (fastlane's `changelogs/`): release notes are written
 once, in the GitHub Release, and the F-Droid recipe's `Changelog` field links to the GitHub Releases

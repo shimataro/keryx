@@ -30,6 +30,10 @@ same way [`docs-translation.md`](../../.claude/rules/docs-translation.md) keeps
 rule, since it lives outside `docs/`, but the same discipline applies: update
 `en-US` and `ja-JP` together).
 
+Screenshots have no copy of their own here: upload `1.png` to `3.png` of each locale from
+[`fastlane/metadata/android/`](../../fastlane/README.md), which are taken from the `fdroid` flavor but show
+nothing specific to it.
+
 Play strips Markdown — these files are plain text. A `•` bullet and blank lines
 for paragraph breaks are as much formatting as the full description gets. Line
 breaks are shown as they are, so keep each paragraph and each bullet on one line.

@@ -24,11 +24,11 @@
   <description>
     <p>
       Keeps your subscriptions in sync across every device through your own cloud storage
-      (Dropbox / Google Drive / OneDrive).
+      (Dropbox / Google Drive / OneDrive) or your own Nextcloud server.
     </p>
     <p xml:lang="ja">
-      お使いのクラウドストレージ（Dropbox / Google Drive / OneDrive）を通じて、複数端末間で
-      購読を同期できます。
+      お使いのクラウドストレージ（Dropbox / Google Drive / OneDrive）またはご自身の Nextcloud
+      サーバーを通じて、複数端末間で購読を同期できます。
     </p>
   </description>
   <launchable type="desktop-id">@DESKTOP_ID@</launchable>

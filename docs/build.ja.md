@@ -507,6 +507,11 @@ deb/rpm（上記「Linux パッケージのメタデータ」参照）と異な�
 `source-code` は URL のみ（正確なキーの型は
 [Snapcraft のリファレンス](https://ubuntu.com/docs/snapcraft/stable/reference/snapcraft-yaml/)を参照）。
 
+`summary` と `description` はストア掲載文の原本だが、掲載文は snapcraft.io 上で編集されたため、このファイルの
+記述とは一致しなくなっている。リリースワークフローには掲載文を反映する処理が無い（実行するストア向けコマンドは
+`snapcraft upload` だけ）ので、どちらかのキーを変更したら、snap の Listing ページに手作業で貼り付ける。全ストアの
+掲載情報は [`distribution/README.md`](../distribution/README.md) を参照。
+
 `--destructive-mode`はサンドボックスなしでホスト上に直接ビルドするため、ホスト自体が
 `snap/snapcraft.yaml`の`base: core24`（Ubuntu 24.04）に一致している必要があり、
 root権限も必要になる——さらにホスト環境を変更してしまう可能性がある。`platforms:`には

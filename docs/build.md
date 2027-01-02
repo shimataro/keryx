@@ -515,6 +515,11 @@ an email address or a URL; `website` and `source-code` are URL-only (see the
 [Snapcraft reference](https://ubuntu.com/docs/snapcraft/stable/reference/snapcraft-yaml/) for the
 exact key types).
 
+`summary` and `description` are the source copy of the store listing, but the listing was edited on
+snapcraft.io and no longer matches what the file said. Nothing in the release workflow pushes the text
+(`snapcraft upload` is the only store command it runs), so after changing either key, paste it into the snap's
+Listing page by hand. See [`distribution/README.md`](../distribution/README.md) for every store's listing.
+
 `--destructive-mode` builds directly on the host with no sandboxing, so the host itself
 must match `snap/snapcraft.yaml`'s `base: core24` (Ubuntu 24.04) and the command needs
 root access — and it can modify the host environment. `platforms:` declares more than one

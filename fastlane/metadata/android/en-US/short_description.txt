@@ -1,1 +1,1 @@
-One reader. Every device. Local-first RSS reader with optional cloud sync.
+Local-first RSS reader with optional Nextcloud, Dropbox or OneDrive sync
