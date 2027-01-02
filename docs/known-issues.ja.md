@@ -438,7 +438,8 @@ id に振り直し、移行前の id を `v2_id` に残した。v2 の id を共
 名前を変えていても、互いの行を認識できる——そうでなければ各端末が別の名前由来 id を導いてしまう。組 `(v2_id, id)`
 は同一性の辺（`ks_v2_edge`）であり、マージのたびに 1 つの同一性のすべての行をその正規の id——その同一性の最小の
 行 id（v2 時代の id は候補にならない）——へ移す（[sync-architecture.ja.md](sync-architecture.ja.md) の「タグとフォルダーの同一性」参照）。
-列は transport ファイルでも、辺の表は全量送信とベースでも運ばれ、列は移行後に作られた行では NULL になる。
+列は transport ファイルでも運ばれ、移行後に作られた行では NULL になる。辺は全量送信とベースで運ばれ、前回の送信より後に
+記録されたものは差分でも運ばれる。
 
 ### すべての端末がアップグレードしただけでは削除できない理由
 
@@ -474,8 +475,9 @@ UI で番号を振られ、1 つの論理的なタグやフォルダーが 2 つ
 2. **`tags` / `folders` から `v2_id` を削除し、`ks_v2_edge` も削除する。**
 3. **同期コードと transport 形式から同一性の処理と辺を取り除く:** `V2IdentitySql`、`MergeSql` の辺の記録、
    `TransportSchema`（`v2_id` と `folder_v2_edges` / `tag_v2_edges`。transport の移行とともに）、`ReduceSql` の辺の
-   畳み込み、`DeltaExportSql`、`MergeSchema`、振り直し処理そのもの。`ks_id_remap` は残す（データベースの外で保持される
-   古い id は今後もこれで解決する）。
+   畳み込み、`DeltaExportSql`、`JoinQueueSql`、`OutboxPruneSql`、`MergeSchema`、`ks_capture_v2_edge_insert` トリガー、
+   振り直し処理そのもの。`V2IdentitySql` の `canonTable` / `cloudTable` は `FeedIdentitySql` がフィードに使っているので、
+   別の場所へ移す。`ks_id_remap` は残す（データベースの外で保持される古い id は今後もこれで解決する）。
 
 ## Google Drive: アップロードが他端末のアップロードを気付かれずに上書きすることがある
 

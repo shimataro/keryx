@@ -456,8 +456,8 @@ creation-time name derives from and kept the pre-upgrade id in `v2_id`. Two devi
 recognise each other's row even if one renamed it before the rename reached the other, which would otherwise derive
 a different name-derived id on each device: the pair `(v2_id, id)` is an identity edge (`ks_v2_edge`), and every merge
 moves all rows of one identity onto its canonical id, the smallest row id of the identity — never a pre-upgrade id (see "Identities of tags
-and folders" in [sync-architecture.md](sync-architecture.md)). The column travels in transport files, as do the edge
-tables in full sends and bases, and is NULL on a row created after the migration.
+and folders" in [sync-architecture.md](sync-architecture.md)). The column travels in transport files and is NULL on a row
+created after the migration. The edges travel in full sends and bases, and in a delta when they were recorded since the last send.
 
 ### Why it cannot simply be dropped once every device has upgraded
 
@@ -497,8 +497,10 @@ The removal must be performed by a schema migration after version 3 (the next ve
 2. **Drop `v2_id` from `tags` and `folders`, and drop `ks_v2_edge`.**
 3. **Remove the identity step and the edges from the sync code and transport format:** `V2IdentitySql`, the edge
    recording in `MergeSql`, `TransportSchema` (`v2_id` and `folder_v2_edges` / `tag_v2_edges`, with a transport
-   migration), `ReduceSql`'s edge fold, `DeltaExportSql`, `MergeSchema`, and the re-key logic itself. `ks_id_remap`
-   stays (stale ids held outside the database still resolve through it).
+   migration), `ReduceSql`'s edge fold, `DeltaExportSql`, `JoinQueueSql`, `OutboxPruneSql`, `MergeSchema`, the
+   `ks_capture_v2_edge_insert` trigger, and the re-key logic itself. `V2IdentitySql`'s `canonTable` / `cloudTable` move
+   elsewhere, since `FeedIdentitySql` uses them for feeds. `ks_id_remap` stays (stale ids held outside the database still
+   resolve through it).
 
 ## Google Drive: an upload can overwrite another device's upload unnoticed
 
